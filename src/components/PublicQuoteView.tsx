@@ -1,0 +1,884 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ShieldCheck,
+  Download,
+  Image as ImageIcon,
+  Send,
+  Sparkles,
+  Sun,
+  Moon,
+  FileWarning,
+  Loader2,
+  CheckCircle2,
+  Printer,
+  SlidersHorizontal,
+  Phone,
+  Mail,
+  MessageCircle,
+  ThumbsUp,
+  Edit3,
+  Copy,
+  Check,
+  Award,
+  Fingerprint,
+} from 'lucide-react';
+import type { CurrencyCode, PublicQuoteSnapshot, Quotation } from '../types';
+import { fetchPublicQuoteSnapshot } from '../services/dataManager';
+import { exportQuotationPreview } from '../utils/exportEngine';
+import { calculateQuotationTotals, CURRENCY_META, formatMoney } from '../utils/calculations';
+import { DEFAULT_PDF_BRANDING, OFFICIAL_WINGS_LOGO_PATH } from '../utils/defaultPresets';
+import {
+  computeQuoteFingerprint,
+  normalizePublicQuoteSnapshot,
+} from '../utils/publicQuoteNormalizer';
+import { QuotationPreviewA4 } from './QuotationPreviewA4';
+import { VolumetricGlowLayer } from './VolumetricGlowLayer';
+
+interface PublicQuoteViewProps {
+  shareId: string;
+  isDark: boolean;
+  onToggleTheme: () => void;
+}
+
+interface AgentMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+const QUICK_CLIENT_PROMPTS = [
+  'Summarize the total cost and VAT breakdown',
+  'What are the payment terms and validity date?',
+  'Estimate total cost if we double the order volume',
+];
+
+const FALLBACK_PUBLIC_RATES: Record<CurrencyCode, number> = {
+  LKR: 1,
+  USD: 0.00338,
+  EUR: 0.00312,
+  GBP: 0.00266,
+  AED: 0.01241,
+  INR: 0.285,
+  SGD: 0.00452,
+  AUD: 0.00518,
+  JPY: 0.51,
+};
+
+export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
+  shareId,
+  isDark,
+  onToggleTheme,
+}) => {
+  const [snapshot, setSnapshot] = useState<PublicQuoteSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<'pdf' | 'png' | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+
+  const [volumeMultiplier, setVolumeMultiplier] = useState<number>(1);
+  const [previewCurrency, setPreviewCurrency] = useState<CurrencyCode>('LKR');
+  const [rates, setRates] = useState<Record<CurrencyCode, number>>(FALLBACK_PUBLIC_RATES);
+
+  const [messages, setMessages] = useState<AgentMessage[]>([]);
+  const [question, setQuestion] = useState('');
+  const [asking, setAsking] = useState(false);
+
+  // Client interactive response state (Approve / Request Revision)
+  const [clientActionMode, setClientActionMode] = useState<'approve' | 'revision' | null>(null);
+  const [clientNote, setClientNote] = useState('');
+  const [clientPoRef, setClientPoRef] = useState('');
+  const [copiedHash, setCopiedHash] = useState(false);
+  const appliedPortalThemeRef = useRef(false);
+
+  useEffect(() => {
+    fetch('/api/rates')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { rates?: Record<CurrencyCode, number> } | null) => {
+        if (data?.rates?.USD) setRates({ ...FALLBACK_PUBLIC_RATES, ...data.rates });
+      })
+      .catch(() => {
+        // Keep baseline LKR rates
+      });
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+
+    fetchPublicQuoteSnapshot(shareId)
+      .then((raw) => {
+        if (!active) return;
+        const normalized = normalizePublicQuoteSnapshot(raw);
+        if (!normalized) {
+          setError(
+            'This quotation link could not be found or has not been published yet. Please request a fresh QR code from the sender.'
+          );
+          setSnapshot(null);
+        } else {
+          setSnapshot(normalized);
+          setPreviewCurrency(normalized.quoteData.currency || 'LKR');
+          setMessages([
+            {
+              id: 'welcome',
+              role: 'assistant',
+              text:
+                normalized.verificationConfig?.aiGreeting ||
+                'Welcome to the verified quotation portal. Ask me anything about pricing, volume scaling, specifications, VAT, or payment terms.',
+            },
+          ]);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setError('Unable to load this verified quotation right now. Please refresh or retry.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [shareId]);
+
+  // Honor publisher's default portal theme preference once on initial load
+  useEffect(() => {
+    if (!snapshot || appliedPortalThemeRef.current) return;
+    const pref = snapshot.verificationConfig?.portalThemePreference;
+    appliedPortalThemeRef.current = true;
+    if (pref === 'light-glass' && isDark) {
+      onToggleTheme();
+    } else if (pref === 'dark-glass' && !isDark) {
+      onToggleTheme();
+    }
+  }, [snapshot, isDark, onToggleTheme]);
+
+  const simulatedQuote: Quotation | null = useMemo(() => {
+    if (!snapshot) return null;
+    const base = snapshot.quoteData;
+    const activeRate =
+      previewCurrency === base.currency
+        ? base.exchangeRate || rates[previewCurrency] || 1
+        : rates[previewCurrency] || 1;
+    const scaledItems = (base.payload.lineItems || []).map((li) => ({
+      ...li,
+      quantity: Math.max(1, Math.round(li.quantity * volumeMultiplier)),
+    }));
+    const payload = { ...base.payload, lineItems: scaledItems };
+    const totals = calculateQuotationTotals(payload, activeRate);
+    return {
+      ...base,
+      currency: previewCurrency,
+      exchangeRate: activeRate,
+      payload,
+      grandTotal: totals.grandTotalDisplay,
+      grandTotalLkr: totals.grandTotalLkr,
+    };
+  }, [snapshot, volumeMultiplier, previewCurrency, rates]);
+
+  const fingerprintHash = useMemo(
+    () => (snapshot ? computeQuoteFingerprint(snapshot) : ''),
+    [snapshot]
+  );
+
+  const handleExport = async (format: 'pdf' | 'png') => {
+    if (!snapshot) return;
+    const el = document.getElementById('public-quotation-a4-preview');
+    if (!el) return;
+    setExporting(format);
+    setExportNotice(null);
+    try {
+      await exportQuotationPreview(el, snapshot.quoteNumber || 'Wings-Quotation', {
+        format,
+        paperSize: 'a4',
+        includeProductThumbnails: true,
+        highResScale: 2,
+        showPageNumbers: format === 'pdf',
+      });
+      setExportNotice(`Downloaded ${snapshot.quoteNumber}.${format}`);
+      setTimeout(() => setExportNotice(null), 3000);
+    } catch (err) {
+      setExportNotice(err instanceof Error ? err.message : 'Download failed.');
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleAsk = async (promptText?: string) => {
+    const q = (promptText ?? question).trim();
+    if (!q || !snapshot || !simulatedQuote || asking) return;
+    const userMsg: AgentMessage = {
+      id: `u_${Date.now()}`,
+      role: 'user',
+      text: q,
+    };
+    const nextHistory = [...messages, userMsg];
+    setMessages(nextHistory);
+    setQuestion('');
+    setAsking(true);
+
+    try {
+      const resp = await fetch('/api/ai/public-quote-qa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question: q,
+          quoteData: simulatedQuote,
+          presetData: snapshot.presetData,
+          volumeMultiplier,
+          displayCurrency: previewCurrency,
+          history: nextHistory.slice(-8).map((m) => ({ role: m.role, text: m.text })),
+        }),
+      });
+      const data = (await resp.json()) as { reply?: string; error?: string };
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a_${Date.now()}`,
+          role: 'assistant',
+          text:
+            data.reply ||
+            data.error ||
+            `At ${volumeMultiplier}× volume (${previewCurrency}), the simulated net total is ${formatMoney(simulatedQuote.grandTotal, previewCurrency)}.`,
+        },
+      ]);
+    } catch {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a_${Date.now()}`,
+          role: 'assistant',
+          text: `Instant math summary (${volumeMultiplier}× volume): Net Total is ${formatMoney(simulatedQuote.grandTotal, previewCurrency)} across ${simulatedQuote.payload.lineItems.length} line item(s), valid until ${simulatedQuote.payload.validUntil}.`,
+        },
+      ]);
+    } finally {
+      setAsking(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen liquid-canvas flex flex-col items-center justify-center px-4">
+        <VolumetricGlowLayer />
+        <div className="liquid-glass-strong rounded-3xl p-8 flex flex-col items-center gap-4 max-w-sm w-full text-center relative z-10">
+          <Loader2 className="w-8 h-8 text-sky-600 dark:text-sky-400 animate-spin" />
+          <div>
+            <h1 className="font-display font-bold text-lg text-slate-900 dark:text-white">
+              Verifying Live Quotation
+            </h1>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+              Retrieving authenticated A4 quotation record…
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !snapshot || !simulatedQuote) {
+    return (
+      <div className="min-h-screen liquid-canvas flex flex-col items-center justify-center px-4">
+        <VolumetricGlowLayer />
+        <div className="liquid-glass-strong rounded-3xl p-8 max-w-md w-full text-center relative z-10">
+          <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mx-auto">
+            <FileWarning className="w-6 h-6 text-amber-600 dark:text-amber-300" />
+          </div>
+          <h1 className="mt-4 font-display font-bold text-xl text-slate-900 dark:text-white">
+            Quotation Link Unavailable
+          </h1>
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            {error || 'No verified quotation exists for this QR code.'}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const cfg = snapshot.verificationConfig;
+  const preset = snapshot.presetData;
+  const publicUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/?quote=${encodeURIComponent(snapshot.shareId)}`
+      : '';
+
+  const showVolumeSim = cfg.allowVolumeSimulator !== false;
+  const showCurrencySim = cfg.allowCurrencySwitch !== false;
+  const showClientActions = cfg.enableClientResponseActions !== false;
+  const showHash = cfg.showVerificationHash !== false;
+
+  const cleanWhatsAppDigits = (cfg.contactWhatsApp || cfg.contactPhone || '').replace(/[^0-9]/g, '');
+  const buildClientResponseText = (mode: 'approve' | 'revision') => {
+    const header =
+      mode === 'approve'
+        ? `Quotation APPROVED: #${simulatedQuote.quoteNumber}`
+        : `Revision Requested for Quotation #${simulatedQuote.quoteNumber}`;
+    const details = [
+      header,
+      `Client: ${simulatedQuote.payload.customerName || 'Client'}`,
+      `Simulated Volume: ${volumeMultiplier}× · Total: ${formatMoney(simulatedQuote.grandTotal, previewCurrency)}`,
+      clientPoRef.trim() ? `Client PO / Ref: ${clientPoRef.trim()}` : '',
+      clientNote.trim() ? `Notes: ${clientNote.trim()}` : '',
+      `Verification Hash: ${fingerprintHash}`,
+      `Portal Link: ${publicUrl}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    return details;
+  };
+
+  return (
+    <div className="min-h-screen liquid-canvas pb-16 relative">
+      <VolumetricGlowLayer accentHex={cfg.accentColor} />
+
+      {/* Verified Portal Top Header (Strictly client-facing — zero Back to Workspace links) */}
+      <header className="sticky top-0 z-30 px-4 sm:px-6 pt-3 pb-2">
+        <div className="liquid-dock-lens max-w-[1380px] mx-auto rounded-[24px] px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src={preset.config?.logoUrl || OFFICIAL_WINGS_LOGO_PATH}
+              alt={simulatedQuote.payload.companyName || 'Wings Enterprises'}
+              referrerPolicy="no-referrer"
+              className="h-9 w-auto object-contain shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-white truncate">
+                  {cfg.portalTitle || 'Wings Enterprises · Verified Quotation Portal'}
+                </h1>
+                <span
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-lg text-white shrink-0"
+                  style={{ backgroundColor: cfg.accentColor || '#0284c7' }}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>{cfg.verifiedBadgeText || 'Authentic Digital Quotation'}</span>
+                </span>
+                {cfg.customHeroBadge && (
+                  <span className="inline-flex items-center gap-1 text-[10.5px] font-medium px-2 py-0.5 rounded-lg bg-white/70 dark:bg-slate-800/70 text-slate-700 dark:text-sky-200 border border-slate-900/10 dark:border-sky-200/20 shrink-0">
+                    <Award className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                    <span>{cfg.customHeroBadge}</span>
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 truncate">
+                Quote #{simulatedQuote.quoteNumber} · Prepared for{' '}
+                {simulatedQuote.payload.customerName || 'Valued Client'} · Net Total:{' '}
+                <span className="font-mono-num font-semibold text-slate-900 dark:text-white">
+                  {formatMoney(simulatedQuote.grandTotal, simulatedQuote.currency)}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="liquid-btn-ghost h-9 px-3 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Print</span>
+            </button>
+
+            {cfg.allowClientPdfDownload && (
+              <button
+                type="button"
+                disabled={exporting !== null}
+                onClick={() => handleExport('pdf')}
+                className="liquid-btn-primary h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {exporting === 'pdf' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>Download PDF</span>
+              </button>
+            )}
+
+            {(cfg.allowClientPngDownload ?? cfg.allowClientPdfDownload) && (
+              <button
+                type="button"
+                disabled={exporting !== null}
+                onClick={() => handleExport('png')}
+                className="liquid-btn-ghost h-9 px-3 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {exporting === 'png' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ImageIcon className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">HD PNG</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isDark}
+              onClick={onToggleTheme}
+              aria-label={isDark ? 'Switch to Light Liquid Glass' : 'Switch to Dark Liquid Glass'}
+              className="liquid-theme-track relative h-9 w-[86px] rounded-full px-2.5 flex items-center cursor-pointer select-none transition-all duration-300 shrink-0"
+            >
+              <span
+                className={`text-[11px] font-semibold tracking-tight transition-opacity duration-200 ${
+                  isDark ? 'opacity-90 text-slate-200 ml-0.5' : 'opacity-0'
+                }`}
+              >
+                Dark
+              </span>
+              <span
+                className={`text-[11px] font-semibold tracking-tight transition-opacity duration-200 ml-auto ${
+                  !isDark ? 'opacity-90 text-slate-700 mr-0.5' : 'opacity-0'
+                }`}
+              >
+                Light
+              </span>
+              <span
+                aria-hidden="true"
+                style={{ left: isDark ? '44px' : '2px' }}
+                className="liquid-theme-droplet absolute top-1/2 -translate-y-1/2 h-10 w-10 rounded-full flex items-center justify-center pointer-events-none transition-[left] duration-300"
+              >
+                <span className="absolute inset-x-2 top-[3px] h-[36%] rounded-full bg-gradient-to-b from-white/75 to-transparent" />
+                {isDark ? (
+                  <Moon className="w-4 h-4 text-white drop-shadow-[0_0_8px_rgba(255,255,255,0.85)]" />
+                ) : (
+                  <Sun className="w-4 h-4 text-amber-500 drop-shadow-[0_0_6px_rgba(245,158,11,0.55)]" />
+                )}
+              </span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content: Live Verified A4 Document + Volume/Currency Simulator + Client Actions + AI Concierge */}
+      <main className="max-w-[1380px] mx-auto px-4 sm:px-6 pt-5 relative z-10">
+        <div
+          className={`grid gap-6 items-start ${
+            cfg.enablePublicAiAgent ? 'grid-cols-1 xl:grid-cols-12' : 'grid-cols-1'
+          }`}
+        >
+          {/* Verified A4 Quotation Sheet */}
+          <div className={cfg.enablePublicAiAgent ? 'xl:col-span-8' : 'max-w-[840px] mx-auto w-full'}>
+            {/* Interactive Order Volume & Currency Simulator (respects publisher toggles) */}
+            {(showVolumeSim || showCurrencySim) && (
+              <div className="liquid-glass rounded-3xl p-4 mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  <SlidersHorizontal className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                  <span>
+                    {showVolumeSim && showCurrencySim
+                      ? 'Order Volume & Currency Simulator'
+                      : showVolumeSim
+                        ? 'Order Volume Simulator'
+                        : 'Currency Preview Switcher'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {showVolumeSim && (
+                    <>
+                      {[1, 2, 3, 5].map((mult) => (
+                        <button
+                          key={mult}
+                          type="button"
+                          onClick={() => setVolumeMultiplier(mult)}
+                          className={`px-2.5 py-1 rounded-xl text-xs font-mono-num font-semibold cursor-pointer ${
+                            volumeMultiplier === mult ? 'liquid-btn-primary' : 'liquid-btn-ghost'
+                          }`}
+                        >
+                          {mult}×
+                        </button>
+                      ))}
+                      <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                        <span>Custom:</span>
+                        <input
+                          type="number"
+                          min={0.5}
+                          max={100}
+                          step={0.5}
+                          aria-label="Custom order volume multiplier"
+                          value={volumeMultiplier}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            if (Number.isFinite(val) && val > 0)
+                              setVolumeMultiplier(Math.min(100, val));
+                          }}
+                          className="liquid-input w-14 px-2 py-1 rounded-xl text-xs font-mono-num text-center"
+                        />
+                      </label>
+                    </>
+                  )}
+                  {showCurrencySim && (
+                    <select
+                      aria-label="Simulate preview currency"
+                      value={previewCurrency}
+                      onChange={(e) => setPreviewCurrency(e.target.value as CurrencyCode)}
+                      className="liquid-input px-2.5 py-1 rounded-xl text-xs font-mono-num font-semibold"
+                    >
+                      {(Object.keys(CURRENCY_META) as CurrencyCode[]).map((code) => (
+                        <option key={code} value={code}>
+                          {code}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {(volumeMultiplier !== 1 || previewCurrency !== snapshot.quoteData.currency) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVolumeMultiplier(1);
+                        setPreviewCurrency(snapshot.quoteData.currency || 'LKR');
+                      }}
+                      className="text-[11px] text-sky-700 dark:text-sky-300 underline cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Client One-Click Response Bar (Approve / Request Revision / Direct WhatsApp) */}
+            {showClientActions && (
+              <div className="liquid-glass rounded-3xl p-4 mb-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs">
+                    <p className="font-semibold text-slate-800 dark:text-slate-100">
+                      Ready to proceed with Quote #{simulatedQuote.quoteNumber}?
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Confirm order approval or request a quantity/price adjustment directly with sales.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setClientActionMode((m) => (m === 'approve' ? null : 'approve'))
+                      }
+                      className="liquid-btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ThumbsUp className="w-3.5 h-3.5" />
+                      <span>Approve Quote</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setClientActionMode((m) => (m === 'revision' ? null : 'revision'))
+                      }
+                      className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Request Revision</span>
+                    </button>
+                    {cleanWhatsAppDigits && (
+                      <a
+                        href={`https://wa.me/${cleanWhatsAppDigits}?text=${encodeURIComponent(
+                          `Hello ${simulatedQuote.payload.companyName || 'Sales Team'}, regarding Quotation #${simulatedQuote.quoteNumber} (${publicUrl}).`
+                        )}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>WhatsApp Sales</span>
+                      </a>
+                    )}
+                  </div>
+                </div>
+
+                {clientActionMode && (
+                  <div className="pt-3 border-t border-slate-900/10 dark:border-sky-200/15 space-y-2.5">
+                    <div className="grid sm:grid-cols-2 gap-2.5">
+                      <input
+                        type="text"
+                        value={clientPoRef}
+                        onChange={(e) => setClientPoRef(e.target.value)}
+                        placeholder={
+                          clientActionMode === 'approve'
+                            ? 'Optional Purchase Order (PO) # or Buyer Name'
+                            : 'Your Name / Reference #'
+                        }
+                        className="liquid-input px-3 py-2 rounded-xl text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={clientNote}
+                        onChange={(e) => setClientNote(e.target.value)}
+                        placeholder={
+                          clientActionMode === 'approve'
+                            ? 'Delivery date preference or dispatch note…'
+                            : 'Describe requested changes (quantity, specs, lead time)…'
+                        }
+                        className="liquid-input px-3 py-2 rounded-xl text-xs"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a
+                        href={`https://wa.me/${cleanWhatsAppDigits}?text=${encodeURIComponent(
+                          buildClientResponseText(clientActionMode)
+                        )}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="liquid-btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>
+                          Send {clientActionMode === 'approve' ? 'Approval' : 'Revision'} via
+                          WhatsApp
+                        </span>
+                      </a>
+                      <a
+                        href={`mailto:${encodeURIComponent(
+                          cfg.contactEmail || simulatedQuote.payload.companyEmail || ''
+                        )}?subject=${encodeURIComponent(
+                          clientActionMode === 'approve'
+                            ? `Order Approval — Quotation #${simulatedQuote.quoteNumber}`
+                            : `Revision Request — Quotation #${simulatedQuote.quoteNumber}`
+                        )}&body=${encodeURIComponent(buildClientResponseText(clientActionMode))}`}
+                        className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        <span>Send via Email</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => setClientActionMode(null)}
+                        className="text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white ml-auto cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {exportNotice && (
+              <div className="mb-3 px-4 py-2 rounded-2xl liquid-glass text-xs font-medium text-sky-800 dark:text-sky-200">
+                {exportNotice}
+              </div>
+            )}
+
+            <div className="liquid-glass rounded-3xl p-4 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-slate-900/10 dark:border-sky-200/15">
+                <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>
+                    Read-only official record · Valid until{' '}
+                    <span className="font-mono-num font-semibold">
+                      {simulatedQuote.payload.validUntil}
+                    </span>
+                    {volumeMultiplier !== 1 && (
+                      <span className="ml-2 text-sky-700 dark:text-sky-300 font-semibold">
+                        (Simulating {volumeMultiplier}× volume)
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {showHash && fingerprintHash && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(fingerprintHash);
+                        setCopiedHash(true);
+                        setTimeout(() => setCopiedHash(false), 1800);
+                      }}
+                      title="Copy Document Verification Fingerprint"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900/5 dark:bg-white/10 text-[10.5px] font-mono-num text-slate-600 dark:text-sky-200 hover:bg-sky-500/15 cursor-pointer"
+                    >
+                      <Fingerprint className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                      <span>{fingerprintHash}</span>
+                      {copiedHash ? (
+                        <Check className="w-3 h-3 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3 h-3 opacity-60" />
+                      )}
+                    </button>
+                  )}
+                  <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
+                    Status: {simulatedQuote.status}
+                  </span>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto pb-2 flex justify-center">
+                <div className="origin-top">
+                  <QuotationPreviewA4
+                    elementId="public-quotation-a4-preview"
+                    quotation={simulatedQuote}
+                    preset={preset}
+                    pdfBranding={{
+                      ...DEFAULT_PDF_BRANDING,
+                      companyName:
+                        simulatedQuote.payload.companyName || DEFAULT_PDF_BRANDING.companyName,
+                      companyAddress:
+                        simulatedQuote.payload.companyAddress ||
+                        DEFAULT_PDF_BRANDING.companyAddress,
+                      companyPhone:
+                        simulatedQuote.payload.companyPhone || DEFAULT_PDF_BRANDING.companyPhone,
+                      companyEmail:
+                        simulatedQuote.payload.companyEmail || DEFAULT_PDF_BRANDING.companyEmail,
+                      taxNumber:
+                        simulatedQuote.payload.companyTaxNumber || DEFAULT_PDF_BRANDING.taxNumber,
+                    }}
+                    publicShareUrl={publicUrl}
+                  />
+                </div>
+              </div>
+
+              {(cfg.supportNote ||
+                cfg.bannerSubtitle ||
+                cfg.contactPhone ||
+                cfg.contactEmail ||
+                cfg.contactWhatsApp ||
+                cfg.footerEncryptionBadge) && (
+                <div className="mt-4 pt-4 border-t border-slate-900/10 dark:border-sky-200/15 space-y-2 text-center">
+                  {cfg.bannerSubtitle && (
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      {cfg.bannerSubtitle}
+                    </p>
+                  )}
+                  {cfg.supportNote && (
+                    <p className="text-xs text-slate-600 dark:text-slate-300">{cfg.supportNote}</p>
+                  )}
+                  {(cfg.contactPhone || cfg.contactEmail || cfg.contactWhatsApp) && (
+                    <div className="flex flex-wrap items-center justify-center gap-4 text-xs text-sky-700 dark:text-sky-300 pt-1">
+                      {cfg.inquiryHeading && (
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          {cfg.inquiryHeading}:
+                        </span>
+                      )}
+                      {cfg.contactPhone && (
+                        <a
+                          href={`tel:${cfg.contactPhone}`}
+                          className="inline-flex items-center gap-1 hover:underline"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                          <span className="font-mono-num">{cfg.contactPhone}</span>
+                        </a>
+                      )}
+                      {cfg.contactEmail && (
+                        <a
+                          href={`mailto:${cfg.contactEmail}`}
+                          className="inline-flex items-center gap-1 hover:underline"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                          <span>{cfg.contactEmail}</span>
+                        </a>
+                      )}
+                      {cleanWhatsAppDigits && (
+                        <a
+                          href={`https://wa.me/${cleanWhatsAppDigits}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 hover:underline"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span className="font-mono-num">WhatsApp</span>
+                        </a>
+                      )}
+                    </div>
+                  )}
+                  {cfg.footerEncryptionBadge && (
+                    <p className="text-[10px] font-mono-num uppercase tracking-wider text-slate-400 dark:text-slate-500 pt-1">
+                      {cfg.footerEncryptionBadge}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Client-Facing Verified AI Concierge */}
+          {cfg.enablePublicAiAgent && (
+            <aside className="xl:col-span-4 xl:sticky xl:top-24">
+              <div className="liquid-glass-strong rounded-3xl overflow-hidden flex flex-col max-h-[760px]">
+                <div className="px-5 py-4 border-b border-slate-900/10 dark:border-sky-200/15 flex items-center gap-3">
+                  <div
+                    className="w-9 h-9 rounded-2xl flex items-center justify-center text-white shrink-0"
+                    style={{ backgroundColor: cfg.accentColor || '#0284c7' }}
+                  >
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="font-display font-bold text-sm text-slate-900 dark:text-white">
+                      Live AI Quote Concierge
+                    </h2>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Grounded strictly on Quote #{simulatedQuote.quoteNumber}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="px-4 pt-3 pb-2 flex flex-wrap gap-1.5 border-b border-slate-900/5 dark:border-sky-200/10">
+                  {QUICK_CLIENT_PROMPTS.map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      disabled={asking}
+                      onClick={() => handleAsk(q)}
+                      className="text-[11px] px-2.5 py-1.5 rounded-xl bg-sky-500/10 hover:bg-sky-500/20 text-sky-800 dark:text-sky-200 border border-sky-500/20 transition-colors cursor-pointer text-left"
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-[260px] max-h-[440px]">
+                  {messages.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                    >
+                      <div
+                        className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
+                          m.role === 'user'
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-white/80 dark:bg-slate-900/70 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-sky-300/15'
+                        }`}
+                      >
+                        {m.text}
+                      </div>
+                    </div>
+                  ))}
+                  {asking && (
+                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 px-1">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600" />
+                      <span>Reviewing verified quotation details…</span>
+                    </div>
+                  )}
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleAsk();
+                  }}
+                  className="p-3.5 border-t border-slate-900/10 dark:border-sky-200/15 flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={question}
+                    onChange={(e) => setQuestion(e.target.value)}
+                    placeholder="Ask about pricing, volume discounts, or terms…"
+                    className="liquid-input flex-1 h-10 rounded-xl px-3.5 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    disabled={asking || !question.trim()}
+                    aria-label="Send question"
+                    className="liquid-btn-primary h-10 w-10 rounded-xl flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <Send className="w-4 h-4" />
+                  </button>
+                </form>
+              </div>
+            </aside>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+};

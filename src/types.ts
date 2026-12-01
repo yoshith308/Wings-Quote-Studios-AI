@@ -1,0 +1,335 @@
+export type CurrencyCode = 'LKR' | 'USD' | 'EUR' | 'GBP' | 'AED' | 'INR' | 'SGD' | 'AUD' | 'JPY';
+
+export type NavTab =
+  | 'builder'
+  | 'quotations'
+  | 'catalog'
+  | 'crm'
+  | 'presets'
+  | 'analytics'
+  | 'studio3d'
+  | 'settings';
+
+export type QuotationStatus = 'Draft' | 'Sent' | 'Approved' | 'Declined' | 'Rejected';
+
+export type AssetType = 'logo' | 'watermark' | 'border' | 'signature' | 'letterhead' | 'seal';
+
+export type ConflictStrategy = 'smart-merge' | 'local-wins' | 'cloud-wins';
+
+export interface OfflineMutation {
+  id: string;
+  collection: 'items' | 'customers' | 'presets' | 'quotations' | 'emailTemplates' | 'publicQuotes';
+  action: 'upsert' | 'delete';
+  recordId: string;
+  payload?: unknown;
+  queuedAt: string;
+}
+
+export interface EmailTemplate {
+  id: string;
+  ownerId: string;
+  name: string;
+  subject: string;
+  body: string;
+  includeQuoteNumber: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ElementTransform {
+  x: number; // px offset
+  y: number; // px offset
+  scale: number; // 0.3 to 2.5
+  rotation: number; // degrees -180 to 180
+  opacity: number; // 0 to 1
+}
+
+export interface PdfBrandingConfig {
+  companyName: string;
+  companyTagline: string;
+  companyAddress: string;
+  companyPhone: string;
+  companyEmail: string;
+  taxNumber: string;
+  customHeaderText: string;
+  customFooterText: string;
+  defaultLogoUrl: string;
+}
+
+export interface BankDetailsConfig {
+  bankName: string;
+  accountName: string;
+  accountNumber: string;
+  branchName: string;
+  swiftCode?: string;
+}
+
+export interface QrVerificationConfig {
+  portalTitle: string;
+  verifiedBadgeText: string;
+  accentColor: string;
+  supportNote: string;
+  allowClientPdfDownload: boolean;
+  allowClientPngDownload?: boolean;
+  showQrOnWeb?: boolean;
+  enablePublicAiAgent: boolean;
+  aiGreeting: string;
+  inquiryHeading?: string;
+  contactPhone?: string;
+  contactEmail?: string;
+  contactWhatsApp?: string;
+  bannerSubtitle?: string;
+  footerEncryptionBadge?: string;
+  allowVolumeSimulator?: boolean;
+  allowCurrencySwitch?: boolean;
+  enableClientResponseActions?: boolean;
+  showVerificationHash?: boolean;
+  portalThemePreference?: 'match-user' | 'light-glass' | 'dark-glass';
+  customHeroBadge?: string;
+}
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  photoUrl: string;
+  companyName: string;
+  companyAddress: string;
+  companyPhone: string;
+  companyEmail: string;
+  taxNumber: string;
+  defaultCurrency: CurrencyCode;
+  pdfBranding: PdfBrandingConfig;
+  qrVerificationConfig: QrVerificationConfig;
+  conflictStrategy?: ConflictStrategy;
+  onboardingCompleted: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CatalogItem {
+  id: string;
+  ownerId: string;
+  name: string;
+  sku: string;
+  category: string;
+  unitPrice: number; // Stored in LKR base currency
+  unit: string;
+  weight?: string;
+  material?: string;
+  stockLevel: number;
+  reorderPoint: number;
+  description?: string;
+  imageDataUrl?: string;
+  deleted?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Customer {
+  id: string;
+  ownerId: string;
+  businessName: string;
+  contactPerson: string;
+  email: string;
+  phone: string;
+  address: string;
+  taxNumber: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PresetLayoutConfig {
+  showLogo: boolean;
+  logoUrl: string;
+  logoTransform: ElementTransform;
+  showCompanyTaxDetails: boolean;
+  showVatNumber: boolean;
+  showDiscountColumn: boolean;
+  showProductThumbnails: boolean;
+  showPaymentTerms: boolean;
+  showSignatureBlock: boolean;
+  showFooterDisclaimer: boolean;
+  showQrCodeFooter: boolean; // Explicit toggle — off by default in editor unless enabled
+  customQrUrl: string;
+  qrLabel: string;
+  showWatermark: boolean;
+  watermarkImageUrl: string;
+  watermarkText: string;
+  watermarkTransform: ElementTransform;
+  showBottomBorder: boolean;
+  bottomBorderImageUrl: string;
+  bottomBorderSvg: string;
+  bottomBorderHeightPx: number;
+  bottomBorderTransform: ElementTransform;
+  emptyLetterheadMode: boolean;
+  letterheadImageUrl: string;
+  letterheadTopPaddingMm: number;
+  letterheadBottomPaddingMm: number;
+  headerBannerStyle: 'split' | 'top-band' | 'frosted-card' | 'minimal-line';
+  paymentTerms: string;
+  footerDisclaimer: string;
+  documentTitle: string;
+  fontFamily?: 'sans' | 'serif' | 'mono';
+  tableStyle?: 'modern' | 'striped' | 'bordered';
+  accentColorOverride?: string;
+  secondaryColorOverride?: string;
+  showOfficialSeal?: boolean;
+  sealImageUrl?: string;
+  showBankDetails?: boolean;
+  showStatusRibbon?: boolean;
+  statusRibbonText?: string;
+  paperFrameStyle?: 'none' | 'clean-line' | 'double-formal' | 'accent-bar';
+  companyNameOverride?: string;
+  companyAddressOverride?: string;
+  companyPhoneOverride?: string;
+  companyEmailOverride?: string;
+  companyTaxOverride?: string;
+}
+
+export interface TemplatePreset {
+  id: string;
+  ownerId: string;
+  name: string;
+  category: string;
+  tags: string[];
+  isOfficial?: boolean;
+  accentColor: string;
+  secondaryColor: string;
+  layoutStyle: 'official' | 'liquid-glass' | 'executive' | 'minimal' | 'bold-industrial';
+  config: PresetLayoutConfig;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BrandAsset {
+  id: string;
+  ownerId: string;
+  name: string;
+  assetType: AssetType;
+  dataUrl: string;
+  defaultOpacity: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface QuotationLineItem {
+  id: string;
+  catalogItemId?: string;
+  name: string;
+  sku: string;
+  description?: string;
+  quantity: number;
+  unit: string;
+  unitMultiplier: number; // e.g., 1 for Pairs, 10 for Packs, 100 for Cartons
+  unitPriceLkr: number;
+  discountPercent: number;
+  imageDataUrl?: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  actor: string;
+  action: string;
+  detail: string;
+}
+
+export interface SignatureConfig {
+  mode: 'none' | 'drawn' | 'uploaded' | 'both';
+  drawnDataUrl: string;
+  uploadedDataUrl: string;
+  signerName: string;
+  signerTitle: string;
+  transform: ElementTransform;
+}
+
+export interface QuotationPayload {
+  title: string;
+  issueDate: string;
+  validUntil: string;
+  customerName: string;
+  customerContact: string;
+  customerEmail: string;
+  customerPhone: string;
+  customerAddress: string;
+  customerTaxNumber: string;
+  companyName: string;
+  companyAddress: string;
+  companyPhone: string;
+  companyEmail: string;
+  companyTaxNumber: string;
+  lineItems: QuotationLineItem[];
+  taxRatePercent: number;
+  vatEnabled: boolean;
+  freightChargeLkr: number;
+  globalDiscountPercent: number;
+  notes: string;
+  paymentTerms: string;
+  footerDisclaimer: string;
+  referencePoNumber?: string;
+  deliveryLeadTime?: string;
+  warrantyNote?: string;
+  bankDetails?: BankDetailsConfig;
+  signature: SignatureConfig;
+  presetOverrides: Partial<PresetLayoutConfig>;
+  auditLog: AuditLogEntry[];
+}
+
+export interface Quotation {
+  id: string;
+  ownerId: string;
+  quoteNumber: string;
+  status: QuotationStatus;
+  currency: CurrencyCode;
+  exchangeRate: number; // 1 LKR = exchangeRate * currency
+  customerId?: string;
+  presetId: string;
+  publicShareId?: string;
+  payload: QuotationPayload;
+  grandTotal: number; // Computed total in chosen currency
+  grandTotalLkr: number; // Computed total in LKR base
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicQuoteSnapshot {
+  shareId: string;
+  ownerId: string;
+  quoteNumber: string;
+  quoteData: Quotation;
+  presetData: TemplatePreset;
+  verificationConfig: QrVerificationConfig;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ExportOptions {
+  format: 'pdf' | 'png' | 'jpg';
+  paperSize: 'a4' | 'letter';
+  includeProductThumbnails: boolean;
+  highResScale: 1 | 2 | 3;
+  showPageNumbers?: boolean;
+  metadata?: {
+    title?: string;
+    author?: string;
+    subject?: string;
+    keywords?: string;
+  };
+}
+
+export interface CursorAction {
+  type:
+    | 'navigate'
+    | 'select_crm'
+    | 'add_item'
+    | 'set_preset'
+    | 'toggle_theme'
+    | 'save_quote'
+    | 'open_export'
+    | 'open_qr';
+  targetId?: string;
+  label: string;
+  quantity?: number;
+}

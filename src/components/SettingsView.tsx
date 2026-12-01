@@ -1,0 +1,608 @@
+import React, { useState } from 'react';
+import {
+  Save,
+  Upload,
+  Download,
+  Lock,
+  LogOut,
+  Sun,
+  Moon,
+  ShieldCheck,
+  User,
+  FileBadge,
+  Sparkles,
+  RefreshCw,
+  GitMerge,
+} from 'lucide-react';
+import type { ConflictStrategy, CurrencyCode, UserProfile } from '../types';
+import { CURRENCY_META } from '../utils/calculations';
+import {
+  decryptBackupBundle,
+  encryptBackupBundle,
+  type BackupBundle,
+} from '../utils/cryptoBackup';
+
+interface SettingsViewProps {
+  profile: UserProfile;
+  isAuthenticated: boolean;
+  isDark: boolean;
+  onToggleTheme: () => void;
+  glassMode: 'clear' | 'tinted';
+  onChangeGlassMode: (mode: 'clear' | 'tinted') => void;
+  pendingOfflineCount: number;
+  onFlushOfflineQueue: () => Promise<void>;
+  onSaveProfile: (updated: UserProfile) => Promise<void>;
+  onSignOut: () => Promise<void>;
+  onGoogleSignIn: () => Promise<void>;
+  onExportBackupBundle: () => BackupBundle;
+  onRestoreBackupBundle: (bundle: BackupBundle) => Promise<void>;
+}
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  profile,
+  isAuthenticated,
+  isDark,
+  onToggleTheme,
+  glassMode,
+  onChangeGlassMode,
+  pendingOfflineCount,
+  onFlushOfflineQueue,
+  onSaveProfile,
+  onSignOut,
+  onGoogleSignIn,
+  onExportBackupBundle,
+  onRestoreBackupBundle,
+}) => {
+  const [draft, setDraft] = useState<UserProfile>(profile);
+  const [saving, setSaving] = useState(false);
+  const [flushing, setFlushing] = useState(false);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  const [backupPassphrase, setBackupPassphrase] = useState('');
+  const [backupNotice, setBackupNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setDraft((p) => ({ ...p, photoUrl: String(reader.result || '') }));
+    reader.readAsDataURL(file);
+  };
+
+  const handleBrandingLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () =>
+      setDraft((p) => ({
+        ...p,
+        pdfBranding: { ...p.pdfBranding, defaultLogoUrl: String(reader.result || '') },
+      }));
+    reader.readAsDataURL(file);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setSavedNotice(null);
+    try {
+      await onSaveProfile(draft);
+      setSavedNotice('Account profile and PDF branding saved.');
+      setTimeout(() => setSavedNotice(null), 3200);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleEncryptedExport = async () => {
+    setBackupNotice(null);
+    try {
+      const bundle = onExportBackupBundle();
+      const encrypted = await encryptBackupBundle(bundle, backupPassphrase);
+      const blob = new Blob([encrypted], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `wings_encrypted_backup_${new Date().toISOString().slice(0, 10)}.wingsbak`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setBackupNotice({
+        type: 'ok',
+        text: 'Encrypted AES-256 backup (.wingsbak) downloaded successfully.',
+      });
+    } catch (err) {
+      setBackupNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Backup export failed.',
+      });
+    }
+  };
+
+  const handleEncryptedImport = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBackupNotice(null);
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const bundle = await decryptBackupBundle(String(reader.result || ''), backupPassphrase);
+        await onRestoreBackupBundle(bundle);
+        setBackupNotice({
+          type: 'ok',
+          text: `Restored encrypted backup from ${bundle.exportedAt.slice(0, 10)}.`,
+        });
+      } catch (err) {
+        setBackupNotice({
+          type: 'err',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'Decryption failed — verify your passphrase and backup file.',
+        });
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  return (
+    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pb-28 space-y-6">
+      <div className="liquid-glass rounded-[28px] p-5 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-display font-bold text-slate-900 dark:text-white">
+            Account Settings, PDF Branding &amp; Encrypted Backup
+          </h1>
+          <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+            {isAuthenticated
+              ? `Signed in as ${profile.email} · Private cloud database synced`
+              : 'Local Workspace mode · Sign in with Google anytime to sync to your cloud database'}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer"
+          >
+            {isDark ? <Sun className="w-4 h-4 text-sky-300" /> : <Moon className="w-4 h-4 text-sky-700" />}
+            <span>{isDark ? 'Switch to Light Glass' : 'Switch to Dark Glass'}</span>
+          </button>
+
+          {isAuthenticated ? (
+            <button
+              type="button"
+              onClick={() => void onSignOut()}
+              className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-semibold text-red-600 dark:text-red-300 flex items-center gap-2 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Sign Out &amp; Clear Cache</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void onGoogleSignIn()}
+              className="liquid-btn-primary px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+            >
+              Sign in with Google
+            </button>
+          )}
+        </div>
+      </div>
+
+      <form onSubmit={handleSave} className="grid lg:grid-cols-12 gap-6 items-start">
+        {/* Profile Card */}
+        <div className="lg:col-span-6 liquid-glass rounded-[28px] p-6 space-y-4">
+          <div className="flex items-center gap-2 text-slate-900 dark:text-white">
+            <User className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <h2 className="text-base font-display font-bold">Profile &amp; Company Details</h2>
+          </div>
+
+          <div className="flex items-center gap-4">
+            <div className="w-16 h-16 rounded-2xl overflow-hidden border border-sky-500/30 bg-sky-500/10 flex items-center justify-center shrink-0">
+              {draft.photoUrl ? (
+                <img
+                  src={draft.photoUrl}
+                  alt={draft.displayName}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span className="text-xl font-display font-bold text-sky-700 dark:text-sky-300">
+                  {(draft.displayName || 'W').slice(0, 1).toUpperCase()}
+                </span>
+              )}
+            </div>
+            <label className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              <span>Change Profile Photo</span>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handlePhotoUpload}
+                className="hidden"
+              />
+            </label>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Display Name
+              </label>
+              <input
+                type="text"
+                value={draft.displayName}
+                onChange={(e) => setDraft((p) => ({ ...p, displayName: e.target.value }))}
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Default Currency
+              </label>
+              <select
+                value={draft.defaultCurrency}
+                onChange={(e) =>
+                  setDraft((p) => ({ ...p, defaultCurrency: e.target.value as CurrencyCode }))
+                }
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm font-mono-num"
+              >
+                {(Object.keys(CURRENCY_META) as CurrencyCode[]).map((c) => (
+                  <option key={c} value={c}>
+                    {CURRENCY_META[c].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Company Name
+              </label>
+              <input
+                type="text"
+                value={draft.companyName}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    companyName: e.target.value,
+                    pdfBranding: { ...p.pdfBranding, companyName: e.target.value },
+                  }))
+                }
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Company Email
+              </label>
+              <input
+                type="email"
+                value={draft.companyEmail}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    companyEmail: e.target.value,
+                    pdfBranding: { ...p.pdfBranding, companyEmail: e.target.value },
+                  }))
+                }
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Company Phone
+              </label>
+              <input
+                type="text"
+                value={draft.companyPhone}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    companyPhone: e.target.value,
+                    pdfBranding: { ...p.pdfBranding, companyPhone: e.target.value },
+                  }))
+                }
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm font-mono-num"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                VAT / Tax Registration Number
+              </label>
+              <input
+                type="text"
+                value={draft.taxNumber}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    taxNumber: e.target.value,
+                    pdfBranding: { ...p.pdfBranding, taxNumber: e.target.value },
+                  }))
+                }
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm font-mono-num"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Registered Factory / Office Address
+              </label>
+              <input
+                type="text"
+                value={draft.companyAddress}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    companyAddress: e.target.value,
+                    pdfBranding: { ...p.pdfBranding, companyAddress: e.target.value },
+                  }))
+                }
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* PDF Branding Configuration Menu */}
+        <div className="lg:col-span-6 liquid-glass rounded-[28px] p-6 space-y-4">
+          <div className="flex items-center gap-2 text-slate-900 dark:text-white">
+            <FileBadge className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <h2 className="text-base font-display font-bold">PDF Branding Configuration</h2>
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            Custom logos, header lines, and footer legal notes injected dynamically into every
+            generated A4 and Letter PDF.
+          </p>
+
+          <div className="flex items-center gap-4">
+            <div className="h-14 w-32 rounded-xl bg-white border border-slate-200 p-2 flex items-center justify-center">
+              {draft.pdfBranding.defaultLogoUrl && (
+                <img
+                  src={draft.pdfBranding.defaultLogoUrl}
+                  alt="Default PDF Logo"
+                  referrerPolicy="no-referrer"
+                  className="max-h-full max-w-full object-contain"
+                />
+              )}
+            </div>
+            <label className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              <span>Upload Default PDF Logo</span>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleBrandingLogoUpload}
+                className="hidden"
+              />
+            </label>
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                PDF Header Kicker / Certification Line
+              </label>
+              <input
+                type="text"
+                value={draft.pdfBranding.customHeaderText}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    pdfBranding: { ...p.pdfBranding, customHeaderText: e.target.value },
+                  }))
+                }
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Default PDF Footer Line
+              </label>
+              <textarea
+                rows={3}
+                value={draft.pdfBranding.customFooterText}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    pdfBranding: { ...p.pdfBranding, customFooterText: e.target.value },
+                  }))
+                }
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-2">
+            {savedNotice ? (
+              <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                {savedNotice}
+              </span>
+            ) : (
+              <span />
+            )}
+            <button
+              type="submit"
+              disabled={saving}
+              className="liquid-btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              <Save className="w-4 h-4" />
+              <span>{saving ? 'Saving…' : 'Save Settings & Branding'}</span>
+            </button>
+          </div>
+        </div>
+      </form>
+
+      {/* Liquid Glass Optics + Offline Sync & Conflict Resolution */}
+      <div className="grid lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-6 liquid-glass rounded-[28px] p-6 space-y-4">
+          <div className="flex items-center gap-2 text-slate-900 dark:text-white">
+            <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <h2 className="text-base font-display font-bold">Liquid Glass Optics Mode</h2>
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            Clear is more transparent with higher backdrop refraction; Tinted increases opacity for
+            extra contrast across content and controls.
+          </p>
+
+          <div className="grid grid-cols-2 gap-3">
+            {(
+              [
+                ['clear', 'Clear Crystal', 'High transparency & prismatic lens'],
+                ['tinted', 'Tinted Frost', 'Higher opacity & maximum legibility'],
+              ] as const
+            ).map(([mode, title, desc]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => onChangeGlassMode(mode)}
+                className={`p-3.5 rounded-2xl text-left transition-all cursor-pointer border ${
+                  glassMode === mode
+                    ? 'bg-sky-500/15 border-sky-500/45 shadow-sm'
+                    : 'bg-white/40 dark:bg-slate-900/40 border-slate-900/10 dark:border-sky-200/15'
+                }`}
+              >
+                <p className="text-xs font-display font-bold text-slate-900 dark:text-white">
+                  {title}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{desc}</p>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="lg:col-span-6 liquid-glass rounded-[28px] p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-slate-900 dark:text-white">
+              <GitMerge className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              <h2 className="text-base font-display font-bold">
+                Offline Sync &amp; Conflict Resolution
+              </h2>
+            </div>
+            <span className="text-[11px] font-mono-num px-2.5 py-1 rounded-xl bg-sky-500/12 text-sky-800 dark:text-sky-200 border border-sky-500/20">
+              {pendingOfflineCount} queued
+            </span>
+          </div>
+
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            Choose how edits are reconciled when reconnecting after offline work on Catalog, CRM, or
+            Quotations.
+          </p>
+
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                ['smart-merge', 'Smart Merge', 'Newest timestamp + field merge'],
+                ['local-wins', 'Local Wins', 'Prefer this device edits'],
+                ['cloud-wins', 'Cloud Wins', 'Prefer Firestore copy'],
+              ] as Array<[ConflictStrategy, string, string]>
+            ).map(([strategy, title, subtitle]) => {
+              const active = (draft.conflictStrategy || 'smart-merge') === strategy;
+              return (
+                <button
+                  key={strategy}
+                  type="button"
+                  onClick={() => {
+                    const next = { ...draft, conflictStrategy: strategy };
+                    setDraft(next);
+                    void onSaveProfile(next);
+                  }}
+                  className={`p-2.5 rounded-2xl text-left border cursor-pointer transition-all ${
+                    active
+                      ? 'bg-sky-500/15 border-sky-500/45'
+                      : 'bg-white/40 dark:bg-slate-900/40 border-slate-900/10 dark:border-sky-200/15'
+                  }`}
+                >
+                  <p className="text-xs font-semibold text-slate-900 dark:text-white">{title}</p>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">{subtitle}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              {pendingOfflineCount > 0
+                ? `${pendingOfflineCount} offline change(s) ready to replay to cloud.`
+                : 'All workspace records are synchronized.'}
+            </span>
+            <button
+              type="button"
+              disabled={flushing || !isAuthenticated}
+              onClick={async () => {
+                setFlushing(true);
+                try {
+                  await onFlushOfflineQueue();
+                } finally {
+                  setFlushing(false);
+                }
+              }}
+              className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${flushing ? 'animate-spin' : ''}`} />
+              <span>{flushing ? 'Syncing…' : 'Sync Offline Queue Now'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Automated Encrypted Database Backup Utility */}
+      <div className="liquid-glass rounded-[28px] p-6 space-y-4">
+        <div className="flex items-center gap-2 text-slate-900 dark:text-white">
+          <Lock className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+          <h2 className="text-base font-display font-bold">
+            Encrypted Database Backup &amp; Restore (AES-256-GCM)
+          </h2>
+        </div>
+        <p className="text-xs text-slate-600 dark:text-slate-300 max-w-2xl">
+          Export your entire private account workspace (Catalog, CRM, A4 Presets, Brand Assets, and
+          Saved Quotations) into a passphrase-encrypted `.wingsbak` file for offline archiving, or
+          restore a previous encrypted archive.
+        </p>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <input
+            type="password"
+            value={backupPassphrase}
+            onChange={(e) => setBackupPassphrase(e.target.value)}
+            placeholder="Enter encryption passphrase (min 4 chars)…"
+            className="liquid-input px-4 py-2.5 rounded-xl text-xs w-72"
+          />
+
+          <button
+            type="button"
+            onClick={() => void handleEncryptedExport()}
+            className="liquid-btn-primary px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            <span>Export Encrypted Backup</span>
+          </button>
+
+          <label className="liquid-btn-ghost px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer">
+            <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <span>Import &amp; Decrypt Backup</span>
+            <input
+              type="file"
+              accept=".wingsbak,application/json"
+              onChange={handleEncryptedImport}
+              className="hidden"
+            />
+          </label>
+        </div>
+
+        {backupNotice && (
+          <p
+            className={`text-xs font-medium ${
+              backupNotice.type === 'ok'
+                ? 'text-emerald-700 dark:text-emerald-300'
+                : 'text-red-600 dark:text-red-300'
+            }`}
+          >
+            {backupNotice.text}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+};

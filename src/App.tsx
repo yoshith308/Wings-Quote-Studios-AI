@@ -1,0 +1,1601 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
+import type {
+  BrandAsset,
+  CatalogItem,
+  CurrencyCode,
+  CursorAction,
+  Customer,
+  EmailTemplate,
+  NavTab,
+  QrVerificationConfig,
+  Quotation,
+  QuotationLineItem,
+  QuotationStatus,
+  TemplatePreset,
+  UserProfile,
+} from './types';
+import {
+  calculateQuotationTotals,
+  createSafeId,
+  generateQuoteNumber,
+} from './utils/calculations';
+import {
+  buildDefaultEmailTemplates,
+  buildDefaultPresets,
+  DEFAULT_SIGNATURE_TRANSFORM,
+  OFFICIAL_WINGS_LOGO_PATH,
+} from './utils/defaultPresets';
+import {
+  signInWithEmail,
+  signInWithGoogleOneClick,
+  signOutAccount,
+  signUpWithEmail,
+} from './services/firebase';
+import {
+  buildDefaultUserProfile,
+  clearOfflineMutations,
+  clearPrivateLocalCaches,
+  deleteAssetFromFirestore,
+  deleteCustomerFromFirestore,
+  deleteEmailTemplateFromFirestore,
+  deletePresetFromFirestore,
+  deleteQuotationFromFirestore,
+  enqueueOfflineMutation,
+  loadLocalWorkspace,
+  loadOfflineMutations,
+  publishPublicQuoteSnapshot,
+  saveLocalWorkspace,
+  saveProfileToFirestore,
+  upsertAssetToFirestore,
+  upsertCustomerToFirestore,
+  upsertEmailTemplateToFirestore,
+  upsertItemToFirestore,
+  upsertPresetToFirestore,
+  upsertQuotationToFirestore,
+  WorkspaceDataManager,
+  type PublishPublicQuoteResult,
+} from './services/dataManager';
+import type { BackupBundle } from './utils/cryptoBackup';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { OnboardingFlow } from './components/OnboardingFlow';
+import { AuthScreen } from './components/AuthScreen';
+import { FloatingDock, TopHeader } from './components/FloatingDock';
+import { QuotationBuilder } from './components/QuotationBuilder';
+import { SavedQuotationsView } from './components/SavedQuotationsView';
+import { CatalogView } from './components/CatalogView';
+import { CrmView } from './components/CrmView';
+import { PresetsStudioView } from './components/PresetsStudioView';
+import { AnalyticsView } from './components/AnalyticsView';
+import { Studio3DView } from './components/Studio3DView';
+import { SettingsView } from './components/SettingsView';
+import { PublicQuoteView } from './components/PublicQuoteView';
+import { AiAssistantOverlay } from './components/AiAssistantOverlay';
+import { LiquidGlassFilters } from './components/LiquidGlassFilters';
+import { LiquidGlassCaret } from './components/LiquidGlassCaret';
+import { VolumetricGlowLayer } from './components/VolumetricGlowLayer';
+
+const THEME_STORAGE_KEY = 'wings_theme_v1';
+const GLASS_MODE_KEY = 'wings_glass_mode_v1';
+const ONBOARDING_KEY = 'wings_onboarding_seen_v1';
+const LOCAL_GUEST_UID = 'local_guest_workspace';
+
+const DEFAULT_EXCHANGE_RATES_FROM_LKR: Record<CurrencyCode, number> = {
+  LKR: 1,
+  USD: 0.00338,
+  EUR: 0.00312,
+  GBP: 0.00266,
+  AED: 0.0124,
+  INR: 0.285,
+  SGD: 0.00452,
+  AUD: 0.00518,
+  JPY: 0.51,
+};
+
+function createFreshQuotation(
+  ownerId: string,
+  profile: UserProfile,
+  presets: TemplatePreset[],
+  existingCount: number,
+  rates: Record<CurrencyCode, number>
+): Quotation {
+  const now = new Date();
+  const valid = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
+  const issueDate = now.toISOString().slice(0, 10);
+  const validUntil = valid.toISOString().slice(0, 10);
+  const defaultPreset = presets.find((p) => p.isOfficial) || presets[0];
+  const currency: CurrencyCode = profile.defaultCurrency || 'LKR';
+  const exchangeRate = rates[currency] || 1;
+  const id = createSafeId('qt');
+  const shareId = createSafeId('share');
+
+  return {
+    id,
+    ownerId,
+    quoteNumber: generateQuoteNumber(existingCount + 1),
+    status: 'Draft',
+    currency,
+    exchangeRate,
+    presetId: defaultPreset?.id || 'preset_wings_official',
+    publicShareId: shareId,
+    payload: {
+      title: defaultPreset?.config.documentTitle || 'QUOTATION',
+      issueDate,
+      validUntil,
+      customerName: '',
+      customerContact: '',
+      customerEmail: '',
+      customerPhone: '',
+      customerAddress: '',
+      customerTaxNumber: '',
+      companyName: profile.pdfBranding.companyName || profile.companyName,
+      companyAddress: profile.pdfBranding.companyAddress || profile.companyAddress,
+      companyPhone: profile.pdfBranding.companyPhone || profile.companyPhone,
+      companyEmail: profile.pdfBranding.companyEmail || profile.companyEmail,
+      companyTaxNumber: profile.pdfBranding.taxNumber || profile.taxNumber,
+      lineItems: [],
+      taxRatePercent: 18,
+      vatEnabled: true,
+      freightChargeLkr: 0,
+      globalDiscountPercent: 0,
+      notes: '',
+      paymentTerms:
+        defaultPreset?.config.paymentTerms ||
+        '50% advance upon order confirmation; balance due prior to dispatch.',
+      footerDisclaimer:
+        defaultPreset?.config.footerDisclaimer ||
+        profile.pdfBranding.customFooterText ||
+        'Prices quoted in Sri Lankan Rupees (LKR) unless converted above.',
+      signature: {
+        mode: 'none',
+        drawnDataUrl: '',
+        uploadedDataUrl: '',
+        signerName: profile.displayName || 'Authorized Signatory',
+        signerTitle: profile.companyName || 'Wings Enterprises',
+        transform: { ...DEFAULT_SIGNATURE_TRANSFORM },
+      },
+      presetOverrides: {},
+      auditLog: [
+        {
+          id: createSafeId('aud'),
+          timestamp: now.toISOString(),
+          actor: profile.displayName || 'Workspace User',
+          action: 'Created',
+          detail: 'Initialized new A4 quotation workspace',
+        },
+      ],
+    },
+    grandTotal: 0,
+    grandTotalLkr: 0,
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+  };
+}
+
+function WingsAppContent() {
+  // Public QR Share route check (?quote=<shareId>)
+  const [publicShareId, setPublicShareId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('quote');
+  });
+
+  const isAutostart = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('autostart') === '1';
+  }, []);
+
+  // Light Liquid Glass is strictly the default theme
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(THEME_STORAGE_KEY) === 'dark';
+    } catch {
+      return false;
+    }
+  });
+
+  const [glassMode, setGlassMode] = useState<'clear' | 'tinted'>(() => {
+    try {
+      return localStorage.getItem(GLASS_MODE_KEY) === 'tinted' ? 'tinted' : 'clear';
+    } catch {
+      return 'clear';
+    }
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isDark) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, isDark ? 'dark' : 'light');
+    } catch {
+      // ignore
+    }
+  }, [isDark]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (glassMode === 'tinted') {
+      root.classList.add('glass-mode-tinted');
+    } else {
+      root.classList.remove('glass-mode-tinted');
+    }
+    try {
+      localStorage.setItem(GLASS_MODE_KEY, glassMode);
+    } catch {
+      // ignore
+    }
+  }, [glassMode]);
+
+  // Onboarding & Auth lifecycle
+  const [authResolved, setAuthResolved] = useState<boolean>(isAutostart);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [localSessionActive, setLocalSessionActive] = useState<boolean>(isAutostart);
+  const [isHydrating, setIsHydrating] = useState<boolean>(false);
+  const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(0);
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(() => {
+    if (isAutostart) return false;
+    try {
+      return localStorage.getItem(ONBOARDING_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
+
+  const dataManagerRef = useRef<WorkspaceDataManager | null>(null);
+
+  // Core workspace state (starts completely clean for items, customers, quotations; preserves editable presets)
+  const [profile, setProfile] = useState<UserProfile>(() =>
+    buildDefaultUserProfile(LOCAL_GUEST_UID, '', 'Wings Operator', '')
+  );
+  const [items, setItems] = useState<CatalogItem[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [presets, setPresets] = useState<TemplatePreset[]>(() =>
+    buildDefaultPresets(LOCAL_GUEST_UID)
+  );
+  const [assets, setAssets] = useState<BrandAsset[]>([]);
+  const [quotations, setQuotations] = useState<Quotation[]>([]);
+  const [emailTemplates, setEmailTemplates] = useState<EmailTemplate[]>(() =>
+    buildDefaultEmailTemplates(LOCAL_GUEST_UID)
+  );
+
+  // Exchange rates (default LKR = 1)
+  const [ratesFromLkr, setRatesFromLkr] = useState<Record<CurrencyCode, number>>(
+    DEFAULT_EXCHANGE_RATES_FROM_LKR
+  );
+  const [ratesSource, setRatesSource] = useState<string>('Baseline LKR');
+
+  // Navigation & UI state
+  const [activeTab, setActiveTab] = useState<NavTab>('builder');
+  const [isPrintPreview, setIsPrintPreview] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [builderModalTrigger, setBuilderModalTrigger] = useState<'export' | 'qr' | null>(null);
+  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [activeQuotation, setActiveQuotation] = useState<Quotation>(() => {
+    const defProfile = buildDefaultUserProfile(LOCAL_GUEST_UID, '', 'Wings Operator', '');
+    const defPresets = buildDefaultPresets(LOCAL_GUEST_UID);
+    return createFreshQuotation(
+      LOCAL_GUEST_UID,
+      defProfile,
+      defPresets,
+      0,
+      DEFAULT_EXCHANGE_RATES_FROM_LKR
+    );
+  });
+
+  const notify = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
+    setToast({ text, type });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3600);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // Fetch live exchange rates from Express backend
+  const refreshRates = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/rates');
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        rates?: Record<CurrencyCode, number>;
+        source?: string;
+      };
+      if (data.rates) {
+        setRatesFromLkr({ ...DEFAULT_EXCHANGE_RATES_FROM_LKR, ...data.rates });
+        setRatesSource(data.source === 'live' ? 'Live FX' : 'Cached FX');
+      }
+    } catch {
+      // Keep baseline rates silently
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshRates();
+  }, [refreshRates]);
+
+  // Listen to browser back/forward for ?quote= changes
+  useEffect(() => {
+    const onPop = () => {
+      setPublicShareId(new URLSearchParams(window.location.search).get('quote'));
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  // Load saved local workspace if entering guest/autostart mode
+  const initializeLocalWorkspace = useCallback(() => {
+    const saved = loadLocalWorkspace(LOCAL_GUEST_UID);
+    if (saved) {
+      setProfile(saved.profile);
+      setItems(saved.items || []);
+      setCustomers(saved.customers || []);
+      setPresets(
+        saved.presets && saved.presets.length > 0
+          ? saved.presets
+          : buildDefaultPresets(LOCAL_GUEST_UID)
+      );
+      setAssets(saved.assets || []);
+      setQuotations(saved.quotations || []);
+      setEmailTemplates(
+        saved.emailTemplates && saved.emailTemplates.length > 0
+          ? saved.emailTemplates
+          : buildDefaultEmailTemplates(LOCAL_GUEST_UID)
+      );
+      setActiveQuotation(
+        createFreshQuotation(
+          LOCAL_GUEST_UID,
+          saved.profile,
+          saved.presets && saved.presets.length > 0
+            ? saved.presets
+            : buildDefaultPresets(LOCAL_GUEST_UID),
+          (saved.quotations || []).length,
+          ratesFromLkr
+        )
+      );
+    } else {
+      const freshProfile = buildDefaultUserProfile(LOCAL_GUEST_UID, '', 'Wings Operator', '');
+      const freshPresets = buildDefaultPresets(LOCAL_GUEST_UID);
+      setProfile(freshProfile);
+      setItems([]);
+      setCustomers([]);
+      setPresets(freshPresets);
+      setAssets([]);
+      setQuotations([]);
+      setEmailTemplates(buildDefaultEmailTemplates(LOCAL_GUEST_UID));
+      setActiveQuotation(
+        createFreshQuotation(LOCAL_GUEST_UID, freshProfile, freshPresets, 0, ratesFromLkr)
+      );
+    }
+    setLocalSessionActive(true);
+  }, [ratesFromLkr]);
+
+  useEffect(() => {
+    if (isAutostart) {
+      initializeLocalWorkspace();
+    }
+  }, [isAutostart, initializeLocalWorkspace]);
+
+  // Persist local guest workspace automatically
+  useEffect(() => {
+    if (!localSessionActive || isAuthenticated) return;
+    saveLocalWorkspace(LOCAL_GUEST_UID, {
+      profile,
+      items,
+      customers,
+      presets,
+      assets,
+      quotations,
+      emailTemplates,
+    });
+  }, [
+    localSessionActive,
+    isAuthenticated,
+    profile,
+    items,
+    customers,
+    presets,
+    assets,
+    quotations,
+    emailTemplates,
+  ]);
+
+  const ratesRef = useRef(ratesFromLkr);
+  useEffect(() => {
+    ratesRef.current = ratesFromLkr;
+  }, [ratesFromLkr]);
+
+  // Centralized WorkspaceDataManager handling AuthStateChanged, token hydration & strict cache clearing
+  useEffect(() => {
+    const manager = new WorkspaceDataManager();
+    dataManagerRef.current = manager;
+    let hydrateTimer: number | null = null;
+
+    const stop = manager.start({
+      onSignedOut: (hadPreviousUser) => {
+        setIsHydrating(false);
+        if (hadPreviousUser) {
+          setItems([]);
+          setCustomers([]);
+          setAssets([]);
+          setQuotations([]);
+          const cleanProfile = buildDefaultUserProfile(LOCAL_GUEST_UID, '', 'Wings Operator', '');
+          const cleanPresets = buildDefaultPresets(LOCAL_GUEST_UID);
+          setProfile(cleanProfile);
+          setPresets(cleanPresets);
+          setEmailTemplates(buildDefaultEmailTemplates(LOCAL_GUEST_UID));
+          setActiveQuotation(
+            createFreshQuotation(LOCAL_GUEST_UID, cleanProfile, cleanPresets, 0, ratesRef.current)
+          );
+        }
+        setIsAuthenticated(false);
+      },
+      onUserInitialized: (user, ensuredProfile, initialPresets) => {
+        setIsAuthenticated(true);
+        setLocalSessionActive(false);
+        setIsHydrating(true);
+        if (hydrateTimer) window.clearTimeout(hydrateTimer);
+        hydrateTimer = window.setTimeout(() => setIsHydrating(false), 1400);
+        setItems([]);
+        setCustomers([]);
+        setAssets([]);
+        setQuotations([]);
+        setProfile(ensuredProfile);
+        setPresets(initialPresets);
+        setEmailTemplates(buildDefaultEmailTemplates(user.uid));
+        setPendingOfflineCount(loadOfflineMutations(user.uid).length);
+        setActiveQuotation(
+          createFreshQuotation(user.uid, ensuredProfile, initialPresets, 0, ratesRef.current)
+        );
+      },
+      onProfile: (p) => setProfile(p),
+      onItems: (list) => setItems(list),
+      onCustomers: (list) => {
+        setCustomers(list);
+        setIsHydrating(false);
+      },
+      onPresets: (list) => setPresets(list),
+      onAssets: (list) => setAssets(list),
+      onQuotations: (list) => {
+        setQuotations(list);
+        setIsHydrating(false);
+      },
+      onEmailTemplates: (list) => {
+        if (list.length > 0) setEmailTemplates(list);
+      },
+      onAuthResolved: () => setAuthResolved(true),
+      onError: (friendlyMessage) => notify(friendlyMessage, 'err'),
+    });
+
+    return () => {
+      if (hydrateTimer) window.clearTimeout(hydrateTimer);
+      stop();
+      dataManagerRef.current = null;
+    };
+  }, [notify]);
+
+  const ownerId = isAuthenticated ? profile.uid : LOCAL_GUEST_UID;
+
+  // Quotation editing with live totals & audit log
+  const handleChangeQuotation = useCallback(
+    (updated: Quotation, auditAction?: string, auditDetail?: string) => {
+      const totals = calculateQuotationTotals(updated.payload, updated.exchangeRate);
+      const nextAudit = auditAction
+        ? [
+            {
+              id: createSafeId('aud'),
+              timestamp: new Date().toISOString(),
+              actor: profile.displayName || 'Operator',
+              action: auditAction,
+              detail: auditDetail || auditAction,
+            },
+            ...(updated.payload.auditLog || []),
+          ].slice(0, 60)
+        : updated.payload.auditLog;
+
+      setActiveQuotation({
+        ...updated,
+        grandTotal: totals.grandTotalDisplay,
+        grandTotalLkr: totals.grandTotalLkr,
+        updatedAt: new Date().toISOString(),
+        payload: {
+          ...updated.payload,
+          auditLog: nextAudit,
+        },
+      });
+    },
+    [profile.displayName]
+  );
+
+  // Save Quotation (persists to Firestore or Local Workspace & updates Saved Quotations immediately)
+  const handleSaveQuotation = useCallback(
+    async (quoteToSave: Quotation) => {
+      const totals = calculateQuotationTotals(quoteToSave.payload, quoteToSave.exchangeRate);
+      const now = new Date().toISOString();
+      const exists = quotations.some((q) => q.id === quoteToSave.id);
+      const normalized: Quotation = {
+        ...quoteToSave,
+        ownerId,
+        publicShareId: quoteToSave.publicShareId || createSafeId('share'),
+        grandTotal: totals.grandTotalDisplay,
+        grandTotalLkr: totals.grandTotalLkr,
+        updatedAt: now,
+        createdAt: exists ? quoteToSave.createdAt : now,
+      };
+
+      setActiveQuotation(normalized);
+      setQuotations((prev) => {
+        const filtered = prev.filter((q) => q.id !== normalized.id);
+        return [normalized, ...filtered];
+      });
+
+      if (isAuthenticated) {
+        await upsertQuotationToFirestore(ownerId, normalized, !exists);
+      }
+
+      // Also keep public snapshot fresh if it already has a shareId
+      const matchedPreset =
+        presets.find((p) => p.id === normalized.presetId) ||
+        presets.find((p) => p.isOfficial) ||
+        presets[0];
+      if (matchedPreset && normalized.publicShareId) {
+        await publishPublicQuoteSnapshot(
+          {
+            shareId: normalized.publicShareId,
+            ownerId,
+            quoteNumber: normalized.quoteNumber,
+            quoteData: normalized,
+            presetData: matchedPreset,
+            verificationConfig: profile.qrVerificationConfig,
+            updatedAt: now,
+          },
+          isAuthenticated
+        ).catch(() => {});
+      }
+
+      notify(`Saved quotation ${normalized.quoteNumber}`);
+    },
+    [isAuthenticated, notify, ownerId, presets, profile.qrVerificationConfig, quotations]
+  );
+
+  // Publish public QR snapshot & return clean PublishPublicQuoteResult (zero raw permission errors!)
+  const handlePublishPublicQr = useCallback(
+    async (
+      quote: Quotation,
+      preset: TemplatePreset,
+      overrideQrConfig?: QrVerificationConfig
+    ): Promise<PublishPublicQuoteResult> => {
+      const shareId = quote.publicShareId || createSafeId('share');
+      const totals = calculateQuotationTotals(quote.payload, quote.exchangeRate);
+      const now = new Date().toISOString();
+      const effectiveQrConfig = overrideQrConfig || profile.qrVerificationConfig;
+      const normalized: Quotation = {
+        ...quote,
+        ownerId,
+        publicShareId: shareId,
+        grandTotal: totals.grandTotalDisplay,
+        grandTotalLkr: totals.grandTotalLkr,
+        updatedAt: now,
+      };
+
+      const exists = quotations.some((q) => q.id === normalized.id);
+      setActiveQuotation(normalized);
+      setQuotations((prev) => [normalized, ...prev.filter((q) => q.id !== normalized.id)]);
+
+      if (isAuthenticated) {
+        try {
+          await upsertQuotationToFirestore(ownerId, normalized, !exists);
+        } catch {
+          const queued = enqueueOfflineMutation(ownerId, {
+            collection: 'quotations',
+            action: 'upsert',
+            recordId: normalized.id,
+            payload: normalized,
+          });
+          setPendingOfflineCount(queued.length);
+        }
+      }
+
+      const publishResult = await publishPublicQuoteSnapshot(
+        {
+          shareId,
+          ownerId,
+          quoteNumber: normalized.quoteNumber,
+          quoteData: normalized,
+          presetData: preset,
+          verificationConfig: effectiveQrConfig,
+          createdAt: now,
+          updatedAt: now,
+        },
+        isAuthenticated
+      );
+
+      // If a fresh shareId was minted to avoid collision, update local & cloud quotation pointer
+      if (publishResult.shareId !== shareId) {
+        const syncedQuote: Quotation = { ...normalized, publicShareId: publishResult.shareId };
+        setActiveQuotation(syncedQuote);
+        setQuotations((prev) => [syncedQuote, ...prev.filter((q) => q.id !== syncedQuote.id)]);
+        if (isAuthenticated) {
+          void upsertQuotationToFirestore(ownerId, syncedQuote, false).catch(() => {});
+        }
+      }
+
+      return publishResult;
+    },
+    [isAuthenticated, ownerId, profile.qrVerificationConfig, quotations]
+  );
+
+  // Email Templates CRUD
+  const handleSaveEmailTemplate = useCallback(
+    async (tpl: EmailTemplate) => {
+      const normalized: EmailTemplate = {
+        ...tpl,
+        ownerId,
+        updatedAt: new Date().toISOString(),
+      };
+      setEmailTemplates((prev) => [normalized, ...prev.filter((t) => t.id !== normalized.id)]);
+      if (isAuthenticated) {
+        await upsertEmailTemplateToFirestore(ownerId, normalized);
+      }
+      notify(`Saved email template "${normalized.name}"`);
+    },
+    [isAuthenticated, notify, ownerId]
+  );
+
+  const handleDeleteEmailTemplate = useCallback(
+    async (templateId: string) => {
+      setEmailTemplates((prev) => prev.filter((t) => t.id !== templateId));
+      if (isAuthenticated) {
+        await deleteEmailTemplateFromFirestore(ownerId, templateId);
+      }
+      notify('Deleted email template');
+    },
+    [isAuthenticated, notify, ownerId]
+  );
+
+  // Offline Queue Replay
+  const handleFlushOfflineQueue = useCallback(async () => {
+    if (!isAuthenticated) return;
+    const queued = loadOfflineMutations(ownerId);
+    if (queued.length === 0) {
+      setPendingOfflineCount(0);
+      notify('Workspace is already up to date');
+      return;
+    }
+    let replayed = 0;
+    for (const mut of queued) {
+      try {
+        if (mut.collection === 'quotations' && mut.action === 'upsert' && mut.payload) {
+          await upsertQuotationToFirestore(ownerId, mut.payload as Quotation, false);
+          replayed += 1;
+        } else if (mut.collection === 'items' && mut.action === 'upsert' && mut.payload) {
+          await upsertItemToFirestore(ownerId, mut.payload as CatalogItem, false);
+          replayed += 1;
+        } else if (mut.collection === 'customers' && mut.action === 'upsert' && mut.payload) {
+          await upsertCustomerToFirestore(ownerId, mut.payload as Customer, false);
+          replayed += 1;
+        }
+      } catch {
+        // Keep going for remaining items
+      }
+    }
+    clearOfflineMutations(ownerId);
+    setPendingOfflineCount(0);
+    notify(`Synced ${replayed} queued offline change(s) to cloud`);
+  }, [isAuthenticated, notify, ownerId]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      if (isAuthenticated && loadOfflineMutations(ownerId).length > 0) {
+        void handleFlushOfflineQueue();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [handleFlushOfflineQueue, isAuthenticated, ownerId]);
+
+  const openPublicPreview = useCallback((shareId: string) => {
+    const url = `${window.location.pathname}?quote=${encodeURIComponent(shareId)}`;
+    window.history.pushState({}, '', url);
+    setPublicShareId(shareId);
+  }, []);
+
+  // Catalog CRUD with live propagation to active & draft quotations
+  const handleSaveCatalogItem = useCallback(
+    async (
+      itemData: Omit<CatalogItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+      existingId?: string
+    ) => {
+      const now = new Date().toISOString();
+      const existing = existingId ? items.find((i) => i.id === existingId) : undefined;
+      const fullItem: CatalogItem = {
+        ...itemData,
+        id: existing ? existing.id : createSafeId('item'),
+        ownerId,
+        deleted: existing?.deleted ?? false,
+        createdAt: existing ? existing.createdAt : now,
+        updatedAt: now,
+      };
+
+      setItems((prev) => [fullItem, ...prev.filter((i) => i.id !== fullItem.id)]);
+      if (isAuthenticated) {
+        await upsertItemToFirestore(ownerId, fullItem, !existing);
+      }
+
+      // Live sync edited catalog item details into active quotation
+      if (existing) {
+        setActiveQuotation((prev) => {
+          const hasMatch = prev.payload.lineItems.some((l) => l.catalogItemId === fullItem.id);
+          if (!hasMatch) return prev;
+          const updatedLines = prev.payload.lineItems.map((l) =>
+            l.catalogItemId === fullItem.id
+              ? {
+                  ...l,
+                  name: fullItem.name,
+                  sku: fullItem.sku,
+                  unitPriceLkr: fullItem.unitPrice,
+                  description: fullItem.description || l.description,
+                  imageDataUrl: fullItem.imageDataUrl || l.imageDataUrl,
+                }
+              : l
+          );
+          const nextPayload = { ...prev.payload, lineItems: updatedLines };
+          const totals = calculateQuotationTotals(nextPayload, prev.exchangeRate);
+          return {
+            ...prev,
+            payload: nextPayload,
+            grandTotal: totals.grandTotalDisplay,
+            grandTotalLkr: totals.grandTotalLkr,
+            updatedAt: now,
+          };
+        });
+
+        // Also sync matching saved Draft quotations
+        setQuotations((prev) =>
+          prev.map((q) => {
+            if (q.status !== 'Draft') return q;
+            const hasMatch = q.payload.lineItems.some((l) => l.catalogItemId === fullItem.id);
+            if (!hasMatch) return q;
+            const updatedLines = q.payload.lineItems.map((l) =>
+              l.catalogItemId === fullItem.id
+                ? {
+                    ...l,
+                    name: fullItem.name,
+                    sku: fullItem.sku,
+                    unitPriceLkr: fullItem.unitPrice,
+                    description: fullItem.description || l.description,
+                    imageDataUrl: fullItem.imageDataUrl || l.imageDataUrl,
+                  }
+                : l
+            );
+            const nextPayload = { ...q.payload, lineItems: updatedLines };
+            const totals = calculateQuotationTotals(nextPayload, q.exchangeRate);
+            const nextQ: Quotation = {
+              ...q,
+              payload: nextPayload,
+              grandTotal: totals.grandTotalDisplay,
+              grandTotalLkr: totals.grandTotalLkr,
+              updatedAt: now,
+            };
+            if (isAuthenticated) {
+              void upsertQuotationToFirestore(ownerId, nextQ, false).catch(() => {});
+            }
+            return nextQ;
+          })
+        );
+      }
+
+      notify(existing ? `Updated catalog item "${fullItem.name}"` : `Added "${fullItem.name}" to catalog`);
+    },
+    [isAuthenticated, items, notify, ownerId]
+  );
+
+  const handleSoftDeleteItem = useCallback(
+    async (itemId: string, deleted: boolean) => {
+      const target = items.find((i) => i.id === itemId);
+      if (!target) return;
+      const updated: CatalogItem = { ...target, deleted, updatedAt: new Date().toISOString() };
+      setItems((prev) => prev.map((i) => (i.id === itemId ? updated : i)));
+      if (isAuthenticated) {
+        await upsertItemToFirestore(ownerId, updated, false);
+      }
+      notify(deleted ? `Archived "${target.name}"` : `Restored "${target.name}"`);
+    },
+    [isAuthenticated, items, notify, ownerId]
+  );
+
+  const handleAddItemToQuotation = useCallback(
+    (item: CatalogItem, quantity = 1) => {
+      const newLine: QuotationLineItem = {
+        id: createSafeId('ln'),
+        catalogItemId: item.id,
+        name: item.name,
+        sku: item.sku,
+        description: [item.material, item.weight, item.description].filter(Boolean).join(' · '),
+        quantity,
+        unit: item.unit || 'Pair',
+        unitMultiplier: 1,
+        unitPriceLkr: item.unitPrice,
+        discountPercent: 0,
+        imageDataUrl: item.imageDataUrl || '',
+      };
+
+      setActiveQuotation((prev) => {
+        const nextPayload = {
+          ...prev.payload,
+          lineItems: [...prev.payload.lineItems, newLine],
+          auditLog: [
+            {
+              id: createSafeId('aud'),
+              timestamp: new Date().toISOString(),
+              actor: profile.displayName || 'Operator',
+              action: 'Item Added',
+              detail: `${quantity} × ${item.name} (${item.sku})`,
+            },
+            ...(prev.payload.auditLog || []),
+          ].slice(0, 60),
+        };
+        const totals = calculateQuotationTotals(nextPayload, prev.exchangeRate);
+        return {
+          ...prev,
+          payload: nextPayload,
+          grandTotal: totals.grandTotalDisplay,
+          grandTotalLkr: totals.grandTotalLkr,
+          updatedAt: new Date().toISOString(),
+        };
+      });
+
+      setActiveTab('builder');
+      notify(`Added "${item.name}" to active quotation`);
+    },
+    [notify, profile.displayName]
+  );
+
+  // CRM Customer CRUD with live sync into active & draft quotations
+  const handleSaveCustomer = useCallback(
+    async (
+      customerData: Omit<Customer, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+      existingId?: string
+    ): Promise<Customer> => {
+      const now = new Date().toISOString();
+      const existing = existingId ? customers.find((c) => c.id === existingId) : undefined;
+      const fullCustomer: Customer = {
+        ...customerData,
+        id: existing ? existing.id : createSafeId('cust'),
+        ownerId,
+        createdAt: existing ? existing.createdAt : now,
+        updatedAt: now,
+      };
+
+      setCustomers((prev) => [fullCustomer, ...prev.filter((c) => c.id !== fullCustomer.id)]);
+      if (isAuthenticated) {
+        await upsertCustomerToFirestore(ownerId, fullCustomer, !existing);
+      }
+
+      // Live sync edited CRM customer into active quotation & matching draft quotes
+      if (existing) {
+        setActiveQuotation((prev) => {
+          if (prev.customerId !== fullCustomer.id) return prev;
+          return {
+            ...prev,
+            updatedAt: now,
+            payload: {
+              ...prev.payload,
+              customerName: fullCustomer.businessName,
+              customerContact: fullCustomer.contactPerson,
+              customerEmail: fullCustomer.email,
+              customerPhone: fullCustomer.phone,
+              customerAddress: fullCustomer.address,
+              customerTaxNumber: fullCustomer.taxNumber,
+            },
+          };
+        });
+
+        setQuotations((prev) =>
+          prev.map((q) => {
+            if (q.customerId !== fullCustomer.id || q.status !== 'Draft') return q;
+            const nextQ: Quotation = {
+              ...q,
+              updatedAt: now,
+              payload: {
+                ...q.payload,
+                customerName: fullCustomer.businessName,
+                customerContact: fullCustomer.contactPerson,
+                customerEmail: fullCustomer.email,
+                customerPhone: fullCustomer.phone,
+                customerAddress: fullCustomer.address,
+                customerTaxNumber: fullCustomer.taxNumber,
+              },
+            };
+            if (isAuthenticated) {
+              void upsertQuotationToFirestore(ownerId, nextQ, false).catch(() => {});
+            }
+            return nextQ;
+          })
+        );
+      }
+
+      notify(
+        existing
+          ? `Updated CRM client "${fullCustomer.businessName}"`
+          : `Added "${fullCustomer.businessName}" to CRM`
+      );
+      return fullCustomer;
+    },
+    [customers, isAuthenticated, notify, ownerId]
+  );
+
+  const handleDeleteCustomer = useCallback(
+    async (customerId: string) => {
+      setCustomers((prev) => prev.filter((c) => c.id !== customerId));
+      if (isAuthenticated) {
+        await deleteCustomerFromFirestore(ownerId, customerId);
+      }
+      notify('Removed client from CRM');
+    },
+    [isAuthenticated, notify, ownerId]
+  );
+
+  // One-click CRM Auto-Fill WITHOUT erasing existing line items
+  const handleAutoFillCustomer = useCallback(
+    (customer: Customer) => {
+      setActiveQuotation((prev) => ({
+        ...prev,
+        customerId: customer.id,
+        updatedAt: new Date().toISOString(),
+        payload: {
+          ...prev.payload,
+          customerName: customer.businessName,
+          customerContact: customer.contactPerson,
+          customerEmail: customer.email,
+          customerPhone: customer.phone,
+          customerAddress: customer.address,
+          customerTaxNumber: customer.taxNumber,
+          auditLog: [
+            {
+              id: createSafeId('aud'),
+              timestamp: new Date().toISOString(),
+              actor: profile.displayName || 'Operator',
+              action: 'CRM Auto-Fill',
+              detail: `Populated client "${customer.businessName}" without modifying line items`,
+            },
+            ...(prev.payload.auditLog || []),
+          ].slice(0, 60),
+        },
+      }));
+      setActiveTab('builder');
+      notify(`Auto-filled ${customer.businessName} into Quotation Builder`);
+    },
+    [notify, profile.displayName]
+  );
+
+  // Presets & Assets CRUD
+  const handleSavePreset = useCallback(
+    async (preset: TemplatePreset, isNew: boolean) => {
+      const normalized: TemplatePreset = {
+        ...preset,
+        ownerId,
+        updatedAt: new Date().toISOString(),
+      };
+      setPresets((prev) => {
+        const next = [normalized, ...prev.filter((p) => p.id !== normalized.id)];
+        next.sort((a, b) => Number(Boolean(b.isOfficial)) - Number(Boolean(a.isOfficial)));
+        return next;
+      });
+      if (isAuthenticated) {
+        await upsertPresetToFirestore(ownerId, normalized, isNew);
+      }
+      notify(isNew ? `Saved preset "${normalized.name}"` : `Updated preset "${normalized.name}"`);
+    },
+    [isAuthenticated, notify, ownerId]
+  );
+
+  const handleDeletePreset = useCallback(
+    async (presetId: string) => {
+      setPresets((prev) => prev.filter((p) => p.id !== presetId));
+      if (isAuthenticated) {
+        await deletePresetFromFirestore(ownerId, presetId);
+      }
+      notify('Deleted custom preset');
+    },
+    [isAuthenticated, notify, ownerId]
+  );
+
+  const handleAddAsset = useCallback(
+    async (assetData: Omit<BrandAsset, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => {
+      const now = new Date().toISOString();
+      const asset: BrandAsset = {
+        ...assetData,
+        id: createSafeId('ast'),
+        ownerId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setAssets((prev) => [asset, ...prev]);
+      if (isAuthenticated) {
+        await upsertAssetToFirestore(ownerId, asset);
+      }
+      notify(`Uploaded asset "${asset.name}"`);
+    },
+    [isAuthenticated, notify, ownerId]
+  );
+
+  const handleDeleteAsset = useCallback(
+    async (assetId: string) => {
+      setAssets((prev) => prev.filter((a) => a.id !== assetId));
+      if (isAuthenticated) {
+        await deleteAssetFromFirestore(ownerId, assetId);
+      }
+      notify('Removed brand asset');
+    },
+    [isAuthenticated, notify, ownerId]
+  );
+
+  // Profile & QR Verification Portal Customization
+  const handleSaveProfile = useCallback(
+    async (updated: UserProfile) => {
+      const normalized = { ...updated, updatedAt: new Date().toISOString() };
+      setProfile(normalized);
+      if (isAuthenticated) {
+        await saveProfileToFirestore(normalized);
+      }
+      // Sync updated company branding into current draft quotation
+      setActiveQuotation((prev) => ({
+        ...prev,
+        payload: {
+          ...prev.payload,
+          companyName: normalized.pdfBranding.companyName || normalized.companyName,
+          companyAddress: normalized.pdfBranding.companyAddress || normalized.companyAddress,
+          companyPhone: normalized.pdfBranding.companyPhone || normalized.companyPhone,
+          companyEmail: normalized.pdfBranding.companyEmail || normalized.companyEmail,
+          companyTaxNumber: normalized.pdfBranding.taxNumber || normalized.taxNumber,
+        },
+      }));
+      notify('Saved profile & PDF branding settings');
+    },
+    [isAuthenticated, notify]
+  );
+
+  const handleSaveQrVerificationConfig = useCallback(
+    async (qrConfig: QrVerificationConfig) => {
+      const updatedProfile: UserProfile = {
+        ...profile,
+        qrVerificationConfig: qrConfig,
+        updatedAt: new Date().toISOString(),
+      };
+      setProfile(updatedProfile);
+      if (isAuthenticated) {
+        await saveProfileToFirestore(updatedProfile);
+      }
+      notify('Updated Public QR Verification Portal customization');
+    },
+    [isAuthenticated, notify, profile]
+  );
+
+  // Saved Quotations Actions
+  const handleNewQuotation = useCallback(() => {
+    const fresh = createFreshQuotation(ownerId, profile, presets, quotations.length, ratesFromLkr);
+    setActiveQuotation(fresh);
+    setActiveTab('builder');
+  }, [ownerId, presets, profile, quotations.length, ratesFromLkr]);
+
+  const handleDuplicateQuotation = useCallback(
+    async (quote: Quotation) => {
+      const now = new Date().toISOString();
+      const dup: Quotation = {
+        ...quote,
+        id: createSafeId('qt'),
+        publicShareId: createSafeId('share'),
+        quoteNumber: generateQuoteNumber(quotations.length + 1),
+        status: 'Draft',
+        createdAt: now,
+        updatedAt: now,
+      };
+      setQuotations((prev) => [dup, ...prev]);
+      if (isAuthenticated) {
+        await upsertQuotationToFirestore(ownerId, dup, true);
+      }
+      notify(`Duplicated as ${dup.quoteNumber}`);
+    },
+    [isAuthenticated, notify, ownerId, quotations.length]
+  );
+
+  const handleUpdateQuotationStatus = useCallback(
+    async (quoteId: string, status: QuotationStatus) => {
+      const target = quotations.find((q) => q.id === quoteId);
+      if (!target) return;
+      const updated: Quotation = { ...target, status, updatedAt: new Date().toISOString() };
+      setQuotations((prev) => prev.map((q) => (q.id === quoteId ? updated : q)));
+      if (activeQuotation.id === quoteId) {
+        setActiveQuotation(updated);
+      }
+      if (isAuthenticated) {
+        await upsertQuotationToFirestore(ownerId, updated, false);
+      }
+    },
+    [activeQuotation.id, isAuthenticated, ownerId, quotations]
+  );
+
+  const handleDeleteQuotation = useCallback(
+    async (quoteId: string) => {
+      setQuotations((prev) => prev.filter((q) => q.id !== quoteId));
+      if (isAuthenticated) {
+        await deleteQuotationFromFirestore(ownerId, quoteId);
+      }
+      notify('Deleted saved quotation');
+    },
+    [isAuthenticated, notify, ownerId]
+  );
+
+  // Encrypted Backup Export / Restore
+  const handleExportBackupBundle = useCallback((): BackupBundle => {
+    return {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      accountEmail: profile.email || 'local@wingsenterprises.lk',
+      data: {
+        profile,
+        items,
+        customers,
+        presets,
+        assets,
+        quotations,
+      },
+    };
+  }, [assets, customers, items, presets, profile, quotations]);
+
+  const handleRestoreBackupBundle = useCallback(
+    async (bundle: BackupBundle) => {
+      const payload = bundle.data;
+      if (!payload) return;
+
+      if (payload.profile) {
+        const mergedProfile: UserProfile = {
+          ...(payload.profile as UserProfile),
+          uid: ownerId,
+        };
+        setProfile(mergedProfile);
+        if (isAuthenticated) {
+          await saveProfileToFirestore(mergedProfile);
+        }
+      }
+      const nextItems = ((payload.items || []) as CatalogItem[]).map((i) => ({ ...i, ownerId }));
+      const nextCustomers = ((payload.customers || []) as Customer[]).map((c) => ({
+        ...c,
+        ownerId,
+      }));
+      const nextPresets = ((payload.presets || []) as TemplatePreset[]).map((p) => ({
+        ...p,
+        ownerId,
+      }));
+      const nextAssets = ((payload.assets || []) as BrandAsset[]).map((a) => ({ ...a, ownerId }));
+      const nextQuotes = ((payload.quotations || []) as Quotation[]).map((q) => ({
+        ...q,
+        ownerId,
+      }));
+
+      setItems(nextItems);
+      setCustomers(nextCustomers);
+      if (nextPresets.length > 0) setPresets(nextPresets);
+      setAssets(nextAssets);
+      setQuotations(nextQuotes);
+
+      if (isAuthenticated) {
+        await Promise.all([
+          ...nextItems.map((i) => upsertItemToFirestore(ownerId, i, true)),
+          ...nextCustomers.map((c) => upsertCustomerToFirestore(ownerId, c, true)),
+          ...nextPresets.map((p) => upsertPresetToFirestore(ownerId, p, true)),
+          ...nextAssets.map((a) => upsertAssetToFirestore(ownerId, a)),
+          ...nextQuotes.map((q) => upsertQuotationToFirestore(ownerId, q, true)),
+        ]);
+      }
+      notify('Restored encrypted workspace backup successfully');
+    },
+    [isAuthenticated, notify, ownerId]
+  );
+
+  // Autonomous AI Virtual Cursor Executor
+  const handleExecuteCursorAction = useCallback(
+    async (action: CursorAction) => {
+      switch (action.type) {
+        case 'navigate': {
+          const validTabs: NavTab[] = [
+            'builder',
+            'quotations',
+            'catalog',
+            'crm',
+            'presets',
+            'analytics',
+            'studio3d',
+            'settings',
+          ];
+          if (action.targetId && validTabs.includes(action.targetId as NavTab)) {
+            setActiveTab(action.targetId as NavTab);
+          }
+          break;
+        }
+        case 'select_crm': {
+          const cust =
+            customers.find((c) => c.id === action.targetId) ||
+            customers.find((c) =>
+              c.businessName.toLowerCase().includes((action.targetId || '').toLowerCase())
+            );
+          if (cust) handleAutoFillCustomer(cust);
+          break;
+        }
+        case 'add_item': {
+          const item =
+            items.find((i) => !i.deleted && i.id === action.targetId) ||
+            items.find(
+              (i) =>
+                !i.deleted &&
+                (i.name.toLowerCase().includes((action.targetId || '').toLowerCase()) ||
+                  i.sku.toLowerCase().includes((action.targetId || '').toLowerCase()))
+            );
+          if (item) handleAddItemToQuotation(item, action.quantity || 1);
+          break;
+        }
+        case 'set_preset': {
+          const preset =
+            presets.find((p) => p.id === action.targetId) ||
+            presets.find((p) =>
+              p.name.toLowerCase().includes((action.targetId || '').toLowerCase())
+            );
+          if (preset) {
+            setActiveQuotation((prev) => ({
+              ...prev,
+              presetId: preset.id,
+              updatedAt: new Date().toISOString(),
+            }));
+            notify(`Applied A4 preset "${preset.name}"`);
+          }
+          break;
+        }
+        case 'toggle_theme':
+          setIsDark((d) => !d);
+          break;
+        case 'save_quote':
+          await handleSaveQuotation(activeQuotation);
+          break;
+        case 'open_export':
+          setActiveTab('builder');
+          setBuilderModalTrigger('export');
+          break;
+        case 'open_qr':
+          setActiveTab('builder');
+          setBuilderModalTrigger('qr');
+          break;
+        default:
+          break;
+      }
+    },
+    [
+      activeQuotation,
+      customers,
+      handleAddItemToQuotation,
+      handleAutoFillCustomer,
+      handleSaveQuotation,
+      items,
+      notify,
+      presets,
+    ]
+  );
+
+  // Google + Email/Password Sign-In & Sign-Out handlers
+  const handleGoogleSignIn = useCallback(async () => {
+    await signInWithGoogleOneClick();
+  }, []);
+
+  const handleEmailSignIn = useCallback(async (email: string, password: string) => {
+    await signInWithEmail(email, password);
+  }, []);
+
+  const handleEmailSignUp = useCallback(
+    async (email: string, password: string, displayName: string) => {
+      await signUpWithEmail(email, password, displayName);
+    },
+    []
+  );
+
+  const handleSignOut = useCallback(async () => {
+    if (isAuthenticated) {
+      await signOutAccount();
+    }
+    clearPrivateLocalCaches();
+    setLocalSessionActive(false);
+    setIsAuthenticated(false);
+    setItems([]);
+    setCustomers([]);
+    setAssets([]);
+    setQuotations([]);
+    const cleanProfile = buildDefaultUserProfile(LOCAL_GUEST_UID, '', 'Wings Operator', '');
+    const cleanPresets = buildDefaultPresets(LOCAL_GUEST_UID);
+    setProfile(cleanProfile);
+    setPresets(cleanPresets);
+    setActiveQuotation(
+      createFreshQuotation(LOCAL_GUEST_UID, cleanProfile, cleanPresets, 0, ratesFromLkr)
+    );
+    notify('Signed out and cleared local account caches');
+  }, [isAuthenticated, notify, ratesFromLkr]);
+
+  // 1. Public Read-Only QR Verification Website (no auth required & no back-to-workspace option!)
+  if (publicShareId) {
+    return (
+      <>
+        <LiquidGlassFilters />
+        <LiquidGlassCaret />
+        <PublicQuoteView
+          shareId={publicShareId}
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((d) => !d)}
+        />
+      </>
+    );
+  }
+
+  // 2. Brief Auth Resolution Splash
+  if (!authResolved) {
+    return (
+      <div className="min-h-screen liquid-canvas flex items-center justify-center px-4">
+        <div className="liquid-glass-strong rounded-3xl px-8 py-7 flex flex-col items-center gap-3 text-center">
+          <img
+            src={OFFICIAL_WINGS_LOGO_PATH}
+            alt="Wings Enterprises"
+            referrerPolicy="no-referrer"
+            className="h-12 w-auto object-contain"
+          />
+          <Loader2 className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin" />
+          <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+            Restoring Wings Enterprises Workspace…
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // 3. First-Launch Onboarding Guide -> Glowing Liquid Glass Sign-In Screen
+  if (!isAuthenticated && !localSessionActive) {
+    if (showOnboarding) {
+      return (
+        <OnboardingFlow
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((d) => !d)}
+          onComplete={() => {
+            try {
+              localStorage.setItem(ONBOARDING_KEY, '1');
+            } catch {
+              // ignore
+            }
+            setShowOnboarding(false);
+          }}
+        />
+      );
+    }
+
+    return (
+      <>
+        <LiquidGlassFilters />
+        <LiquidGlassCaret />
+        <VolumetricGlowLayer />
+        <AuthScreen
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((d) => !d)}
+          onGoogleSignIn={handleGoogleSignIn}
+          onEmailSignIn={handleEmailSignIn}
+          onEmailSignUp={handleEmailSignUp}
+          onContinueLocal={initializeLocalWorkspace}
+          onReplayGuide={() => setShowOnboarding(true)}
+        />
+      </>
+    );
+  }
+
+  // 4. Main Authenticated / Clean Local Workspace
+  return (
+    <div className="min-h-screen liquid-canvas text-slate-900 dark:text-slate-100 pb-28">
+      <LiquidGlassFilters />
+      <LiquidGlassCaret />
+      <VolumetricGlowLayer />
+      {!isPrintPreview && (
+        <TopHeader
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((d) => !d)}
+          profile={profile}
+          aiOpen={aiOpen}
+          onToggleAi={() => setAiOpen((v) => !v)}
+        />
+      )}
+
+      {/* Subtle Liquid Glass Toast */}
+      {toast && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[70] pointer-events-none max-w-[92vw]">
+          <div
+            role="status"
+            className="liquid-glass-strong pointer-events-auto px-4 py-2.5 rounded-2xl inline-flex items-center gap-2 text-xs font-medium shadow-xl whitespace-nowrap"
+          >
+            {toast.type === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+            )}
+            <span className="text-slate-900 dark:text-white">{toast.text}</span>
+          </div>
+        </div>
+      )}
+
+      <main className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-3">
+        {activeTab === 'builder' && (
+          <QuotationBuilder
+            quotation={activeQuotation}
+            onChangeQuotation={handleChangeQuotation}
+            onSaveQuotation={handleSaveQuotation}
+            onPublishPublicQr={handlePublishPublicQr}
+            onSaveQrVerificationConfig={handleSaveQrVerificationConfig}
+            onOpenPublicPreview={openPublicPreview}
+            presets={presets}
+            customers={customers}
+            catalogItems={items}
+            assets={assets}
+            emailTemplates={emailTemplates}
+            onSaveEmailTemplate={handleSaveEmailTemplate}
+            onDeleteEmailTemplate={handleDeleteEmailTemplate}
+            profile={profile}
+            ratesFromLkr={ratesFromLkr}
+            ratesSource={ratesSource}
+            onRefreshRates={() => void refreshRates()}
+            onQuickCreateCustomer={(c) => handleSaveCustomer(c)}
+            onSaveSignatureAsset={(name, dataUrl) =>
+              handleAddAsset({
+                name,
+                assetType: 'signature',
+                dataUrl,
+                defaultOpacity: 1,
+              })
+            }
+            isPrintPreview={isPrintPreview}
+            onTogglePrintPreview={() => setIsPrintPreview((v) => !v)}
+            externalModalTrigger={builderModalTrigger}
+            onClearModalTrigger={() => setBuilderModalTrigger(null)}
+          />
+        )}
+
+        {activeTab === 'quotations' && (
+          <SavedQuotationsView
+            quotations={quotations}
+            presets={presets}
+            pdfBranding={profile.pdfBranding}
+            isLoading={isHydrating}
+            onNewQuotation={handleNewQuotation}
+            onOpenQuotation={(q) => {
+              setActiveQuotation(q);
+              setActiveTab('builder');
+            }}
+            onDuplicateQuotation={handleDuplicateQuotation}
+            onUpdateStatus={handleUpdateQuotationStatus}
+            onDeleteQuotation={handleDeleteQuotation}
+            onShareQr={async (q) => {
+              setActiveQuotation(q);
+              setActiveTab('builder');
+              setBuilderModalTrigger('qr');
+            }}
+            onOpenPublicQuote={openPublicPreview}
+          />
+        )}
+
+        {activeTab === 'catalog' && (
+          <CatalogView
+            items={items}
+            onSaveItem={handleSaveCatalogItem}
+            onSoftDeleteItem={handleSoftDeleteItem}
+            onAddToQuotation={(item) => handleAddItemToQuotation(item, 1)}
+          />
+        )}
+
+        {activeTab === 'crm' && (
+          <CrmView
+            customers={customers}
+            quotations={quotations}
+            isLoading={isHydrating}
+            onSaveCustomer={async (c, existingId) => {
+              await handleSaveCustomer(c, existingId);
+            }}
+            onDeleteCustomer={handleDeleteCustomer}
+            onAutoFillQuote={handleAutoFillCustomer}
+          />
+        )}
+
+        {activeTab === 'presets' && (
+          <PresetsStudioView
+            presets={presets}
+            assets={assets}
+            pdfBranding={profile.pdfBranding}
+            qrVerificationConfig={profile.qrVerificationConfig}
+            sampleQuotation={activeQuotation}
+            ownerId={ownerId}
+            onSavePreset={handleSavePreset}
+            onDeletePreset={handleDeletePreset}
+            onApplyPresetToBuilder={(presetId) => {
+              setActiveQuotation((prev) => ({
+                ...prev,
+                presetId,
+                updatedAt: new Date().toISOString(),
+              }));
+              setActiveTab('builder');
+              notify('Applied template preset to Quotation Builder');
+            }}
+            onAddAsset={handleAddAsset}
+            onDeleteAsset={handleDeleteAsset}
+            onSaveQrVerificationConfig={handleSaveQrVerificationConfig}
+          />
+        )}
+
+        {activeTab === 'analytics' && (
+          <AnalyticsView quotations={quotations} items={items} customers={customers} />
+        )}
+
+        {activeTab === 'studio3d' && (
+          <Studio3DView companyName={profile.companyName} isDark={isDark} />
+        )}
+
+        {activeTab === 'settings' && (
+          <SettingsView
+            profile={profile}
+            isAuthenticated={isAuthenticated}
+            isDark={isDark}
+            onToggleTheme={() => setIsDark((d) => !d)}
+            glassMode={glassMode}
+            onChangeGlassMode={setGlassMode}
+            pendingOfflineCount={pendingOfflineCount}
+            onFlushOfflineQueue={handleFlushOfflineQueue}
+            onSaveProfile={handleSaveProfile}
+            onSignOut={handleSignOut}
+            onGoogleSignIn={handleGoogleSignIn}
+            onExportBackupBundle={handleExportBackupBundle}
+            onRestoreBackupBundle={handleRestoreBackupBundle}
+          />
+        )}
+      </main>
+
+      <FloatingDock
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((d) => !d)}
+        profile={profile}
+        savedCount={quotations.length}
+        aiOpen={aiOpen}
+        onToggleAi={() => setAiOpen((v) => !v)}
+        isPrintPreview={isPrintPreview}
+      />
+
+      <AiAssistantOverlay
+        open={aiOpen}
+        onClose={() => setAiOpen(false)}
+        activeTab={activeTab}
+        customers={customers}
+        catalogItems={items}
+        presets={presets}
+        onExecuteCursorAction={handleExecuteCursorAction}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <WingsAppContent />
+    </ErrorBoundary>
+  );
+}

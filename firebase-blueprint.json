@@ -1,0 +1,193 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Account-private user profile, company branding, PDF defaults, and QR verification page customization.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "photoUrl": { "type": "string", "maxLength": 200000 },
+        "companyName": { "type": "string", "maxLength": 160 },
+        "companyAddress": { "type": "string", "maxLength": 400 },
+        "companyPhone": { "type": "string", "maxLength": 60 },
+        "companyEmail": { "type": "string", "maxLength": 200 },
+        "taxNumber": { "type": "string", "maxLength": 80 },
+        "defaultCurrency": { "type": "string", "maxLength": 10 },
+        "pdfBranding": { "type": "object" },
+        "qrVerificationConfig": { "type": "object" },
+        "conflictStrategy": { "type": "string", "maxLength": 32 },
+        "onboardingCompleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "companyName", "createdAt", "updatedAt"]
+    },
+    "CatalogItem": {
+      "title": "CatalogItem",
+      "description": "Account-private industrial product catalog record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 180 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "maxLength": 80 },
+        "unitPrice": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 40 },
+        "weight": { "type": "string", "maxLength": 60 },
+        "material": { "type": "string", "maxLength": 160 },
+        "stockLevel": { "type": "number" },
+        "reorderPoint": { "type": "number" },
+        "description": { "type": "string", "maxLength": 800 },
+        "imageDataUrl": { "type": "string", "maxLength": 350000 },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "sku", "category", "unitPrice", "unit", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Account-private CRM client profile.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "maxLength": 180 },
+        "contactPerson": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "address": { "type": "string", "maxLength": 400 },
+        "taxNumber": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "businessName", "contactPerson", "createdAt", "updatedAt"]
+    },
+    "TemplatePreset": {
+      "title": "TemplatePreset",
+      "description": "Customizable A4 document layout preset with tags, transforms, watermark, bottom border, and QR/VAT toggles.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 60 },
+        "tags": { "type": "array" },
+        "isOfficial": { "type": "boolean" },
+        "accentColor": { "type": "string", "maxLength": 32 },
+        "secondaryColor": { "type": "string", "maxLength": 32 },
+        "layoutStyle": { "type": "string", "maxLength": 40 },
+        "config": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "category", "accentColor", "config", "createdAt", "updatedAt"]
+    },
+    "BrandAsset": {
+      "title": "BrandAsset",
+      "description": "Reusable account asset (logo, watermark, bottom border, signature PNG, letterhead, or official seal).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "assetType": { "type": "string", "enum": ["logo", "watermark", "border", "signature", "letterhead", "seal"] },
+        "dataUrl": { "type": "string", "maxLength": 550000 },
+        "defaultOpacity": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "assetType", "dataUrl", "createdAt", "updatedAt"]
+    },
+    "EmailTemplate": {
+      "title": "EmailTemplate",
+      "description": "Account-private reusable quotation email dispatch template with dynamic variable tokens.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "subject": { "type": "string", "maxLength": 240 },
+        "body": { "type": "string", "maxLength": 4000 },
+        "includeQuoteNumber": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "subject", "body", "includeQuoteNumber", "createdAt", "updatedAt"]
+    },
+    "Quotation": {
+      "title": "Quotation",
+      "description": "Account-private A4 quotation document with line items, currency, digital/PNG signature, and audit history.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quoteNumber": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["Draft", "Sent", "Approved", "Declined", "Rejected"] },
+        "currency": { "type": "string", "maxLength": 10 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "presetId": { "type": "string", "maxLength": 128 },
+        "publicShareId": { "type": "string", "maxLength": 128 },
+        "payload": { "type": "object" },
+        "grandTotal": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "quoteNumber", "status", "currency", "payload", "grandTotal", "createdAt", "updatedAt"]
+    },
+    "PublicQuote": {
+      "title": "PublicQuote",
+      "description": "Public read-only snapshot of a published quotation accessible via direct QR share ID without authentication.",
+      "type": "object",
+      "properties": {
+        "shareId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quoteNumber": { "type": "string", "maxLength": 64 },
+        "quoteData": { "type": "object" },
+        "presetData": { "type": "object" },
+        "verificationConfig": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shareId", "ownerId", "quoteNumber", "quoteData", "presetData", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile, company branding, PDF defaults, and QR verification settings."
+    },
+    "/users/{userId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/CatalogItem" },
+      "description": "Account-private product catalog items."
+    },
+    "/users/{userId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Account-private CRM clients."
+    },
+    "/users/{userId}/presets/{presetId}": {
+      "schema": { "$ref": "#/entities/TemplatePreset" },
+      "description": "Account-private customizable A4 document presets."
+    },
+    "/users/{userId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/BrandAsset" },
+      "description": "Account-private reusable brand assets (logos, watermarks, bottom borders, signatures, letterheads, seals)."
+    },
+    "/users/{userId}/emailTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/EmailTemplate" },
+      "description": "Account-private reusable quotation email dispatch templates."
+    },
+    "/users/{userId}/quotations/{quotationId}": {
+      "schema": { "$ref": "#/entities/Quotation" },
+      "description": "Account-private saved quotations."
+    },
+    "/public_quotes/{shareId}": {
+      "schema": { "$ref": "#/entities/PublicQuote" },
+      "description": "Public read-only published quotation snapshots fetched by exact QR share ID (get only; no list scraping)."
+    }
+  }
+}

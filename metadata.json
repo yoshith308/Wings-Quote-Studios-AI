@@ -1,0 +1,6 @@
+{
+  "name": "Wings Enterprises — Liquid Glass Quotation & ERP Suite",
+  "description": "Enterprise A4 quotation builder, industrial catalog, CRM, customizable letterhead presets, QR live verification portal, Gmail delivery, 3D showcase, and autonomous Gemini AI assistant.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

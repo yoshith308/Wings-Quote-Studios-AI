@@ -1,0 +1,1415 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Sparkles,
+  Upload,
+  Plus,
+  Check,
+  X,
+  Trash2,
+  Edit3,
+  Eye,
+  Tag,
+  Image as ImageIcon,
+  ShieldCheck,
+  Wand2,
+  FileCheck2,
+  Layers,
+} from 'lucide-react';
+import type {
+  AssetType,
+  BrandAsset,
+  ElementTransform,
+  PdfBrandingConfig,
+  PresetLayoutConfig,
+  QrVerificationConfig,
+  Quotation,
+  TemplatePreset,
+} from '../types';
+import { createSafeId } from '../utils/calculations';
+import {
+  DEFAULT_BORDER_TRANSFORM,
+  DEFAULT_LOGO_TRANSFORM,
+  DEFAULT_WATERMARK_TRANSFORM,
+  OFFICIAL_WINGS_LOGO_PATH,
+} from '../utils/defaultPresets';
+import { QuotationPreviewA4 } from './QuotationPreviewA4';
+import { LiquidToggleSwitch } from './LiquidToggleSwitch';
+
+interface PresetsStudioViewProps {
+  presets: TemplatePreset[];
+  assets: BrandAsset[];
+  pdfBranding: PdfBrandingConfig;
+  qrVerificationConfig: QrVerificationConfig;
+  sampleQuotation: Quotation;
+  ownerId: string;
+  onSavePreset: (preset: TemplatePreset, isNew: boolean) => Promise<void>;
+  onDeletePreset: (presetId: string) => Promise<void>;
+  onApplyPresetToBuilder: (presetId: string) => void;
+  onAddAsset: (asset: Omit<BrandAsset, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  onDeleteAsset: (assetId: string) => Promise<void>;
+  onSaveQrVerificationConfig: (config: QrVerificationConfig) => Promise<void>;
+}
+
+type StudioSubTab = 'templates' | 'assets' | 'letterhead' | 'qr_portal';
+
+export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
+  presets,
+  assets,
+  pdfBranding,
+  qrVerificationConfig,
+  sampleQuotation,
+  ownerId,
+  onSavePreset,
+  onDeletePreset,
+  onApplyPresetToBuilder,
+  onAddAsset,
+  onDeleteAsset,
+  onSaveQrVerificationConfig,
+}) => {
+  const [subTab, setSubTab] = useState<StudioSubTab>('templates');
+  const [tagFilter, setTagFilter] = useState<string>('All');
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(
+    presets[0]?.id || 'preset_wings_official'
+  );
+  const [editingPreset, setEditingPreset] = useState<TemplatePreset | null>(null);
+  const [newTagText, setNewTagText] = useState('');
+  const [savingPreset, setSavingPreset] = useState(false);
+
+  // AI Generate Preset state
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiStyleHint, setAiStyleHint] = useState('Liquid Glass Executive');
+  const [aiGenerating, setAiGenerating] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiCandidate, setAiCandidate] = useState<{
+    preset: TemplatePreset;
+    rationale: string;
+  } | null>(null);
+
+  // Empty Letterhead AI Analyzer state
+  const [analyzingLetterhead, setAnalyzingLetterhead] = useState(false);
+  const [letterheadResult, setLetterheadResult] = useState<{
+    preset: TemplatePreset;
+    summary: string;
+  } | null>(null);
+  const [letterheadError, setLetterheadError] = useState<string | null>(null);
+
+  // Asset Library upload state
+  const [assetType, setAssetType] = useState<AssetType>('logo');
+  const [assetName, setAssetName] = useState('');
+  const [assetOpacity, setAssetOpacity] = useState(1);
+
+  // Public QR Verification Customization state
+  const [qrDraft, setQrDraft] = useState<QrVerificationConfig>(qrVerificationConfig);
+  const [savingQrCfg, setSavingQrCfg] = useState(false);
+  const [qrSavedNote, setQrSavedNote] = useState<string | null>(null);
+
+  const allTags = useMemo(() => {
+    const set = new Set<string>(['All', 'Official', 'Formal', 'Draft', 'Client-specific', 'Liquid Glass']);
+    presets.forEach((p) => p.tags?.forEach((t) => set.add(t)));
+    return Array.from(set);
+  }, [presets]);
+
+  const filteredPresets = useMemo(() => {
+    if (tagFilter === 'All') return presets;
+    return presets.filter((p) => p.tags?.includes(tagFilter) || p.category === tagFilter);
+  }, [presets, tagFilter]);
+
+  const activePreviewPreset = useMemo(
+    () =>
+      editingPreset ||
+      presets.find((p) => p.id === selectedPresetId) ||
+      presets[0],
+    [editingPreset, presets, selectedPresetId]
+  );
+
+  const startEditPreset = (p: TemplatePreset) => {
+    setSelectedPresetId(p.id);
+    setEditingPreset(JSON.parse(JSON.stringify(p)) as TemplatePreset);
+  };
+
+  const updateEditConfig = (patch: Partial<PresetLayoutConfig>) => {
+    setEditingPreset((prev) =>
+      prev ? { ...prev, config: { ...prev.config, ...patch } } : null
+    );
+  };
+
+  const updateEditTransform = (
+    key: 'logoTransform' | 'watermarkTransform' | 'bottomBorderTransform',
+    patch: Partial<ElementTransform>
+  ) => {
+    setEditingPreset((prev) =>
+      prev
+        ? {
+            ...prev,
+            config: {
+              ...prev.config,
+              [key]: { ...prev.config[key], ...patch },
+            },
+          }
+        : null
+    );
+  };
+
+  const handleSaveEdited = async (saveAsCopy: boolean) => {
+    if (!editingPreset) return;
+    setSavingPreset(true);
+    try {
+      const now = new Date().toISOString();
+      const target: TemplatePreset = saveAsCopy
+        ? {
+            ...editingPreset,
+            id: createSafeId('preset'),
+            ownerId,
+            name: `${editingPreset.name} (Copy)`,
+            isOfficial: false,
+            createdAt: now,
+            updatedAt: now,
+          }
+        : {
+            ...editingPreset,
+            updatedAt: now,
+          };
+      await onSavePreset(target, saveAsCopy);
+      setSelectedPresetId(target.id);
+      setEditingPreset(null);
+    } finally {
+      setSavingPreset(false);
+    }
+  };
+
+  const handleGenerateAiPreset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAiGenerating(true);
+    setAiError(null);
+    try {
+      const res = await fetch('/api/ai/generate-preset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: aiPrompt,
+          styleHint: aiStyleHint,
+          companyName: pdfBranding.companyName,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'AI generation failed');
+
+      const now = new Date().toISOString();
+      const candidate: TemplatePreset = {
+        id: createSafeId('preset_ai'),
+        ownerId,
+        name: data.name || 'AI Industrial Preset',
+        category: data.category || 'AI Generated',
+        tags: Array.isArray(data.tags) ? data.tags.slice(0, 6) : ['AI Generated', 'Formal'],
+        isOfficial: false,
+        accentColor: data.accentColor || '#0284c7',
+        secondaryColor: data.secondaryColor || '#0c4a6e',
+        layoutStyle: (
+          ['official', 'liquid-glass', 'executive', 'minimal', 'bold-industrial'].includes(
+            data.layoutStyle
+          )
+            ? data.layoutStyle
+            : 'liquid-glass'
+        ) as TemplatePreset['layoutStyle'],
+        config: {
+          showLogo: true,
+          logoUrl: pdfBranding.defaultLogoUrl || OFFICIAL_WINGS_LOGO_PATH,
+          logoTransform: { ...DEFAULT_LOGO_TRANSFORM },
+          showCompanyTaxDetails: true,
+          showVatNumber: true,
+          showDiscountColumn: true,
+          showProductThumbnails: false,
+          showPaymentTerms: true,
+          showSignatureBlock: true,
+          showFooterDisclaimer: true,
+          showQrCodeFooter: false,
+          customQrUrl: '',
+          qrLabel: 'Scan for Live Quote',
+          showWatermark: Boolean(data.watermarkText),
+          watermarkImageUrl: '',
+          watermarkText: data.watermarkText || pdfBranding.companyName.toUpperCase(),
+          watermarkTransform: { ...DEFAULT_WATERMARK_TRANSFORM },
+          showBottomBorder: true,
+          bottomBorderImageUrl: '',
+          bottomBorderSvg: typeof data.bottomBorderSvg === 'string' ? data.bottomBorderSvg : '',
+          bottomBorderHeightPx: 42,
+          bottomBorderTransform: { ...DEFAULT_BORDER_TRANSFORM },
+          emptyLetterheadMode: false,
+          letterheadImageUrl: '',
+          letterheadTopPaddingMm: 42,
+          letterheadBottomPaddingMm: 28,
+          headerBannerStyle: (
+            ['split', 'top-band', 'frosted-card', 'minimal-line'].includes(data.headerBannerStyle)
+              ? data.headerBannerStyle
+              : 'frosted-card'
+          ) as PresetLayoutConfig['headerBannerStyle'],
+          paymentTerms:
+            data.paymentTerms || '50% advance on PO confirmation; balance prior to dispatch.',
+          footerDisclaimer:
+            data.footerDisclaimer || 'Valid for 14 days from date of quotation issuance.',
+          documentTitle: 'QUOTATION',
+        },
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setAiCandidate({
+        preset: candidate,
+        rationale: data.designRationale || 'AI-designed enterprise A4 layout.',
+      });
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Unable to generate AI preset.');
+    } finally {
+      setAiGenerating(false);
+    }
+  };
+
+  const handleConfirmSaveAiCandidate = async (save: boolean) => {
+    if (!aiCandidate) return;
+    if (save) {
+      await onSavePreset(aiCandidate.preset, true);
+      setSelectedPresetId(aiCandidate.preset.id);
+    }
+    setAiCandidate(null);
+    setAiPrompt('');
+  };
+
+  const handleUploadLetterheadForAi = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAnalyzingLetterhead(true);
+    setLetterheadError(null);
+    setLetterheadResult(null);
+
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = String(reader.result || '');
+      try {
+        const res = await fetch('/api/ai/analyze-letterhead', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageBase64: dataUrl,
+            mimeType: file.type || 'image/png',
+            fileName: file.name,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Letterhead analysis failed');
+
+        const now = new Date().toISOString();
+        const preset: TemplatePreset = {
+          id: createSafeId('preset_lh'),
+          ownerId,
+          name: data.presetName || file.name.replace(/\.[^.]+$/, ''),
+          category: data.category || 'Letterhead',
+          tags: Array.isArray(data.tags) ? data.tags.slice(0, 6) : ['Letterhead', 'AI Analyzed'],
+          isOfficial: false,
+          accentColor: data.accentColor || '#0284c7',
+          secondaryColor: data.secondaryColor || '#0c4a6e',
+          layoutStyle: 'minimal',
+          config: {
+            showLogo: false,
+            logoUrl: '',
+            logoTransform: { ...DEFAULT_LOGO_TRANSFORM },
+            showCompanyTaxDetails: false,
+            showVatNumber: true,
+            showDiscountColumn: true,
+            showProductThumbnails: false,
+            showPaymentTerms: true,
+            showSignatureBlock: true,
+            showFooterDisclaimer: false,
+            showQrCodeFooter: false,
+            customQrUrl: '',
+            qrLabel: 'Scan for Live Quote',
+            showWatermark: false,
+            watermarkImageUrl: '',
+            watermarkText: '',
+            watermarkTransform: { ...DEFAULT_WATERMARK_TRANSFORM },
+            showBottomBorder: false,
+            bottomBorderImageUrl: '',
+            bottomBorderSvg: '',
+            bottomBorderHeightPx: 36,
+            bottomBorderTransform: { ...DEFAULT_BORDER_TRANSFORM },
+            emptyLetterheadMode: true,
+            letterheadImageUrl: dataUrl,
+            letterheadTopPaddingMm: Number(data.topPaddingMm) || 44,
+            letterheadBottomPaddingMm: Number(data.bottomPaddingMm) || 28,
+            headerBannerStyle: 'minimal-line',
+            paymentTerms: '50% advance; balance prior to delivery.',
+            footerDisclaimer: '',
+            documentTitle: 'QUOTATION',
+            companyNameOverride: data.detectedCompanyName || undefined,
+            companyPhoneOverride: data.detectedPhone || undefined,
+            companyEmailOverride: data.detectedEmail || undefined,
+            companyAddressOverride: data.detectedAddress || undefined,
+          },
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        // Also store letterhead image in Asset Library
+        await onAddAsset({
+          name: preset.name,
+          assetType: 'letterhead',
+          dataUrl,
+          defaultOpacity: 1,
+        });
+
+        setLetterheadResult({
+          preset,
+          summary: data.layoutSummary || 'Mapped header/footer safe zones automatically.',
+        });
+      } catch (err) {
+        setLetterheadError(err instanceof Error ? err.message : 'Failed to analyze letterhead.');
+      } finally {
+        setAnalyzingLetterhead(false);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleUploadLibraryAsset = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      await onAddAsset({
+        name: assetName.trim() || file.name.replace(/\.[^.]+$/, ''),
+        assetType,
+        dataUrl: String(reader.result || ''),
+        defaultOpacity: assetOpacity,
+      });
+      setAssetName('');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleApplyAssetToEditing = (asset: BrandAsset) => {
+    const target = editingPreset || activePreviewPreset;
+    if (!target) return;
+    const copy = JSON.parse(JSON.stringify(target)) as TemplatePreset;
+    if (asset.assetType === 'logo') {
+      copy.config.showLogo = true;
+      copy.config.logoUrl = asset.dataUrl;
+    } else if (asset.assetType === 'watermark') {
+      copy.config.showWatermark = true;
+      copy.config.watermarkImageUrl = asset.dataUrl;
+      copy.config.watermarkTransform.opacity = asset.defaultOpacity;
+    } else if (asset.assetType === 'border') {
+      copy.config.showBottomBorder = true;
+      copy.config.bottomBorderImageUrl = asset.dataUrl;
+      copy.config.bottomBorderTransform.opacity = asset.defaultOpacity;
+    } else if (asset.assetType === 'letterhead') {
+      copy.config.emptyLetterheadMode = true;
+      copy.config.letterheadImageUrl = asset.dataUrl;
+    }
+    setEditingPreset(copy);
+    setSubTab('templates');
+  };
+
+  return (
+    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pb-28 space-y-5">
+      {/* Studio Top Bar */}
+      <div className="liquid-glass rounded-[28px] p-5 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-display font-bold text-slate-900 dark:text-white">
+            A4 Template Presets &amp; Asset Studio
+          </h1>
+          <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+            Customize Wings Enterprises Official &amp; business layouts, generate new presets with
+            AI, convert empty letterheads, and brand your live QR verification portal.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-slate-900/5 dark:bg-white/5">
+          {(
+            [
+              ['templates', 'Presets Library', Layers],
+              ['letterhead', 'Empty Letterhead AI', Wand2],
+              ['assets', 'Asset Library', ImageIcon],
+              ['qr_portal', 'Public QR Portal', ShieldCheck],
+            ] as const
+          ).map(([id, label, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setSubTab(id)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all ${
+                subTab === id
+                  ? 'bg-white dark:bg-slate-800 text-sky-700 dark:text-sky-300 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* SUB-TAB 1: TEMPLATES LIBRARY + AI GENERATE + EDITOR */}
+      {subTab === 'templates' && (
+        <div className="grid lg:grid-cols-12 gap-6 items-start">
+          {/* Left Column: AI Generator + Filter + List / Editor */}
+          <div className="lg:col-span-6 space-y-5">
+            {/* AI Generate Preset Box */}
+            <form
+              onSubmit={handleGenerateAiPreset}
+              className="liquid-glass rounded-[26px] p-5 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                  <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">
+                    AI Generate A4 Preset
+                  </h2>
+                </div>
+                <select
+                  aria-label="Template style direction"
+                  value={aiStyleHint}
+                  onChange={(e) => setAiStyleHint(e.target.value)}
+                  className="liquid-input px-2.5 py-1 rounded-xl text-xs"
+                >
+                  <option value="Liquid Glass Executive">Liquid Glass Executive</option>
+                  <option value="Industrial Manufacturing">Industrial Manufacturing</option>
+                  <option value="Export Proforma Invoice">Export Proforma Invoice</option>
+                  <option value="Minimalist Swiss Grid">Minimalist Swiss Grid</option>
+                </select>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={aiPrompt}
+                  onChange={(e) => setAiPrompt(e.target.value)}
+                  placeholder="Describe your layout (e.g. Deep ocean blue industrial glove export quote with geometric bottom wave)…"
+                  className="liquid-input flex-1 px-3.5 py-2 rounded-xl text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={aiGenerating}
+                  className="liquid-btn-primary px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                >
+                  {aiGenerating ? 'Designing…' : 'Generate'}
+                </button>
+              </div>
+              {aiError && <p className="text-xs text-red-600 dark:text-red-300">{aiError}</p>}
+            </form>
+
+            {/* Editing Drawer OR Preset List */}
+            {editingPreset ? (
+              <div className="liquid-glass-strong rounded-[26px] p-5 space-y-4">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-900/10 dark:border-sky-200/15">
+                  <div>
+                    <h2 className="text-base font-display font-bold text-slate-900 dark:text-white">
+                      A4 Preset Editor
+                    </h2>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Live changes preview immediately on the right
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingPreset(null)}
+                    className="liquid-btn-ghost p-2 rounded-xl cursor-pointer"
+                    aria-label="Close preset editor"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="col-span-2">
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Preset Name
+                      </label>
+                      <input
+                        type="text"
+                        value={editingPreset.name}
+                        onChange={(e) =>
+                          setEditingPreset((p) => (p ? { ...p, name: e.target.value } : null))
+                        }
+                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Category
+                      </label>
+                      <input
+                        type="text"
+                        value={editingPreset.category}
+                        onChange={(e) =>
+                          setEditingPreset((p) => (p ? { ...p, category: e.target.value } : null))
+                        }
+                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Header Style
+                      </label>
+                      <select
+                        value={editingPreset.config.headerBannerStyle}
+                        onChange={(e) =>
+                          updateEditConfig({
+                            headerBannerStyle: e.target.value as PresetLayoutConfig['headerBannerStyle'],
+                          })
+                        }
+                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+                      >
+                        <option value="split">Classic Split</option>
+                        <option value="frosted-card">Liquid Glass Card</option>
+                        <option value="top-band">Solid Navy Header Band</option>
+                        <option value="minimal-line">Minimal Hairline</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Primary Accent
+                      </label>
+                      <input
+                        type="color"
+                        value={editingPreset.accentColor}
+                        onChange={(e) =>
+                          setEditingPreset((p) =>
+                            p ? { ...p, accentColor: e.target.value } : null
+                          )
+                        }
+                        className="w-full h-9 rounded-xl cursor-pointer bg-transparent"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Secondary Navy
+                      </label>
+                      <input
+                        type="color"
+                        value={editingPreset.secondaryColor}
+                        onChange={(e) =>
+                          setEditingPreset((p) =>
+                            p ? { ...p, secondaryColor: e.target.value } : null
+                          )
+                        }
+                        className="w-full h-9 rounded-xl cursor-pointer bg-transparent"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Custom Tags */}
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Custom Tags ({editingPreset.tags.length}/12)
+                    </label>
+                    <div className="flex flex-wrap gap-1.5 mb-2">
+                      {editingPreset.tags.map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() =>
+                            setEditingPreset((p) =>
+                              p ? { ...p, tags: p.tags.filter((t) => t !== tag) } : null
+                            )
+                          }
+                          className="text-[11px] px-2.5 py-1 rounded-lg bg-sky-500/12 text-sky-800 dark:text-sky-200 flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>{tag}</span>
+                          <X className="w-3 h-3" />
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newTagText}
+                        onChange={(e) => setNewTagText(e.target.value)}
+                        placeholder="Add tag (e.g. Formal, Draft, Client-specific)"
+                        className="liquid-input flex-1 px-3 py-1.5 rounded-xl text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const t = newTagText.trim();
+                          if (!t || editingPreset.tags.includes(t)) return;
+                          setEditingPreset((p) =>
+                            p ? { ...p, tags: [...p.tags, t].slice(0, 12) } : null
+                          );
+                          setNewTagText('');
+                        }}
+                        className="liquid-btn-ghost px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer"
+                      >
+                        Add Tag
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Explicit Feature Toggles (Fluid Liquid Glass Toggle Switches) */}
+                  <div className="pt-2 border-t border-slate-900/10 dark:border-sky-200/15 space-y-1.5">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Preset Visibility Toggles
+                    </p>
+                    {(
+                      [
+                        ['showLogo', 'Header Logo'],
+                        ['showCompanyTaxDetails', 'Company Tax Details'],
+                        ['showVatNumber', 'Show VAT / Tax Registration Number'],
+                        ['showDiscountColumn', 'Itemized Discount Column'],
+                        ['showProductThumbnails', 'Product Image Thumbnails'],
+                        ['showPaymentTerms', 'Payment Terms Block'],
+                        ['showBankDetails', 'Bank & Wire Transfer Details'],
+                        ['showStatusRibbon', 'Top-Right Status Stamp Ribbon'],
+                        ['showSignatureBlock', 'Signature Block'],
+                        ['showFooterDisclaimer', 'Footer Legal Disclaimer'],
+                        ['showQrCodeFooter', 'Enable QR Code Footer (Live Web Link)'],
+                        ['showWatermark', 'Watermark Overlay'],
+                        ['showBottomBorder', 'Custom Bottom Border'],
+                        ['emptyLetterheadMode', 'Empty Letterhead Overlay Mode'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <div
+                        key={key}
+                        className="px-3 py-2 rounded-xl bg-white/40 dark:bg-slate-900/35 border border-white/65 dark:border-sky-200/10"
+                      >
+                        <LiquidToggleSwitch
+                          size="sm"
+                          checked={Boolean(editingPreset.config[key])}
+                          onChange={(next) => updateEditConfig({ [key]: next })}
+                          label={label}
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Custom QR URL inside Preset */}
+                  {editingPreset.config.showQrCodeFooter && (
+                    <div className="space-y-2 p-3 rounded-xl bg-sky-500/8 border border-sky-500/20">
+                      <input
+                        type="text"
+                        value={editingPreset.config.qrLabel}
+                        onChange={(e) => updateEditConfig({ qrLabel: e.target.value })}
+                        placeholder="QR Caption (e.g. Scan for Live Quote)"
+                        className="liquid-input w-full px-3 py-1.5 rounded-xl text-xs"
+                      />
+                      <input
+                        type="url"
+                        value={editingPreset.config.customQrUrl}
+                        onChange={(e) => updateEditConfig({ customQrUrl: e.target.value })}
+                        placeholder="Optional custom QR target URL (blank = auto quote link)"
+                        className="liquid-input w-full px-3 py-1.5 rounded-xl text-xs"
+                      />
+                    </div>
+                  )}
+
+                  {/* Watermark Opacity & Border Height */}
+                  <div className="grid grid-cols-2 gap-3 text-[11px] pt-2 border-t border-slate-900/10 dark:border-sky-200/15">
+                    <label>
+                      Logo Scale ({editingPreset.config.logoTransform.scale.toFixed(2)}x)
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={2}
+                        step={0.05}
+                        value={editingPreset.config.logoTransform.scale}
+                        onChange={(e) =>
+                          updateEditTransform('logoTransform', { scale: Number(e.target.value) })
+                        }
+                        className="w-full accent-sky-600"
+                      />
+                    </label>
+                    <label>
+                      Watermark Opacity ({Math.round(editingPreset.config.watermarkTransform.opacity * 100)}%)
+                      <input
+                        type="range"
+                        min={0.02}
+                        max={0.45}
+                        step={0.01}
+                        value={editingPreset.config.watermarkTransform.opacity}
+                        onChange={(e) =>
+                          updateEditTransform('watermarkTransform', {
+                            opacity: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-sky-600"
+                      />
+                    </label>
+                    <label>
+                      Bottom Border Height ({editingPreset.config.bottomBorderHeightPx}px)
+                      <input
+                        type="range"
+                        min={24}
+                        max={110}
+                        value={editingPreset.config.bottomBorderHeightPx}
+                        onChange={(e) =>
+                          updateEditConfig({ bottomBorderHeightPx: Number(e.target.value) })
+                        }
+                        className="w-full accent-sky-600"
+                      />
+                    </label>
+                    <label>
+                      Bottom Border Opacity ({Math.round(editingPreset.config.bottomBorderTransform.opacity * 100)}%)
+                      <input
+                        type="range"
+                        min={0.2}
+                        max={1}
+                        step={0.05}
+                        value={editingPreset.config.bottomBorderTransform.opacity}
+                        onChange={(e) =>
+                          updateEditTransform('bottomBorderTransform', {
+                            opacity: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-sky-600"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-900/10 dark:border-sky-200/15">
+                  <button
+                    type="button"
+                    disabled={savingPreset}
+                    onClick={() => void handleSaveEdited(true)}
+                    className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                  >
+                    Save as New Copy
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingPreset}
+                    onClick={() => void handleSaveEdited(false)}
+                    className="liquid-btn-primary px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                  >
+                    {savingPreset ? 'Saving…' : 'Save Preset Changes'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {/* Tag Filter Bar */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  {allTags.map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setTagFilter(tag)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        tagFilter === tag
+                          ? 'bg-sky-600 text-white shadow-sm'
+                          : 'liquid-btn-ghost text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Preset Cards */}
+                <div className="space-y-3">
+                  {filteredPresets.map((preset) => {
+                    const isSelected = activePreviewPreset?.id === preset.id;
+                    return (
+                      <div
+                        key={preset.id}
+                        className={`liquid-glass rounded-[22px] p-4 transition-all ${
+                          isSelected ? 'ring-2 ring-sky-500/60' : ''
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="w-3 h-3 rounded-full shrink-0"
+                                style={{ backgroundColor: preset.accentColor }}
+                              />
+                              <h3 className="text-sm font-display font-bold text-slate-900 dark:text-white truncate">
+                                {preset.name}
+                              </h3>
+                              {preset.isOfficial && (
+                                <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                                  · Official
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                              {preset.category} ·{' '}
+                              {(preset.tags || []).join(' / ') || 'Standard'}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedPresetId(preset.id)}
+                              title="Preview template"
+                              aria-label={`Preview ${preset.name}`}
+                              className="liquid-btn-ghost p-2 rounded-xl cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => startEditPreset(preset)}
+                              title="Edit preset"
+                              aria-label={`Edit ${preset.name}`}
+                              className="liquid-btn-ghost p-2 rounded-xl cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onApplyPresetToBuilder(preset.id)}
+                              className="liquid-btn-primary px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                            >
+                              Use
+                            </button>
+                            {!preset.isOfficial && (
+                              <button
+                                type="button"
+                                onClick={() => void onDeletePreset(preset.id)}
+                                aria-label={`Delete ${preset.name}`}
+                                className="liquid-btn-ghost p-2 rounded-xl text-red-600 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Right Column: Live A4 Preview of Selected / Editing Preset */}
+          <div className="lg:col-span-6">
+            <div className="flex items-center justify-between mb-2.5 px-1">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Live Template Preview · {activePreviewPreset?.name}
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                QR Footer: {activePreviewPreset?.config.showQrCodeFooter ? 'Enabled' : 'Disabled'}
+              </span>
+            </div>
+            <div className="liquid-glass rounded-[28px] p-4 flex justify-center overflow-x-auto">
+              {activePreviewPreset && (
+                <div style={{ width: '524px', minHeight: '741px' }}>
+                  <div style={{ transform: 'scale(0.66)', transformOrigin: 'top left' }}>
+                    <QuotationPreviewA4
+                      quotation={{
+                        ...sampleQuotation,
+                        presetId: activePreviewPreset.id,
+                        payload: { ...sampleQuotation.payload, presetOverrides: {} },
+                      }}
+                      preset={activePreviewPreset}
+                      pdfBranding={pdfBranding}
+                      elementId="preset-studio-preview"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 2: EMPTY LETTERHEAD -> AI AUTO-QUOTATION */}
+      {subTab === 'letterhead' && (
+        <div className="grid lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-5 liquid-glass rounded-[28px] p-6 space-y-4">
+            <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
+              Empty Letterhead to Live Quotation (AI Vision)
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Have a pre-printed or blank company letterhead image? Upload it below and Gemini will
+              automatically measure the header/footer artwork, extract brand colors, and convert it
+              into an editable A4 Quotation Template ready for instant content creation.
+            </p>
+
+            <label className="flex flex-col items-center justify-center gap-3 p-8 rounded-3xl border-2 border-dashed border-sky-500/40 bg-sky-500/5 hover:bg-sky-500/10 transition-colors cursor-pointer text-center">
+              <Upload className="w-8 h-8 text-sky-600 dark:text-sky-400" />
+              <div>
+                <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                  {analyzingLetterhead
+                    ? 'Analyzing Letterhead Layout with Gemini…'
+                    : 'Upload Empty Letterhead Image (JPG / PNG)'}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Header and footer zones are detected automatically without copying sample text
+                </p>
+              </div>
+              <input
+                type="file"
+                accept="image/*"
+                disabled={analyzingLetterhead}
+                onChange={(e) => void handleUploadLetterheadForAi(e)}
+                className="hidden"
+              />
+            </label>
+
+            {letterheadError && (
+              <p className="text-xs text-red-600 dark:text-red-300">{letterheadError}</p>
+            )}
+
+            {letterheadResult && (
+              <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 space-y-3">
+                <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-200 text-xs font-semibold">
+                  <FileCheck2 className="w-4 h-4" />
+                  <span>AI Layout Analysis Complete</span>
+                </div>
+                <p className="text-xs text-slate-700 dark:text-slate-200">
+                  {letterheadResult.summary}
+                </p>
+                <p className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
+                  Safe zones: Top {letterheadResult.preset.config.letterheadTopPaddingMm}mm · Bottom{' '}
+                  {letterheadResult.preset.config.letterheadBottomPaddingMm}mm · Accent{' '}
+                  {letterheadResult.preset.accentColor}
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onSavePreset(letterheadResult.preset, true);
+                      onApplyPresetToBuilder(letterheadResult.preset.id);
+                    }}
+                    className="liquid-btn-primary flex-1 py-2 px-4 rounded-xl text-xs font-semibold cursor-pointer"
+                  >
+                    Save Preset &amp; Open in Quotation Builder
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLetterheadResult(null)}
+                    className="liquid-btn-ghost px-3 py-2 rounded-xl text-xs cursor-pointer"
+                  >
+                    Discard
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-7 liquid-glass rounded-[28px] p-4 flex justify-center overflow-x-auto">
+            {letterheadResult ? (
+              <div style={{ width: '524px', minHeight: '741px' }}>
+                <div style={{ transform: 'scale(0.66)', transformOrigin: 'top left' }}>
+                  <QuotationPreviewA4
+                    quotation={{
+                      ...sampleQuotation,
+                      presetId: letterheadResult.preset.id,
+                      payload: { ...sampleQuotation.payload, presetOverrides: {} },
+                    }}
+                    preset={letterheadResult.preset}
+                    pdfBranding={pdfBranding}
+                    elementId="letterhead-ai-preview"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="py-24 text-center text-xs text-slate-500 dark:text-slate-400">
+                Upload an empty letterhead image to preview how your live quotation sits cleanly
+                inside your stationery margins.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 3: ASSET LIBRARY */}
+      {subTab === 'assets' && (
+        <div className="space-y-5">
+          <div className="liquid-glass rounded-[26px] p-5 flex flex-wrap items-end gap-4">
+            <div className="min-w-[160px]">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Asset Category
+              </label>
+              <select
+                value={assetType}
+                onChange={(e) => {
+                  const next = e.target.value as AssetType;
+                  setAssetType(next);
+                  setAssetOpacity(next === 'watermark' ? 0.08 : 1);
+                }}
+                className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+              >
+                <option value="logo">Company Logo</option>
+                <option value="watermark">Watermark PNG</option>
+                <option value="border">Bottom Border Image</option>
+                <option value="signature">Signature PNG</option>
+                <option value="letterhead">Blank Letterhead</option>
+              </select>
+            </div>
+            <div className="flex-1 min-w-[200px]">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Asset Name
+              </label>
+              <input
+                type="text"
+                value={assetName}
+                onChange={(e) => setAssetName(e.target.value)}
+                placeholder="e.g. Wings Gold Watermark"
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
+              />
+            </div>
+            <div className="w-44">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Default Opacity ({Math.round(assetOpacity * 100)}%)
+              </label>
+              <input
+                type="range"
+                min={0.04}
+                max={1}
+                step={0.02}
+                value={assetOpacity}
+                onChange={(e) => setAssetOpacity(Number(e.target.value))}
+                className="w-full accent-sky-600"
+              />
+            </div>
+            <label className="liquid-btn-primary px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer">
+              <Plus className="w-4 h-4" />
+              <span>Upload Asset</span>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleUploadLibraryAsset}
+                className="hidden"
+              />
+            </label>
+          </div>
+
+          {assets.length === 0 ? (
+            <div className="liquid-glass rounded-[26px] py-14 text-center text-xs text-slate-500 dark:text-slate-400">
+              No custom brand assets uploaded yet. Upload logos, watermarks, bottom borders, or PNG
+              signatures above to reuse them across all A4 templates.
+            </div>
+          ) : (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {assets.map((asset) => (
+                <div
+                  key={asset.id}
+                  className="liquid-glass rounded-[22px] p-4 flex flex-col justify-between gap-3"
+                >
+                  <div className="h-28 rounded-xl bg-white border border-slate-200 p-3 flex items-center justify-center overflow-hidden">
+                    <img
+                      src={asset.dataUrl}
+                      alt={asset.name}
+                      style={{ opacity: asset.defaultOpacity }}
+                      className="max-h-full max-w-full object-contain"
+                    />
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                      {asset.name}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {asset.assetType} · {Math.round(asset.defaultOpacity * 100)}% opacity
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleApplyAssetToEditing(asset)}
+                      className="liquid-btn-primary flex-1 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                    >
+                      Apply to Preset
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void onDeleteAsset(asset.id)}
+                      aria-label={`Delete asset ${asset.name}`}
+                      className="liquid-btn-ghost p-1.5 rounded-xl text-red-600 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SUB-TAB 4: PUBLIC QR VERIFICATION PORTAL CUSTOMIZATION (Saved to Firestore!) */}
+      {subTab === 'qr_portal' && (
+        <div className="liquid-glass rounded-[28px] p-6 max-w-2xl space-y-5">
+          <div>
+            <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
+              Public QR Website &amp; Verification Customization
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+              Customize how customers experience your live QR quotation verification page. Saved to
+              your database and applied automatically every time you publish a QR quote.
+            </p>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Verification Portal Headline
+              </label>
+              <input
+                type="text"
+                value={qrDraft.portalTitle}
+                onChange={(e) => setQrDraft((p) => ({ ...p, portalTitle: e.target.value }))}
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Verification Status Label
+              </label>
+              <input
+                type="text"
+                value={qrDraft.verifiedBadgeText}
+                onChange={(e) => setQrDraft((p) => ({ ...p, verifiedBadgeText: e.target.value }))}
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Portal Accent Color
+              </label>
+              <input
+                type="color"
+                value={qrDraft.accentColor}
+                onChange={(e) => setQrDraft((p) => ({ ...p, accentColor: e.target.value }))}
+                className="w-full h-10 rounded-xl cursor-pointer bg-transparent"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Customer Support Note
+              </label>
+              <textarea
+                rows={2}
+                value={qrDraft.supportNote}
+                onChange={(e) => setQrDraft((p) => ({ ...p, supportNote: e.target.value }))}
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Live Public AI Agent Greeting
+              </label>
+              <textarea
+                rows={2}
+                value={qrDraft.aiGreeting}
+                onChange={(e) => setQrDraft((p) => ({ ...p, aiGreeting: e.target.value }))}
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                WhatsApp Business Number
+              </label>
+              <input
+                type="text"
+                value={qrDraft.contactWhatsApp || ''}
+                onChange={(e) => setQrDraft((p) => ({ ...p, contactWhatsApp: e.target.value }))}
+                placeholder="+94772489200"
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs font-mono-num"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Default Portal Theme
+              </label>
+              <select
+                value={qrDraft.portalThemePreference || 'match-user'}
+                onChange={(e) =>
+                  setQrDraft((p) => ({
+                    ...p,
+                    portalThemePreference: e.target.value as QrVerificationConfig['portalThemePreference'],
+                  }))
+                }
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
+              >
+                <option value="match-user">Follow Visitor Preference</option>
+                <option value="light-glass">Always Light Liquid Glass</option>
+                <option value="dark-glass">Always Dark Liquid Glass</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Hero Quality Badge
+              </label>
+              <input
+                type="text"
+                value={qrDraft.customHeroBadge || ''}
+                onChange={(e) => setQrDraft((p) => ({ ...p, customHeroBadge: e.target.value }))}
+                placeholder="e.g. ISO 9001:2015 Certified Manufacturing"
+                className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
+              />
+            </div>
+
+            <div className="p-3 rounded-xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+              <LiquidToggleSwitch
+                size="sm"
+                checked={qrDraft.allowClientPdfDownload}
+                onChange={(next) => setQrDraft((p) => ({ ...p, allowClientPdfDownload: next }))}
+                label="Allow Client PDF Download"
+              />
+            </div>
+
+            <div className="p-3 rounded-xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+              <LiquidToggleSwitch
+                size="sm"
+                checked={qrDraft.allowClientPngDownload ?? true}
+                onChange={(next) => setQrDraft((p) => ({ ...p, allowClientPngDownload: next }))}
+                label="Allow Client HD PNG Download"
+              />
+            </div>
+
+            <div className="p-3 rounded-xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+              <LiquidToggleSwitch
+                size="sm"
+                checked={qrDraft.allowVolumeSimulator ?? true}
+                onChange={(next) => setQrDraft((p) => ({ ...p, allowVolumeSimulator: next }))}
+                label="Interactive Order Volume Simulator"
+              />
+            </div>
+
+            <div className="p-3 rounded-xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+              <LiquidToggleSwitch
+                size="sm"
+                checked={qrDraft.allowCurrencySwitch ?? true}
+                onChange={(next) => setQrDraft((p) => ({ ...p, allowCurrencySwitch: next }))}
+                label="Multi-Currency Client Switcher"
+              />
+            </div>
+
+            <div className="p-3 rounded-xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+              <LiquidToggleSwitch
+                size="sm"
+                checked={qrDraft.enableClientResponseActions ?? true}
+                onChange={(next) =>
+                  setQrDraft((p) => ({ ...p, enableClientResponseActions: next }))
+                }
+                label="Client Approve & Revision Actions"
+              />
+            </div>
+
+            <div className="p-3 rounded-xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+              <LiquidToggleSwitch
+                size="sm"
+                checked={qrDraft.showVerificationHash ?? true}
+                onChange={(next) => setQrDraft((p) => ({ ...p, showVerificationHash: next }))}
+                label="Document Verification Fingerprint Hash"
+              />
+            </div>
+
+            <div className="sm:col-span-2 p-3 rounded-xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+              <LiquidToggleSwitch
+                size="sm"
+                checked={qrDraft.enablePublicAiAgent}
+                onChange={(next) => setQrDraft((p) => ({ ...p, enablePublicAiAgent: next }))}
+                label="Enable Public AI Q&A Concierge Agent"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-2">
+            {qrSavedNote ? (
+              <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                {qrSavedNote}
+              </span>
+            ) : (
+              <span />
+            )}
+            <button
+              type="button"
+              disabled={savingQrCfg}
+              onClick={async () => {
+                setSavingQrCfg(true);
+                await onSaveQrVerificationConfig(qrDraft);
+                setSavingQrCfg(false);
+                setQrSavedNote('Saved verification branding to database.');
+                setTimeout(() => setQrSavedNote(null), 3000);
+              }}
+              className="liquid-btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+            >
+              {savingQrCfg ? 'Saving…' : 'Save Portal Customization'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Interactive Yes / No Confirmation Modal for AI Generated Preset */}
+      {aiCandidate && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-md flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Save AI Generated Template Preset"
+        >
+          <div className="liquid-glass-strong max-w-3xl w-full rounded-[32px] p-6 max-h-[92vh] overflow-y-auto space-y-4">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-xs font-semibold text-sky-700 dark:text-sky-300">
+                  AI Layout Generated
+                </p>
+                <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">
+                  Save “{aiCandidate.preset.name}” to your Templates tab?
+                </h2>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                  {aiCandidate.rationale}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleConfirmSaveAiCandidate(false)}
+                aria-label="Close AI preset preview"
+                className="liquid-btn-ghost w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-slate-900/5 dark:bg-white/5 p-4 flex justify-center overflow-x-auto">
+              <div style={{ width: '436px', minHeight: '618px' }}>
+                <div style={{ transform: 'scale(0.55)', transformOrigin: 'top left' }}>
+                  <QuotationPreviewA4
+                    quotation={{
+                      ...sampleQuotation,
+                      presetId: aiCandidate.preset.id,
+                      payload: { ...sampleQuotation.payload, presetOverrides: {} },
+                    }}
+                    preset={aiCandidate.preset}
+                    pdfBranding={pdfBranding}
+                    elementId="ai-candidate-preview"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => void handleConfirmSaveAiCandidate(false)}
+                className="liquid-btn-ghost px-5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+              >
+                No, Discard Design
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmSaveAiCandidate(true)}
+                className="liquid-btn-primary px-6 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer"
+              >
+                <Check className="w-4 h-4" />
+                <span>Yes, Save to Templates Tab</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
