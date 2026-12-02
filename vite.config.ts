@@ -33,6 +33,12 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    build: {
+      // Preserve standard `backdrop-filter` and `mask` alongside `-webkit-` prefixes
+      // in production builds (LightningCSS strips unprefixed `backdrop-filter` in Vite 8).
+      cssMinify: 'esbuild',
+      target: 'es2022',
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.

@@ -94,7 +94,28 @@ export interface QrVerificationConfig {
   customCtaUrl?: string;
   portalHeaderStyle?: 'glass-pill' | 'centered-executive' | 'compact-bar';
   portalTintStyle?: 'crystal' | 'ocean' | 'emerald' | 'slate';
+  portalGlassIntensity?: 'subtle' | 'crystal' | 'deep';
+  portalButtonRadius?: 'pill' | 'rounded' | 'soft';
+  qrSectionOrder?: QrPortalSectionId[];
 }
+
+export type A4SectionId =
+  | 'header'
+  | 'client'
+  | 'specs'
+  | 'items'
+  | 'totals'
+  | 'bank'
+  | 'signature'
+  | 'footer';
+
+export type QrPortalSectionId =
+  | 'announcement'
+  | 'kpis'
+  | 'simulator'
+  | 'approval'
+  | 'document'
+  | 'contact';
 
 export interface UserProfile {
   uid: string;
@@ -185,6 +206,7 @@ export interface PresetLayoutConfig {
   secondaryColorOverride?: string;
   showOfficialSeal?: boolean;
   sealImageUrl?: string;
+  sealTransform?: ElementTransform;
   showBankDetails?: boolean;
   showStatusRibbon?: boolean;
   statusRibbonText?: string;
@@ -195,6 +217,27 @@ export interface PresetLayoutConfig {
   showSkuColumn?: boolean;
   showTotalInWords?: boolean;
   showPreparedBy?: boolean;
+  sectionOrder?: A4SectionId[];
+  sectionLabels?: Partial<
+    Record<
+      | 'preparedFor'
+      | 'clientContact'
+      | 'paymentTerms'
+      | 'bankDetails'
+      | 'amountInWords'
+      | 'salesRep'
+      | 'authorizedSignature'
+      | 'subtotal'
+      | 'netTotal'
+      | 'notes',
+      string
+    >
+  >;
+  typographyScale?: number;
+  paperPaddingPx?: number;
+  paperBgColor?: string;
+  tableHeaderBgOverride?: string;
+  textColorOverride?: string;
   companyNameOverride?: string;
   companyAddressOverride?: string;
   companyPhoneOverride?: string;
