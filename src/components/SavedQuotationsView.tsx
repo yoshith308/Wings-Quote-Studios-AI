@@ -21,6 +21,7 @@ import { formatMoney } from '../utils/calculations';
 import { exportBulkQuotationsPdf } from '../utils/exportEngine';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidSkeleton } from './LiquidSkeleton';
+import { LiquidSelect } from './LiquidSelect';
 
 interface SavedQuotationsViewProps {
   quotations: Quotation[];
@@ -289,20 +290,18 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
                         <p className="text-[11px] text-slate-400">Valid: {q.payload.validUntil}</p>
                       </td>
                       <td className="py-3.5 px-4">
-                        <select
-                          aria-label={`Status for ${q.quoteNumber}`}
+                        <LiquidSelect
+                          ariaLabel={`Status for ${q.quoteNumber}`}
+                          size="xs"
+                          minMenuWidth={144}
                           value={q.status}
-                          onChange={(e) =>
-                            void onUpdateStatus(q.id, e.target.value as QuotationStatus)
+                          onChange={(val) =>
+                            void onUpdateStatus(q.id, val as QuotationStatus)
                           }
-                          className="liquid-input px-2.5 py-1 rounded-lg text-xs font-medium"
-                        >
-                          {(['Draft', 'Sent', 'Approved', 'Declined', 'Rejected'] as const).map((st) => (
-                            <option key={st} value={st}>
-                              {st}
-                            </option>
-                          ))}
-                        </select>
+                          options={(
+                            ['Draft', 'Sent', 'Approved', 'Declined', 'Rejected'] as const
+                          ).map((st) => ({ value: st, label: st }))}
+                        />
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono-num font-semibold text-slate-900 dark:text-white whitespace-nowrap">
                         {formatMoney(q.grandTotal, q.currency)}

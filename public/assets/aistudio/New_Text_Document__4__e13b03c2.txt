@@ -1,0 +1,14 @@
+Text("Hello, World!")
+    .font(.title)
+    .padding()
+    .glassEffect()
+
+Text("Hello, World!")
+    .font(.title)
+    .padding()
+    .glassEffect(in: .rect(cornerRadius: 16.0))
+
+Text("Hello, World!")
+    .font(.title)
+    .padding()
+    .glassEffect(.regular.tint(.orange).interactive())

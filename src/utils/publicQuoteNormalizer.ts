@@ -116,6 +116,12 @@ export function normalizePresetConfig(
     showStatusRibbon: c.showStatusRibbon ?? false,
     statusRibbonText: c.statusRibbonText || 'OFFICIAL QUOTE',
     paperFrameStyle: c.paperFrameStyle || 'none',
+    layoutDensity: c.layoutDensity || 'balanced',
+    cornerStyle: c.cornerStyle || 'rounded',
+    showItemNumbers: c.showItemNumbers ?? true,
+    showSkuColumn: c.showSkuColumn ?? true,
+    showTotalInWords: c.showTotalInWords ?? false,
+    showPreparedBy: c.showPreparedBy ?? false,
     companyNameOverride: c.companyNameOverride,
     companyAddressOverride: c.companyAddressOverride,
     companyPhoneOverride: c.companyPhoneOverride,
@@ -153,6 +159,14 @@ export function normalizeQrVerificationConfig(
     showVerificationHash: v.showVerificationHash ?? true,
     portalThemePreference: v.portalThemePreference || 'match-user',
     customHeroBadge: v.customHeroBadge || '',
+    announcementBanner: v.announcementBanner || '',
+    showValidityCountdown: v.showValidityCountdown ?? true,
+    allowClientCsvExport: v.allowClientCsvExport ?? true,
+    showQuickSummaryCards: v.showQuickSummaryCards ?? true,
+    customCtaLabel: v.customCtaLabel || '',
+    customCtaUrl: v.customCtaUrl || '',
+    portalHeaderStyle: v.portalHeaderStyle || 'glass-pill',
+    portalTintStyle: v.portalTintStyle || 'crystal',
   };
 }
 
@@ -190,6 +204,15 @@ export function normalizeQuotation(raw?: Partial<Quotation> | null): Quotation {
     referencePoNumber: rawPayload.referencePoNumber || '',
     deliveryLeadTime: rawPayload.deliveryLeadTime || '',
     warrantyNote: rawPayload.warrantyNote || '',
+    incoterms: rawPayload.incoterms || '',
+    packingSpec: rawPayload.packingSpec || '',
+    preparedByName: rawPayload.preparedByName || '',
+    preparedByPhone: rawPayload.preparedByPhone || '',
+    customFields: Array.isArray(rawPayload.customFields)
+      ? rawPayload.customFields
+          .filter((f) => f && (f.label || f.value))
+          .map((f) => ({ label: String(f.label || ''), value: String(f.value || '') }))
+      : [],
     companyName: rawPayload.companyName || 'Wings Enterprises',
     companyAddress: rawPayload.companyAddress || '',
     companyPhone: rawPayload.companyPhone || '',
@@ -332,3 +355,102 @@ export function computeQuoteFingerprint(snapshot: PublicQuoteSnapshot): string {
   const part2 = (h2 >>> 0).toString(16).padStart(8, '0').toUpperCase();
   return `WE-${part1.slice(0, 4)}-${part1.slice(4)}-${part2.slice(0, 4)}`;
 }
+
+/**
+ * Pure helper computing remaining validity days for a quotation validUntil ISO date (YYYY-MM-DD).
+ */
+export function computeValidityCountdown(
+  validUntilIso: string,
+  nowDate: Date = new Date()
+): { daysRemaining: number; status: 'active' | 'expiring' | 'expired'; label: string } {
+  const parsed = Date.parse(validUntilIso);
+  if (!Number.isFinite(parsed)) {
+    return { daysRemaining: 0, status: 'active', label: `Valid until ${validUntilIso || '—'}` };
+  }
+  const startOfToday = Date.UTC(
+    nowDate.getUTCFullYear(),
+    nowDate.getUTCMonth(),
+    nowDate.getUTCDate()
+  );
+  const diffDays = Math.ceil((parsed - startOfToday) / 86_400_000);
+  if (diffDays < 0) {
+    return {
+      daysRemaining: diffDays,
+      status: 'expired',
+      label: `Expired ${Math.abs(diffDays)}d ago`,
+    };
+  }
+  if (diffDays === 0) {
+    return { daysRemaining: 0, status: 'expiring', label: 'Expires Today' };
+  }
+  if (diffDays <= 3) {
+    return {
+      daysRemaining: diffDays,
+      status: 'expiring',
+      label: `Expires in ${diffDays} day${diffDays === 1 ? '' : 's'}`,
+    };
+  }
+  return {
+    daysRemaining: diffDays,
+    status: 'active',
+    label: `Valid · ${diffDays} days left`,
+  };
+}
+
+/**
+ * Converts a non-negative monetary amount into clean English words for formal A4 quotations.
+ */
+export function amountToWords(amount: number, currency: CurrencyCode): string {
+  const safe = Number.isFinite(amount) ? Math.max(0, amount) : 0;
+  const whole = Math.floor(safe);
+  const cents = Math.round((safe - whole) * 100);
+
+  const ones = [
+    'Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
+    'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen',
+    'Seventeen', 'Eighteen', 'Nineteen',
+  ];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+
+  const underThousand = (n: number): string => {
+    const parts: string[] = [];
+    if (n >= 100) {
+      parts.push(`${ones[Math.floor(n / 100)]} Hundred`);
+      n %= 100;
+    }
+    if (n >= 20) {
+      const t = Math.floor(n / 10);
+      const r = n % 10;
+      parts.push(r > 0 ? `${tens[t]}-${ones[r]}` : tens[t]);
+    } else if (n > 0) {
+      parts.push(ones[n]);
+    }
+    return parts.join(' ');
+  };
+
+  let words = '';
+  if (whole === 0) {
+    words = 'Zero';
+  } else {
+    const scales = ['', 'Thousand', 'Million', 'Billion'];
+    let rem = whole;
+    let scaleIdx = 0;
+    const chunks: string[] = [];
+    while (rem > 0 && scaleIdx < scales.length) {
+      const chunk = rem % 1000;
+      if (chunk > 0) {
+        chunks.unshift(
+          scales[scaleIdx] ? `${underThousand(chunk)} ${scales[scaleIdx]}` : underThousand(chunk)
+        );
+      }
+      rem = Math.floor(rem / 1000);
+      scaleIdx++;
+    }
+    words = chunks.join(' ');
+  }
+
+  return cents > 0
+    ? `${currency} ${words} and ${String(cents).padStart(2, '0')}/100 Only`
+    : `${currency} ${words} Only`;
+}
+

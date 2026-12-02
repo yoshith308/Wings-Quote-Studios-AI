@@ -86,6 +86,14 @@ export interface QrVerificationConfig {
   showVerificationHash?: boolean;
   portalThemePreference?: 'match-user' | 'light-glass' | 'dark-glass';
   customHeroBadge?: string;
+  announcementBanner?: string;
+  showValidityCountdown?: boolean;
+  allowClientCsvExport?: boolean;
+  showQuickSummaryCards?: boolean;
+  customCtaLabel?: string;
+  customCtaUrl?: string;
+  portalHeaderStyle?: 'glass-pill' | 'centered-executive' | 'compact-bar';
+  portalTintStyle?: 'crystal' | 'ocean' | 'emerald' | 'slate';
 }
 
 export interface UserProfile {
@@ -180,7 +188,13 @@ export interface PresetLayoutConfig {
   showBankDetails?: boolean;
   showStatusRibbon?: boolean;
   statusRibbonText?: string;
-  paperFrameStyle?: 'none' | 'clean-line' | 'double-formal' | 'accent-bar';
+  paperFrameStyle?: 'none' | 'clean-line' | 'double-formal' | 'accent-bar' | 'corner-brackets';
+  layoutDensity?: 'compact' | 'balanced' | 'executive';
+  cornerStyle?: 'rounded' | 'pill-headers' | 'sharp';
+  showItemNumbers?: boolean;
+  showSkuColumn?: boolean;
+  showTotalInWords?: boolean;
+  showPreparedBy?: boolean;
   companyNameOverride?: string;
   companyAddressOverride?: string;
   companyPhoneOverride?: string;
@@ -271,6 +285,11 @@ export interface QuotationPayload {
   referencePoNumber?: string;
   deliveryLeadTime?: string;
   warrantyNote?: string;
+  incoterms?: string;
+  packingSpec?: string;
+  preparedByName?: string;
+  preparedByPhone?: string;
+  customFields?: Array<{ label: string; value: string }>;
   bankDetails?: BankDetailsConfig;
   signature: SignatureConfig;
   presetOverrides: Partial<PresetLayoutConfig>;

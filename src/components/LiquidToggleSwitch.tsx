@@ -17,8 +17,8 @@ interface LiquidToggleSwitchProps {
 /**
  * Fluid Apple iOS 26/27 Liquid Glass Toggle Switch
  * - Translucent vivid emerald/cyan pill track when active; frosted neutral track when off
- * - Oversized crystal-clear refractive glass droplet capsule thumb that overhangs the track
- *   and reveals the refracted color beneath with viscous spring stretch on toggle/press
+ * - Oversized crystal-clear refractive glass droplet capsule thumb with chromatic rim dispersion
+ * - Interactive spring bounce + size scaling on hover, press, and toggle
  */
 export const LiquidToggleSwitch: React.FC<LiquidToggleSwitchProps> = ({
   checked,
@@ -57,14 +57,16 @@ export const LiquidToggleSwitch: React.FC<LiquidToggleSwitchProps> = ({
     tone === 'sky' ? 'liquid-toggle-track-sky' : 'liquid-toggle-track-emerald';
 
   const switchButton = (
-    <button
+    <motion.button
       id={id}
       type="button"
       role="switch"
       aria-checked={checked}
       aria-label={ariaLabel || label || 'Toggle setting'}
       disabled={disabled}
-      data-liquid-interactive="true"
+      whileHover={disabled ? undefined : { scale: 1.07 }}
+      whileTap={disabled ? undefined : { scale: 0.93 }}
+      transition={{ type: 'spring', stiffness: 480, damping: 20, mass: 0.55 }}
       onClick={(e) => {
         e.stopPropagation();
         if (!disabled) onChange(!checked);
@@ -86,8 +88,8 @@ export const LiquidToggleSwitch: React.FC<LiquidToggleSwitchProps> = ({
         <span
           className={`block w-full h-1/2 rounded-t-full transition-opacity duration-300 ${
             checked
-              ? 'bg-gradient-to-b from-white/45 to-transparent opacity-90'
-              : 'bg-gradient-to-b from-white/55 to-transparent opacity-60 dark:opacity-25'
+              ? 'bg-gradient-to-b from-white/50 to-transparent opacity-90'
+              : 'bg-gradient-to-b from-white/60 to-transparent opacity-65 dark:opacity-25'
           }`}
         />
       </span>
@@ -98,14 +100,14 @@ export const LiquidToggleSwitch: React.FC<LiquidToggleSwitchProps> = ({
         initial={false}
         animate={{
           x: checked ? dims.travelX : dims.offX,
-          scaleX: isPressed ? 1.15 : 1,
-          scaleY: isPressed ? 0.91 : 1,
+          scaleX: isPressed ? 1.18 : 1,
+          scaleY: isPressed ? 0.9 : 1,
         }}
         transition={{
           type: 'spring',
-          stiffness: 430,
-          damping: 22,
-          mass: 0.62,
+          stiffness: 460,
+          damping: 20,
+          mass: 0.58,
         }}
         style={{
           width: dims.thumbW,
@@ -126,7 +128,7 @@ export const LiquidToggleSwitch: React.FC<LiquidToggleSwitchProps> = ({
         {/* Bottom inner caustic refraction rim */}
         <span className="liquid-toggle-thumb-caustic" />
       </motion.span>
-    </button>
+    </motion.button>
   );
 
   if (!label && !description) {
@@ -135,7 +137,6 @@ export const LiquidToggleSwitch: React.FC<LiquidToggleSwitchProps> = ({
 
   return (
     <div
-      data-liquid-interactive="true"
       onClick={() => !disabled && onChange(!checked)}
       className={`flex items-center justify-between gap-3 cursor-pointer select-none ${
         disabled ? 'opacity-50 cursor-not-allowed' : ''
@@ -143,7 +144,7 @@ export const LiquidToggleSwitch: React.FC<LiquidToggleSwitchProps> = ({
     >
       <div className="min-w-0 flex-1">
         {label && (
-          <span className="block text-xs font-medium text-slate-700 dark:text-slate-200 leading-snug">
+          <span className="block text-xs font-medium text-slate-800 dark:text-slate-100 leading-snug">
             {label}
           </span>
         )}

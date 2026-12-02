@@ -15,6 +15,7 @@ import {
   OFFICIAL_WINGS_BOTTOM_BORDER_PATH,
   OFFICIAL_WINGS_LOGO_PATH,
 } from '../utils/defaultPresets';
+import { amountToWords } from '../utils/publicQuoteNormalizer';
 
 interface QuotationPreviewA4Props {
   quotation: Quotation;
@@ -163,11 +164,39 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
   const showUploaded =
     (sig.mode === 'uploaded' || sig.mode === 'both') && Boolean(sig.uploadedDataUrl);
   const paperFrameStyle = mergedConfig.paperFrameStyle || 'none';
+  const layoutDensity = mergedConfig.layoutDensity || 'balanced';
+  const cornerStyle = mergedConfig.cornerStyle || 'rounded';
+  const showItemNumbers = mergedConfig.showItemNumbers !== false;
+  const showSkuColumn = mergedConfig.showSkuColumn !== false;
+  const cardRadiusClass =
+    cornerStyle === 'sharp' ? 'rounded-none' : cornerStyle === 'pill-headers' ? 'rounded-2xl' : 'rounded-xl';
+  const cellPadY =
+    layoutDensity === 'compact' ? 'py-1.5' : layoutDensity === 'executive' ? 'py-3.5' : 'py-2.5';
   const bankDetails = quotation.payload.bankDetails;
   const hasBankContent = Boolean(
     bankDetails &&
       (bankDetails.bankName || bankDetails.accountName || bankDetails.accountNumber || bankDetails.branchName)
   );
+  const metadataBadges: Array<{ label: string; value: string; mono?: boolean }> = [
+    ...(quotation.payload.referencePoNumber
+      ? [{ label: 'PO / Reference #', value: quotation.payload.referencePoNumber, mono: true }]
+      : []),
+    ...(quotation.payload.incoterms
+      ? [{ label: 'Incoterms', value: quotation.payload.incoterms }]
+      : []),
+    ...(quotation.payload.deliveryLeadTime
+      ? [{ label: 'Delivery Lead Time', value: quotation.payload.deliveryLeadTime }]
+      : []),
+    ...(quotation.payload.packingSpec
+      ? [{ label: 'Packing Spec', value: quotation.payload.packingSpec }]
+      : []),
+    ...(quotation.payload.warrantyNote
+      ? [{ label: 'Quality & Warranty', value: quotation.payload.warrantyNote }]
+      : []),
+    ...(quotation.payload.customFields || [])
+      .filter((cf) => cf && cf.label?.trim() && cf.value?.trim())
+      .map((cf) => ({ label: cf.label.trim(), value: cf.value.trim() })),
+  ];
 
   return (
     <div
@@ -200,6 +229,30 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
             aria-hidden="true"
             className="pointer-events-none absolute inset-4 border"
             style={{ borderColor: `${accent}66`, zIndex: 4 }}
+          />
+        </>
+      )}
+      {paperFrameStyle === 'corner-brackets' && (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-3 left-3 w-7 h-7 border-t-2 border-l-2 rounded-tl-md"
+            style={{ borderColor: accent, zIndex: 4 }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-3 right-3 w-7 h-7 border-t-2 border-r-2 rounded-tr-md"
+            style={{ borderColor: accent, zIndex: 4 }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-3 left-3 w-7 h-7 border-b-2 border-l-2 rounded-bl-md"
+            style={{ borderColor: secondary, zIndex: 4 }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-3 right-3 w-7 h-7 border-b-2 border-r-2 rounded-br-md"
+            style={{ borderColor: secondary, zIndex: 4 }}
           />
         </>
       )}
@@ -443,7 +496,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
           )}
 
           {/* Client Information Card */}
-          <div className="grid grid-cols-2 gap-6 mb-6 p-4 rounded-xl bg-slate-50/90 border border-slate-200/80">
+          <div className={`grid grid-cols-2 gap-6 mb-6 p-4 ${cardRadiusClass} bg-slate-50/90 border border-slate-200/80`}>
             <div>
               <p
                 className="text-[11px] font-semibold tracking-wide mb-1.5"
@@ -486,61 +539,49 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
             </div>
           </div>
 
-          {/* Optional Commercial Metadata Strip (PO Ref / Delivery Lead Time / Warranty) */}
-          {(quotation.payload.referencePoNumber ||
-            quotation.payload.deliveryLeadTime ||
-            quotation.payload.warrantyNote) && (
-            <div className="grid grid-cols-3 gap-3 mb-5">
-              {quotation.payload.referencePoNumber && (
-                <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200/80">
-                  <p className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: accent }}>
-                    PO / Reference #
+          {/* Optional Commercial Metadata Strip (PO Ref / Incoterms / Lead Time / Packing / Warranty / Custom Fields) */}
+          {metadataBadges.length > 0 && (
+            <div className="grid grid-cols-3 gap-2.5 mb-5">
+              {metadataBadges.map((badge, i) => (
+                <div
+                  key={`${badge.label}-${i}`}
+                  className={`px-3 py-2 ${cardRadiusClass} bg-slate-50 border border-slate-200/80`}
+                >
+                  <p
+                    className="text-[10px] font-semibold uppercase tracking-wider"
+                    style={{ color: accent }}
+                  >
+                    {badge.label}
                   </p>
-                  <p className="text-xs font-mono-num font-semibold text-slate-800 mt-0.5">
-                    {quotation.payload.referencePoNumber}
-                  </p>
-                </div>
-              )}
-              {quotation.payload.deliveryLeadTime && (
-                <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200/80">
-                  <p className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: accent }}>
-                    Delivery Lead Time
-                  </p>
-                  <p className="text-xs font-medium text-slate-800 mt-0.5">
-                    {quotation.payload.deliveryLeadTime}
+                  <p
+                    className={`text-xs text-slate-800 mt-0.5 ${
+                      badge.mono ? 'font-mono-num font-semibold' : 'font-medium'
+                    }`}
+                  >
+                    {badge.value}
                   </p>
                 </div>
-              )}
-              {quotation.payload.warrantyNote && (
-                <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200/80">
-                  <p className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: accent }}>
-                    Quality &amp; Warranty
-                  </p>
-                  <p className="text-xs font-medium text-slate-800 mt-0.5">
-                    {quotation.payload.warrantyNote}
-                  </p>
-                </div>
-              )}
+              ))}
             </div>
           )}
 
           {/* Line Items Table */}
-          <div className="rounded-xl border border-slate-200 overflow-hidden mb-6">
+          <div className={`${cardRadiusClass} border border-slate-200 overflow-hidden mb-6`}>
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr
                   className="text-white text-[11px] font-semibold"
                   style={{ backgroundColor: secondary }}
                 >
-                  <th className="py-2.5 px-3 w-10">#</th>
-                  {showThumbnails && <th className="py-2.5 px-2 w-14">Image</th>}
-                  <th className="py-2.5 px-3">Item &amp; Specification</th>
-                  <th className="py-2.5 px-3 text-right">Qty / Unit</th>
-                  <th className="py-2.5 px-3 text-right">Unit Price</th>
+                  {showItemNumbers && <th className={`${cellPadY} px-3 w-10`}>#</th>}
+                  {showThumbnails && <th className={`${cellPadY} px-2 w-14`}>Image</th>}
+                  <th className={`${cellPadY} px-3`}>Item &amp; Specification</th>
+                  <th className={`${cellPadY} px-3 text-right`}>Qty / Unit</th>
+                  <th className={`${cellPadY} px-3 text-right`}>Unit Price</th>
                   {mergedConfig.showDiscountColumn && (
-                    <th className="py-2.5 px-3 text-right">Disc.</th>
+                    <th className={`${cellPadY} px-3 text-right`}>Disc.</th>
                   )}
-                  <th className="py-2.5 px-3 text-right">Amount</th>
+                  <th className={`${cellPadY} px-3 text-right`}>Amount</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/80 text-xs">
@@ -548,7 +589,10 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                   <tr>
                     <td
                       colSpan={
-                        5 + (showThumbnails ? 1 : 0) + (mergedConfig.showDiscountColumn ? 1 : 0)
+                        4 +
+                        (showItemNumbers ? 1 : 0) +
+                        (showThumbnails ? 1 : 0) +
+                        (mergedConfig.showDiscountColumn ? 1 : 0)
                       }
                       className="py-8 text-center text-slate-400 italic"
                     >
@@ -575,7 +619,11 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                                 : 'bg-white'
                         }
                       >
-                        <td className="py-2.5 px-3 font-mono-num text-slate-500">{idx + 1}</td>
+                        {showItemNumbers && (
+                          <td className={`${cellPadY} px-3 font-mono-num text-slate-500`}>
+                            {idx + 1}
+                          </td>
+                        )}
                         {showThumbnails && (
                           <td className="py-2 px-2">
                             {item.imageDataUrl ? (
@@ -592,14 +640,17 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                             )}
                           </td>
                         )}
-                        <td className="py-2.5 px-3">
+                        <td className={`${cellPadY} px-3`}>
                           <p className="font-semibold text-slate-900">{item.name}</p>
-                          <p className="text-[10px] text-slate-500 font-mono-num">
-                            {item.sku}
-                            {item.description ? ` · ${item.description}` : ''}
-                          </p>
+                          {(showSkuColumn || item.description) && (
+                            <p className="text-[10px] text-slate-500 font-mono-num">
+                              {showSkuColumn ? item.sku : ''}
+                              {showSkuColumn && item.description ? ' · ' : ''}
+                              {item.description || ''}
+                            </p>
+                          )}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono-num whitespace-nowrap">
+                        <td className={`${cellPadY} px-3 text-right font-mono-num whitespace-nowrap`}>
                           {item.quantity} {item.unit}
                           {item.unitMultiplier > 1 && (
                             <span className="block text-[10px] text-slate-400">
@@ -607,15 +658,15 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                             </span>
                           )}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono-num whitespace-nowrap">
+                        <td className={`${cellPadY} px-3 text-right font-mono-num whitespace-nowrap`}>
                           {formatMoney(unitDisplay, quotation.currency)}
                         </td>
                         {mergedConfig.showDiscountColumn && (
-                          <td className="py-2.5 px-3 text-right font-mono-num text-slate-600">
+                          <td className={`${cellPadY} px-3 text-right font-mono-num text-slate-600`}>
                             {item.discountPercent > 0 ? `${item.discountPercent}%` : '—'}
                           </td>
                         )}
-                        <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-slate-900 whitespace-nowrap">
+                        <td className={`${cellPadY} px-3 text-right font-mono-num font-semibold text-slate-900 whitespace-nowrap`}>
                           {formatMoney(lineNetDisplay, quotation.currency)}
                         </td>
                       </tr>
@@ -696,48 +747,81 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
               )}
             </div>
 
-            <div className="col-span-5 rounded-xl border border-slate-200 overflow-hidden bg-white">
-              <div className="p-4 space-y-2 text-xs">
-                <div className="flex justify-between text-slate-600">
-                  <span>Subtotal</span>
-                  <span className="font-mono-num font-medium text-slate-900">
-                    {formatMoney(totals.subtotalDisplay, quotation.currency)}
+            <div className="col-span-5 space-y-2.5">
+              <div className={`${cardRadiusClass} border border-slate-200 overflow-hidden bg-white`}>
+                <div className="p-4 space-y-2 text-xs">
+                  <div className="flex justify-between text-slate-600">
+                    <span>Subtotal</span>
+                    <span className="font-mono-num font-medium text-slate-900">
+                      {formatMoney(totals.subtotalDisplay, quotation.currency)}
+                    </span>
+                  </div>
+                  {totals.globalDiscountDisplay > 0 && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>Global Discount ({quotation.payload.globalDiscountPercent}%)</span>
+                      <span className="font-mono-num text-emerald-700">
+                        -{formatMoney(totals.globalDiscountDisplay, quotation.currency)}
+                      </span>
+                    </div>
+                  )}
+                  {quotation.payload.vatEnabled && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>VAT / Tax ({quotation.payload.taxRatePercent}%)</span>
+                      <span className="font-mono-num text-slate-900">
+                        {formatMoney(totals.taxAmountDisplay, quotation.currency)}
+                      </span>
+                    </div>
+                  )}
+                  {totals.freightDisplay > 0 && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>Freight &amp; Logistics</span>
+                      <span className="font-mono-num text-slate-900">
+                        {formatMoney(totals.freightDisplay, quotation.currency)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <div
+                  className="px-4 py-3 text-white flex items-center justify-between"
+                  style={{ backgroundColor: accent }}
+                >
+                  <span className="text-xs font-semibold">Net Total ({quotation.currency})</span>
+                  <span className="text-base font-mono-num font-bold">
+                    {formatMoney(totals.grandTotalDisplay, quotation.currency)}
                   </span>
                 </div>
-                {totals.globalDiscountDisplay > 0 && (
-                  <div className="flex justify-between text-slate-600">
-                    <span>Global Discount ({quotation.payload.globalDiscountPercent}%)</span>
-                    <span className="font-mono-num text-emerald-700">
-                      -{formatMoney(totals.globalDiscountDisplay, quotation.currency)}
-                    </span>
-                  </div>
-                )}
-                {quotation.payload.vatEnabled && (
-                  <div className="flex justify-between text-slate-600">
-                    <span>VAT / Tax ({quotation.payload.taxRatePercent}%)</span>
-                    <span className="font-mono-num text-slate-900">
-                      {formatMoney(totals.taxAmountDisplay, quotation.currency)}
-                    </span>
-                  </div>
-                )}
-                {totals.freightDisplay > 0 && (
-                  <div className="flex justify-between text-slate-600">
-                    <span>Freight &amp; Logistics</span>
-                    <span className="font-mono-num text-slate-900">
-                      {formatMoney(totals.freightDisplay, quotation.currency)}
-                    </span>
-                  </div>
-                )}
               </div>
-              <div
-                className="px-4 py-3 text-white flex items-center justify-between"
-                style={{ backgroundColor: accent }}
-              >
-                <span className="text-xs font-semibold">Net Total ({quotation.currency})</span>
-                <span className="text-base font-mono-num font-bold">
-                  {formatMoney(totals.grandTotalDisplay, quotation.currency)}
-                </span>
-              </div>
+
+              {mergedConfig.showTotalInWords && (
+                <div
+                  data-testid="a4-amount-in-words"
+                  className={`px-3.5 py-2 ${cardRadiusClass} bg-slate-50 border border-slate-200/80 text-[10.5px] text-slate-700 leading-snug`}
+                >
+                  <span className="font-semibold uppercase tracking-wider text-[9.5px] block mb-0.5" style={{ color: accent }}>
+                    Amount in Words
+                  </span>
+                  <span className="italic">
+                    {amountToWords(totals.grandTotalDisplay, quotation.currency)}
+                  </span>
+                </div>
+              )}
+
+              {mergedConfig.showPreparedBy &&
+                (quotation.payload.preparedByName || quotation.payload.preparedByPhone) && (
+                  <div
+                    className={`px-3.5 py-2 ${cardRadiusClass} bg-slate-50 border border-slate-200/80 text-[10.5px] text-slate-700`}
+                  >
+                    <span className="font-semibold uppercase tracking-wider text-[9.5px] block" style={{ color: accent }}>
+                      Sales Representative
+                    </span>
+                    <p className="font-semibold text-slate-900 mt-0.5">
+                      {quotation.payload.preparedByName || 'Wings Sales Desk'}
+                    </p>
+                    {quotation.payload.preparedByPhone && (
+                      <p className="font-mono-num text-slate-500">{quotation.payload.preparedByPhone}</p>
+                    )}
+                  </div>
+                )}
             </div>
           </div>
         </div>

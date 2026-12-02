@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  amountToWords,
   computeQuoteFingerprint,
+  computeValidityCountdown,
   normalizePublicQuoteSnapshot,
 } from './publicQuoteNormalizer';
 import { PublicQuoteSnapshot } from '../types';
@@ -52,9 +54,84 @@ test('normalizePublicQuoteSnapshot safely hydrates legacy partial snapshots with
   assert.equal(normalized.quoteData.payload.signature.transform.scale, 1);
   assert.equal(normalized.presetData.config.logoTransform.opacity, 1);
   assert.equal(normalized.presetData.config.bottomBorderTransform.scale, 1);
+  assert.equal(normalized.presetData.config.layoutDensity, 'balanced');
+  assert.equal(normalized.presetData.config.cornerStyle, 'rounded');
+  assert.equal(normalized.presetData.config.showItemNumbers, true);
+  assert.equal(normalized.presetData.config.showSkuColumn, true);
   assert.equal(normalized.verificationConfig.allowVolumeSimulator, true);
   assert.equal(normalized.verificationConfig.enableClientResponseActions, true);
   assert.equal(normalized.verificationConfig.showVerificationHash, true);
+  assert.equal(normalized.verificationConfig.allowClientCsvExport, true);
+  assert.equal(normalized.verificationConfig.showValidityCountdown, true);
+  assert.equal(normalized.verificationConfig.showQuickSummaryCards, true);
+  assert.equal(normalized.verificationConfig.portalHeaderStyle, 'glass-pill');
+  assert.equal(normalized.verificationConfig.portalTintStyle, 'crystal');
+});
+
+test('normalizePublicQuoteSnapshot preserves custom commercial fields and QR portal options', () => {
+  const rich = normalizePublicQuoteSnapshot({
+    shareId: 'q_rich_99',
+    quoteNumber: 'WE-Q-2612-0099',
+    quoteData: {
+      id: 'qt_99',
+      ownerId: 'u_1',
+      quoteNumber: 'WE-Q-2612-0099',
+      status: 'Sent',
+      currency: 'USD',
+      exchangeRate: 0.0033,
+      customerId: 'c_1',
+      presetId: 'preset_official_wings',
+      publicShareId: 'q_rich_99',
+      grandTotal: 4500,
+      grandTotalLkr: 1363636,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      payload: {
+        customerName: 'Global PPE Distributors',
+        incoterms: 'FOB Colombo Port',
+        packingSpec: '12 pairs/polybag, 300/carton',
+        preparedByName: 'Kasun Perera',
+        preparedByPhone: '+94 77 248 9200',
+        customFields: [{ label: 'HS Code', value: '6116.92' }],
+        lineItems: [],
+      } as unknown as PublicQuoteSnapshot['quoteData']['payload'],
+    },
+    presetData: {
+      id: 'p_1',
+      name: 'Executive',
+      config: {
+        paperFrameStyle: 'corner-brackets',
+        layoutDensity: 'executive',
+        cornerStyle: 'pill-headers',
+        showTotalInWords: true,
+        showPreparedBy: true,
+      },
+    } as unknown as PublicQuoteSnapshot['presetData'],
+    verificationConfig: {
+      portalTitle: 'Wings Export Portal',
+      announcementBanner: 'Priority Air Freight Ready',
+      customCtaLabel: 'Download QA Spec',
+      customCtaUrl: 'https://wingsenterprises.lk/spec',
+      portalHeaderStyle: 'centered-executive',
+      portalTintStyle: 'ocean',
+      allowClientCsvExport: true,
+      showValidityCountdown: true,
+      showQuickSummaryCards: true,
+    } as unknown as PublicQuoteSnapshot['verificationConfig'],
+  });
+
+  assert.ok(rich);
+  assert.equal(rich.quoteData.payload.incoterms, 'FOB Colombo Port');
+  assert.equal(rich.quoteData.payload.packingSpec, '12 pairs/polybag, 300/carton');
+  assert.equal(rich.quoteData.payload.preparedByName, 'Kasun Perera');
+  assert.equal(rich.quoteData.payload.customFields?.[0]?.label, 'HS Code');
+  assert.equal(rich.presetData.config.paperFrameStyle, 'corner-brackets');
+  assert.equal(rich.presetData.config.layoutDensity, 'executive');
+  assert.equal(rich.presetData.config.cornerStyle, 'pill-headers');
+  assert.equal(rich.presetData.config.showTotalInWords, true);
+  assert.equal(rich.verificationConfig.announcementBanner, 'Priority Air Freight Ready');
+  assert.equal(rich.verificationConfig.portalHeaderStyle, 'centered-executive');
+  assert.equal(rich.verificationConfig.portalTintStyle, 'ocean');
 });
 
 test('computeQuoteFingerprint produces deterministic WE-XXXX-XXXX-XXXX verification code', () => {
@@ -98,4 +175,25 @@ test('computeQuoteFingerprint produces deterministic WE-XXXX-XXXX-XXXX verificat
   const hash2 = computeQuoteFingerprint(snap);
   assert.equal(hash1, hash2);
   assert.match(hash1, /^WE-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
+});
+
+test('computeValidityCountdown classifies active, expiring, and expired dates accurately', () => {
+  const now = new Date('2026-12-01T12:00:00.000Z');
+  const active = computeValidityCountdown('2026-12-15', now);
+  assert.equal(active.status, 'active');
+  assert.equal(active.daysRemaining, 14);
+
+  const soon = computeValidityCountdown('2026-12-03', now);
+  assert.equal(soon.status, 'expiring');
+  assert.equal(soon.daysRemaining, 2);
+
+  const expired = computeValidityCountdown('2026-11-28', now);
+  assert.equal(expired.status, 'expired');
+  assert.ok(expired.daysRemaining < 0);
+});
+
+test('amountToWords converts currency totals into readable commercial text', () => {
+  assert.equal(amountToWords(125000, 'LKR'), 'LKR One Hundred Twenty-Five Thousand Only');
+  assert.equal(amountToWords(42.5, 'USD'), 'USD Forty-Two and 50/100 Only');
+  assert.equal(amountToWords(0, 'LKR'), 'LKR Zero Only');
 });

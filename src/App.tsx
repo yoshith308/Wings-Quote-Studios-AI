@@ -78,7 +78,6 @@ import { PublicQuoteView } from './components/PublicQuoteView';
 import { AiAssistantOverlay } from './components/AiAssistantOverlay';
 import { LiquidGlassFilters } from './components/LiquidGlassFilters';
 import { LiquidGlassCaret } from './components/LiquidGlassCaret';
-import { VolumetricGlowLayer } from './components/VolumetricGlowLayer';
 
 const THEME_STORAGE_KEY = 'wings_theme_v1';
 const GLASS_MODE_KEY = 'wings_glass_mode_v1';
@@ -1385,7 +1384,6 @@ function WingsAppContent() {
       <>
         <LiquidGlassFilters />
         <LiquidGlassCaret />
-        <VolumetricGlowLayer />
         <AuthScreen
           isDark={isDark}
           onToggleTheme={() => setIsDark((d) => !d)}
@@ -1404,7 +1402,6 @@ function WingsAppContent() {
     <div className="min-h-screen liquid-canvas text-slate-900 dark:text-slate-100 pb-28">
       <LiquidGlassFilters />
       <LiquidGlassCaret />
-      <VolumetricGlowLayer />
       {!isPrintPreview && (
         <TopHeader
           activeTab={activeTab}
@@ -1545,7 +1542,34 @@ function WingsAppContent() {
         )}
 
         {activeTab === 'studio3d' && (
-          <Studio3DView companyName={profile.companyName} isDark={isDark} />
+          <Studio3DView
+            currency={activeQuotation.currency}
+            exchangeRate={activeQuotation.exchangeRate || 1}
+            onAddConfiguredToQuote={(configured) => {
+              const newItem = {
+                id: createSafeId('li'),
+                name: configured.name,
+                sku: configured.sku,
+                description: configured.description,
+                quantity: configured.quantity,
+                unit: 'Pair',
+                unitMultiplier: 1,
+                unitPriceLkr: configured.unitPriceLkr,
+                discountPercent: 0,
+                imageDataUrl: configured.imageDataUrl,
+              };
+              setActiveQuotation((prev) => ({
+                ...prev,
+                payload: {
+                  ...prev.payload,
+                  lineItems: [...prev.payload.lineItems, newItem],
+                },
+                updatedAt: new Date().toISOString(),
+              }));
+              setActiveTab('builder');
+              notify(`Added ${configured.name} from 3D Studio to quotation`);
+            }}
+          />
         )}
 
         {activeTab === 'settings' && (
@@ -1567,17 +1591,17 @@ function WingsAppContent() {
         )}
       </main>
 
-      <FloatingDock
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        isDark={isDark}
-        onToggleTheme={() => setIsDark((d) => !d)}
-        profile={profile}
-        savedCount={quotations.length}
-        aiOpen={aiOpen}
-        onToggleAi={() => setAiOpen((v) => !v)}
-        isPrintPreview={isPrintPreview}
-      />
+      {!isPrintPreview && (
+        <FloatingDock
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          badges={{
+            quotations: quotations.length || undefined,
+            catalog: items.filter((i) => !i.deleted).length || undefined,
+            crm: customers.length || undefined,
+          }}
+        />
+      )}
 
       <AiAssistantOverlay
         open={aiOpen}

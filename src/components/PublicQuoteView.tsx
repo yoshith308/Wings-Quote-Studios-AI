@@ -21,18 +21,30 @@ import {
   Check,
   Award,
   Fingerprint,
+  Clock,
+  FileSpreadsheet,
+  ExternalLink,
+  Megaphone,
+  Package,
+  Truck,
 } from 'lucide-react';
 import type { CurrencyCode, PublicQuoteSnapshot, Quotation } from '../types';
 import { fetchPublicQuoteSnapshot } from '../services/dataManager';
 import { exportQuotationPreview } from '../utils/exportEngine';
-import { calculateQuotationTotals, CURRENCY_META, formatMoney } from '../utils/calculations';
+import {
+  calculateLineItemLkr,
+  calculateQuotationTotals,
+  CURRENCY_META,
+  formatMoney,
+} from '../utils/calculations';
 import { DEFAULT_PDF_BRANDING, OFFICIAL_WINGS_LOGO_PATH } from '../utils/defaultPresets';
 import {
   computeQuoteFingerprint,
+  computeValidityCountdown,
   normalizePublicQuoteSnapshot,
 } from '../utils/publicQuoteNormalizer';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
-import { VolumetricGlowLayer } from './VolumetricGlowLayer';
+import { LiquidSelect } from './LiquidSelect';
 
 interface PublicQuoteViewProps {
   shareId: string;
@@ -83,7 +95,6 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
   const [question, setQuestion] = useState('');
   const [asking, setAsking] = useState(false);
 
-  // Client interactive response state (Approve / Request Revision)
   const [clientActionMode, setClientActionMode] = useState<'approve' | 'revision' | null>(null);
   const [clientNote, setClientNote] = useState('');
   const [clientPoRef, setClientPoRef] = useState('');
@@ -142,7 +153,6 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     };
   }, [shareId]);
 
-  // Honor publisher's default portal theme preference once on initial load
   useEffect(() => {
     if (!snapshot || appliedPortalThemeRef.current) return;
     const pref = snapshot.verificationConfig?.portalThemePreference;
@@ -182,6 +192,23 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     [snapshot]
   );
 
+  const validityInfo = useMemo(
+    () =>
+      simulatedQuote
+        ? computeValidityCountdown(simulatedQuote.payload.validUntil)
+        : null,
+    [simulatedQuote]
+  );
+
+  const totalUnits = useMemo(
+    () =>
+      (simulatedQuote?.payload.lineItems || []).reduce(
+        (acc, li) => acc + li.quantity * (li.unitMultiplier || 1),
+        0
+      ),
+    [simulatedQuote]
+  );
+
   const handleExport = async (format: 'pdf' | 'png') => {
     if (!snapshot) return;
     const el = document.getElementById('public-quotation-a4-preview');
@@ -203,6 +230,41 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     } finally {
       setExporting(null);
     }
+  };
+
+  const handleExportCsv = () => {
+    if (!simulatedQuote) return;
+    const rows = [
+      ['#', 'SKU', 'Item', 'Description', 'Qty', 'Unit', `Unit Price (${simulatedQuote.currency})`, 'Discount %', `Net Total (${simulatedQuote.currency})`],
+      ...simulatedQuote.payload.lineItems.map((item, idx) => {
+        const line = calculateLineItemLkr(item);
+        const unitDisplay = (item.unitPriceLkr * simulatedQuote.exchangeRate).toFixed(2);
+        const netDisplay = (line.netLkr * simulatedQuote.exchangeRate).toFixed(2);
+        return [
+          String(idx + 1),
+          item.sku,
+          item.name,
+          item.description || '',
+          String(item.quantity),
+          item.unit,
+          unitDisplay,
+          String(item.discountPercent),
+          netDisplay,
+        ];
+      }),
+    ];
+    const csv = rows
+      .map((r) => r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${simulatedQuote.quoteNumber || 'quotation'}-items.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setExportNotice(`Exported ${simulatedQuote.quoteNumber}-items.csv`);
+    setTimeout(() => setExportNotice(null), 3000);
   };
 
   const handleAsk = async (promptText?: string) => {
@@ -260,8 +322,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
   if (loading) {
     return (
       <div className="min-h-screen liquid-canvas flex flex-col items-center justify-center px-4">
-        <VolumetricGlowLayer />
-        <div className="liquid-glass-strong rounded-3xl p-8 flex flex-col items-center gap-4 max-w-sm w-full text-center relative z-10">
+        <div className="liquid-glass-strong rounded-[32px] p-8 flex flex-col items-center gap-4 max-w-sm w-full text-center relative z-10">
           <Loader2 className="w-8 h-8 text-sky-600 dark:text-sky-400 animate-spin" />
           <div>
             <h1 className="font-display font-bold text-lg text-slate-900 dark:text-white">
@@ -279,8 +340,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
   if (error || !snapshot || !simulatedQuote) {
     return (
       <div className="min-h-screen liquid-canvas flex flex-col items-center justify-center px-4">
-        <VolumetricGlowLayer />
-        <div className="liquid-glass-strong rounded-3xl p-8 max-w-md w-full text-center relative z-10">
+        <div className="liquid-glass-strong rounded-[32px] p-8 max-w-md w-full text-center relative z-10">
           <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mx-auto">
             <FileWarning className="w-6 h-6 text-amber-600 dark:text-amber-300" />
           </div>
@@ -306,6 +366,18 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
   const showCurrencySim = cfg.allowCurrencySwitch !== false;
   const showClientActions = cfg.enableClientResponseActions !== false;
   const showHash = cfg.showVerificationHash !== false;
+  const showCountdown = cfg.showValidityCountdown !== false;
+  const allowCsv = cfg.allowClientCsvExport !== false;
+  const showQuickCards = cfg.showQuickSummaryCards !== false;
+
+  const tintBackdropStyle =
+    cfg.portalTintStyle === 'emerald'
+      ? { backgroundImage: 'radial-gradient(ellipse 68% 55% at 15% 10%, rgba(16, 185, 129, 0.22), transparent 65%)' }
+      : cfg.portalTintStyle === 'ocean'
+      ? { backgroundImage: 'radial-gradient(ellipse 68% 55% at 85% 10%, rgba(2, 132, 199, 0.26), transparent 65%)' }
+      : cfg.portalTintStyle === 'slate'
+      ? { backgroundImage: 'radial-gradient(ellipse 68% 55% at 50% 0%, rgba(100, 116, 139, 0.2), transparent 65%)' }
+      : undefined;
 
   const cleanWhatsAppDigits = (cfg.contactWhatsApp || cfg.contactPhone || '').replace(/[^0-9]/g, '');
   const buildClientResponseText = (mode: 'approve' | 'revision') => {
@@ -313,7 +385,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
       mode === 'approve'
         ? `Quotation APPROVED: #${simulatedQuote.quoteNumber}`
         : `Revision Requested for Quotation #${simulatedQuote.quoteNumber}`;
-    const details = [
+    return [
       header,
       `Client: ${simulatedQuote.payload.customerName || 'Client'}`,
       `Simulated Volume: ${volumeMultiplier}× · Total: ${formatMoney(simulatedQuote.grandTotal, previewCurrency)}`,
@@ -324,17 +396,44 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     ]
       .filter(Boolean)
       .join('\n');
-    return details;
   };
 
+  const safeCtaUrl =
+    cfg.customCtaUrl && /^https?:\/\//i.test(cfg.customCtaUrl.trim())
+      ? cfg.customCtaUrl.trim()
+      : '';
+
   return (
-    <div className="min-h-screen liquid-canvas pb-16 relative">
-      <VolumetricGlowLayer accentHex={cfg.accentColor} />
+    <div className="min-h-screen liquid-canvas pb-16 relative" style={tintBackdropStyle}>
+      {/* Optional Custom Announcement Pill Banner */}
+      {cfg.announcementBanner?.trim() && (
+        <div className="px-4 sm:px-6 pt-3">
+          <div
+            data-testid="qr-announcement-banner"
+            className="max-w-[1380px] mx-auto liquid-glass rounded-full px-4 py-2 flex items-center justify-center gap-2 text-xs font-semibold text-slate-800 dark:text-sky-100 text-center"
+          >
+            <Megaphone className="w-3.5 h-3.5 text-sky-600 dark:text-sky-300 shrink-0" />
+            <span>{cfg.announcementBanner}</span>
+          </div>
+        </div>
+      )}
 
       {/* Verified Portal Top Header (Strictly client-facing — zero Back to Workspace links) */}
       <header className="sticky top-0 z-30 px-4 sm:px-6 pt-3 pb-2">
-        <div className="liquid-dock-lens max-w-[1380px] mx-auto rounded-[24px] px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+        <div
+          className={`liquid-dock-lens max-w-[1380px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center gap-4 ${
+            cfg.portalHeaderStyle === 'centered-executive'
+              ? 'rounded-[30px] flex-col text-center justify-center'
+              : cfg.portalHeaderStyle === 'compact-bar'
+              ? 'rounded-full justify-between py-2'
+              : 'rounded-[28px] justify-between'
+          }`}
+        >
+          <div
+            className={`flex items-center gap-3 min-w-0 ${
+              cfg.portalHeaderStyle === 'centered-executive' ? 'flex-col' : ''
+            }`}
+          >
             <img
               src={preset.config?.logoUrl || OFFICIAL_WINGS_LOGO_PATH}
               alt={simulatedQuote.payload.companyName || 'Wings Enterprises'}
@@ -342,21 +441,40 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
               className="h-9 w-auto object-contain shrink-0"
             />
             <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
+              <div
+                className={`flex items-center gap-2 flex-wrap ${
+                  cfg.portalHeaderStyle === 'centered-executive' ? 'justify-center' : ''
+                }`}
+              >
                 <h1 className="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-white truncate">
                   {cfg.portalTitle || 'Wings Enterprises · Verified Quotation Portal'}
                 </h1>
                 <span
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-lg text-white shrink-0"
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold px-3 py-0.5 rounded-full text-white shrink-0"
                   style={{ backgroundColor: cfg.accentColor || '#0284c7' }}
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>{cfg.verifiedBadgeText || 'Authentic Digital Quotation'}</span>
                 </span>
                 {cfg.customHeroBadge && (
-                  <span className="inline-flex items-center gap-1 text-[10.5px] font-medium px-2 py-0.5 rounded-lg bg-white/70 dark:bg-slate-800/70 text-slate-700 dark:text-sky-200 border border-slate-900/10 dark:border-sky-200/20 shrink-0">
+                  <span className="inline-flex items-center gap-1 text-[10.5px] font-medium px-2.5 py-0.5 rounded-full bg-white/75 dark:bg-slate-800/75 text-slate-700 dark:text-sky-200 border border-slate-900/10 dark:border-sky-200/20 shrink-0">
                     <Award className="w-3 h-3 text-sky-600 dark:text-sky-400" />
                     <span>{cfg.customHeroBadge}</span>
+                  </span>
+                )}
+                {showCountdown && validityInfo && (
+                  <span
+                    data-testid="qr-validity-countdown"
+                    className={`inline-flex items-center gap-1 text-[10.5px] font-semibold px-2.5 py-0.5 rounded-full shrink-0 ${
+                      validityInfo.status === 'expired'
+                        ? 'bg-red-500/15 text-red-700 dark:text-red-300 border border-red-400/30'
+                        : validityInfo.status === 'expiring'
+                        ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-400/30'
+                        : 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border border-emerald-400/30'
+                    }`}
+                  >
+                    <Clock className="w-3 h-3" />
+                    <span>{validityInfo.label}</span>
                   </span>
                 )}
               </div>
@@ -370,22 +488,33 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => window.print()}
-              className="liquid-btn-ghost h-9 px-3 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              className="liquid-btn-ghost h-9 px-3.5 rounded-full text-xs font-medium flex items-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Print</span>
             </button>
+
+            {allowCsv && (
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="liquid-btn-ghost h-9 px-3.5 rounded-full text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="hidden sm:inline">CSV</span>
+              </button>
+            )}
 
             {cfg.allowClientPdfDownload && (
               <button
                 type="button"
                 disabled={exporting !== null}
                 onClick={() => handleExport('pdf')}
-                className="liquid-btn-primary h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                className="liquid-btn-primary h-9 px-4 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
                 {exporting === 'pdf' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -401,7 +530,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                 type="button"
                 disabled={exporting !== null}
                 onClick={() => handleExport('png')}
-                className="liquid-btn-ghost h-9 px-3 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                className="liquid-btn-ghost h-9 px-3.5 rounded-full text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
                 {exporting === 'png' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -418,7 +547,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
               aria-checked={isDark}
               onClick={onToggleTheme}
               aria-label={isDark ? 'Switch to Light Liquid Glass' : 'Switch to Dark Liquid Glass'}
-              className="liquid-theme-track relative h-9 w-[86px] rounded-full px-2.5 flex items-center cursor-pointer select-none transition-all duration-300 shrink-0"
+              className="liquid-theme-track relative h-9 w-[86px] rounded-full px-2.5 flex items-center cursor-pointer select-none transition-all duration-300 shrink-0 hover:scale-105 active:scale-95"
             >
               <span
                 className={`text-[11px] font-semibold tracking-tight transition-opacity duration-200 ${
@@ -451,8 +580,69 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
         </div>
       </header>
 
-      {/* Main Content: Live Verified A4 Document + Volume/Currency Simulator + Client Actions + AI Concierge */}
+      {/* Main Content */}
       <main className="max-w-[1380px] mx-auto px-4 sm:px-6 pt-5 relative z-10">
+        {/* Optional 4-Card Quick Spec Summary Strip */}
+        {showQuickCards && (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+            <div className="liquid-glass rounded-[24px] px-4 py-3">
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                <Package className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                <span>Total Order Volume</span>
+              </div>
+              <p className="mt-1 font-display font-bold text-base text-slate-900 dark:text-white font-mono-num">
+                {totalUnits.toLocaleString()} units
+              </p>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                {simulatedQuote.payload.lineItems.length} line item(s) · {volumeMultiplier}× scale
+              </p>
+            </div>
+
+            <div className="liquid-glass rounded-[24px] px-4 py-3">
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>Net Quotation Total</span>
+              </div>
+              <p className="mt-1 font-display font-bold text-base text-slate-900 dark:text-white font-mono-num">
+                {formatMoney(simulatedQuote.grandTotal, simulatedQuote.currency)}
+              </p>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                {simulatedQuote.payload.vatEnabled
+                  ? `Includes ${simulatedQuote.payload.taxRatePercent}% VAT`
+                  : 'Tax-exempt / net pricing'}
+              </p>
+            </div>
+
+            <div className="liquid-glass rounded-[24px] px-4 py-3">
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                <Truck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span>Dispatch &amp; Terms</span>
+              </div>
+              <p className="mt-1 font-display font-bold text-sm text-slate-900 dark:text-white truncate">
+                {simulatedQuote.payload.deliveryLeadTime ||
+                  simulatedQuote.payload.incoterms ||
+                  'Standard Dispatch'}
+              </p>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                {simulatedQuote.payload.incoterms || simulatedQuote.payload.packingSpec || 'Direct factory fulfillment'}
+              </p>
+            </div>
+
+            <div className="liquid-glass rounded-[24px] px-4 py-3">
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span>Quote Validity</span>
+              </div>
+              <p className="mt-1 font-display font-bold text-sm text-slate-900 dark:text-white">
+                {validityInfo?.label || simulatedQuote.payload.validUntil}
+              </p>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono-num">
+                Expires {simulatedQuote.payload.validUntil}
+              </p>
+            </div>
+          </div>
+        )}
+
         <div
           className={`grid gap-6 items-start ${
             cfg.enablePublicAiAgent ? 'grid-cols-1 xl:grid-cols-12' : 'grid-cols-1'
@@ -460,9 +650,8 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
         >
           {/* Verified A4 Quotation Sheet */}
           <div className={cfg.enablePublicAiAgent ? 'xl:col-span-8' : 'max-w-[840px] mx-auto w-full'}>
-            {/* Interactive Order Volume & Currency Simulator (respects publisher toggles) */}
             {(showVolumeSim || showCurrencySim) && (
-              <div className="liquid-glass rounded-3xl p-4 mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="liquid-glass rounded-[28px] p-4 mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
                   <SlidersHorizontal className="w-4 h-4 text-sky-600 dark:text-sky-400" />
                   <span>
@@ -482,14 +671,14 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                           key={mult}
                           type="button"
                           onClick={() => setVolumeMultiplier(mult)}
-                          className={`px-2.5 py-1 rounded-xl text-xs font-mono-num font-semibold cursor-pointer ${
+                          className={`px-3 py-1.5 rounded-full text-xs font-mono-num font-semibold cursor-pointer ${
                             volumeMultiplier === mult ? 'liquid-btn-primary' : 'liquid-btn-ghost'
                           }`}
                         >
                           {mult}×
                         </button>
                       ))}
-                      <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
                         <span>Custom:</span>
                         <input
                           type="number"
@@ -503,24 +692,25 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                             if (Number.isFinite(val) && val > 0)
                               setVolumeMultiplier(Math.min(100, val));
                           }}
-                          className="liquid-input w-14 px-2 py-1 rounded-xl text-xs font-mono-num text-center"
+                          className="liquid-input w-16 px-2.5 py-1.5 rounded-full text-xs font-mono-num text-center"
                         />
                       </label>
                     </>
                   )}
                   {showCurrencySim && (
-                    <select
-                      aria-label="Simulate preview currency"
+                    <LiquidSelect
+                      ariaLabel="Simulate preview currency"
+                      size="xs"
+                      minMenuWidth={145}
+                      align="right"
                       value={previewCurrency}
-                      onChange={(e) => setPreviewCurrency(e.target.value as CurrencyCode)}
-                      className="liquid-input px-2.5 py-1 rounded-xl text-xs font-mono-num font-semibold"
-                    >
-                      {(Object.keys(CURRENCY_META) as CurrencyCode[]).map((code) => (
-                        <option key={code} value={code}>
-                          {code}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setPreviewCurrency(val as CurrencyCode)}
+                      options={(Object.keys(CURRENCY_META) as CurrencyCode[]).map((code) => ({
+                        value: code,
+                        label: code,
+                        badge: CURRENCY_META[code].symbol,
+                      }))}
+                    />
                   )}
                   {(volumeMultiplier !== 1 || previewCurrency !== snapshot.quoteData.currency) && (
                     <button
@@ -538,9 +728,9 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
               </div>
             )}
 
-            {/* Client One-Click Response Bar (Approve / Request Revision / Direct WhatsApp) */}
+            {/* Client One-Click Response Bar */}
             {showClientActions && (
-              <div className="liquid-glass rounded-3xl p-4 mb-4 space-y-3">
+              <div className="liquid-glass rounded-[28px] p-4 mb-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="text-xs">
                     <p className="font-semibold text-slate-800 dark:text-slate-100">
@@ -556,7 +746,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                       onClick={() =>
                         setClientActionMode((m) => (m === 'approve' ? null : 'approve'))
                       }
-                      className="liquid-btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      className="liquid-btn-primary px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                     >
                       <ThumbsUp className="w-3.5 h-3.5" />
                       <span>Approve Quote</span>
@@ -566,7 +756,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                       onClick={() =>
                         setClientActionMode((m) => (m === 'revision' ? null : 'revision'))
                       }
-                      className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
                       <span>Request Revision</span>
@@ -578,10 +768,21 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                         )}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300"
+                        className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300"
                       >
                         <MessageCircle className="w-3.5 h-3.5" />
                         <span>WhatsApp Sales</span>
+                      </a>
+                    )}
+                    {cfg.customCtaLabel?.trim() && safeCtaUrl && (
+                      <a
+                        href={safeCtaUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 text-sky-700 dark:text-sky-300"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>{cfg.customCtaLabel}</span>
                       </a>
                     )}
                   </div>
@@ -599,7 +800,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                             ? 'Optional Purchase Order (PO) # or Buyer Name'
                             : 'Your Name / Reference #'
                         }
-                        className="liquid-input px-3 py-2 rounded-xl text-xs"
+                        className="liquid-input px-4 py-2 rounded-2xl text-xs"
                       />
                       <input
                         type="text"
@@ -610,7 +811,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                             ? 'Delivery date preference or dispatch note…'
                             : 'Describe requested changes (quantity, specs, lead time)…'
                         }
-                        className="liquid-input px-3 py-2 rounded-xl text-xs"
+                        className="liquid-input px-4 py-2 rounded-2xl text-xs"
                       />
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -620,7 +821,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                         )}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="liquid-btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                        className="liquid-btn-primary px-4 py-2 rounded-full text-xs font-semibold inline-flex items-center gap-1.5"
                       >
                         <MessageCircle className="w-3.5 h-3.5" />
                         <span>
@@ -636,7 +837,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                             ? `Order Approval — Quotation #${simulatedQuote.quoteNumber}`
                             : `Revision Request — Quotation #${simulatedQuote.quoteNumber}`
                         )}&body=${encodeURIComponent(buildClientResponseText(clientActionMode))}`}
-                        className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                        className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-semibold inline-flex items-center gap-1.5"
                       >
                         <Mail className="w-3.5 h-3.5" />
                         <span>Send via Email</span>
@@ -655,12 +856,12 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
             )}
 
             {exportNotice && (
-              <div className="mb-3 px-4 py-2 rounded-2xl liquid-glass text-xs font-medium text-sky-800 dark:text-sky-200">
+              <div className="mb-3 px-4 py-2.5 rounded-full liquid-glass text-xs font-medium text-sky-800 dark:text-sky-200">
                 {exportNotice}
               </div>
             )}
 
-            <div className="liquid-glass rounded-3xl p-4 sm:p-6">
+            <div className="liquid-glass rounded-[30px] p-4 sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-slate-900/10 dark:border-sky-200/15">
                 <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -686,7 +887,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                         setTimeout(() => setCopiedHash(false), 1800);
                       }}
                       title="Copy Document Verification Fingerprint"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900/5 dark:bg-white/10 text-[10.5px] font-mono-num text-slate-600 dark:text-sky-200 hover:bg-sky-500/15 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-slate-900/5 dark:bg-white/10 text-[10.5px] font-mono-num text-slate-600 dark:text-sky-200 hover:bg-sky-500/15 cursor-pointer transition-transform hover:scale-105 active:scale-95"
                     >
                       <Fingerprint className="w-3 h-3 text-sky-600 dark:text-sky-400" />
                       <span>{fingerprintHash}</span>
@@ -794,10 +995,10 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           {/* Client-Facing Verified AI Concierge */}
           {cfg.enablePublicAiAgent && (
             <aside className="xl:col-span-4 xl:sticky xl:top-24">
-              <div className="liquid-glass-strong rounded-3xl overflow-hidden flex flex-col max-h-[760px]">
+              <div className="liquid-glass-strong rounded-[30px] overflow-hidden flex flex-col max-h-[760px]">
                 <div className="px-5 py-4 border-b border-slate-900/10 dark:border-sky-200/15 flex items-center gap-3">
                   <div
-                    className="w-9 h-9 rounded-2xl flex items-center justify-center text-white shrink-0"
+                    className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0"
                     style={{ backgroundColor: cfg.accentColor || '#0284c7' }}
                   >
                     <Sparkles className="w-4 h-4" />
@@ -819,7 +1020,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                       type="button"
                       disabled={asking}
                       onClick={() => handleAsk(q)}
-                      className="text-[11px] px-2.5 py-1.5 rounded-xl bg-sky-500/10 hover:bg-sky-500/20 text-sky-800 dark:text-sky-200 border border-sky-500/20 transition-colors cursor-pointer text-left"
+                      className="text-[11px] px-3 py-1.5 rounded-full bg-sky-500/10 hover:bg-sky-500/20 text-sky-800 dark:text-sky-200 border border-sky-500/20 transition-transform hover:scale-[1.02] active:scale-[0.97] cursor-pointer text-left"
                     >
                       {q}
                     </button>
@@ -833,10 +1034,10 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                       className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                     >
                       <div
-                        className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
+                        className={`max-w-[88%] rounded-[22px] px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
                           m.role === 'user'
                             ? 'bg-sky-600 text-white'
-                            : 'bg-white/80 dark:bg-slate-900/70 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-sky-300/15'
+                            : 'bg-white/85 dark:bg-slate-900/75 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-sky-300/15'
                         }`}
                       >
                         {m.text}
@@ -863,13 +1064,13 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                     value={question}
                     onChange={(e) => setQuestion(e.target.value)}
                     placeholder="Ask about pricing, volume discounts, or terms…"
-                    className="liquid-input flex-1 h-10 rounded-xl px-3.5 text-xs"
+                    className="liquid-input flex-1 h-10 rounded-full px-4 text-xs"
                   />
                   <button
                     type="submit"
                     disabled={asking || !question.trim()}
                     aria-label="Send question"
-                    className="liquid-btn-primary h-10 w-10 rounded-xl flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
+                    className="liquid-btn-primary h-10 w-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
                   >
                     <Send className="w-4 h-4" />
                   </button>

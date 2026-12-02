@@ -1,7 +1,7 @@
-import React, { useRef, useState } from 'react';
-import { motion } from 'motion/react';
+import React, { useEffect, useRef, useState } from 'react';
+import { motion, useSpring } from 'motion/react';
 import {
-  FileSpreadsheet,
+  FileText,
   FolderKanban,
   Package,
   Users,
@@ -9,451 +9,425 @@ import {
   BarChart3,
   Box,
   Settings,
+  Sparkles,
   Sun,
   Moon,
-  Sparkles,
+  Droplets,
+  ShieldCheck,
 } from 'lucide-react';
-import type { NavTab, UserProfile } from '../types';
-import { OFFICIAL_WINGS_LOGO_PATH } from '../utils/defaultPresets';
+import { NavTab, UserProfile } from '../types';
 
-interface FloatingDockProps {
-  activeTab: NavTab;
-  onSelectTab: (tab: NavTab) => void;
-  isDark: boolean;
-  onToggleTheme: () => void;
-  profile: UserProfile;
-  savedCount: number;
-  aiOpen: boolean;
-  onToggleAi: () => void;
-  isPrintPreview: boolean;
+export interface DockNavItem {
+  id: NavTab;
+  label: string;
+  shortLabel: string;
+  icon: React.FC<{ className?: string }>;
 }
 
-const NAV_ITEMS: { id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'builder', label: 'Builder', icon: FileSpreadsheet },
-  { id: 'quotations', label: 'Saved', icon: FolderKanban },
-  { id: 'catalog', label: 'Catalog', icon: Package },
-  { id: 'crm', label: 'CRM', icon: Users },
-  { id: 'presets', label: 'Presets', icon: LayoutTemplate },
-  { id: 'analytics', label: 'Analytics', icon: BarChart3 },
-  { id: 'studio3d', label: '3D Studio', icon: Box },
-  { id: 'settings', label: 'Settings', icon: Settings },
+export const NAV_ITEMS: DockNavItem[] = [
+  { id: 'builder', label: 'Quote Builder', shortLabel: 'Builder', icon: FileText },
+  { id: 'quotations', label: 'Quotations', shortLabel: 'Quotes', icon: FolderKanban },
+  { id: 'catalog', label: 'Item Catalog', shortLabel: 'Catalog', icon: Package },
+  { id: 'crm', label: 'CRM Clients', shortLabel: 'CRM', icon: Users },
+  { id: 'presets', label: 'A4 Presets', shortLabel: 'Presets', icon: LayoutTemplate },
+  { id: 'analytics', label: 'Analytics', shortLabel: 'Analytics', icon: BarChart3 },
+  { id: 'studio3d', label: '3D Studio', shortLabel: '3D', icon: Box },
+  { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
 ];
 
-export const TopHeader: React.FC<{
+interface TopHeaderProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   isDark: boolean;
   onToggleTheme: () => void;
-  profile: UserProfile;
-  onToggleAi: () => void;
+  profile: UserProfile | null;
   aiOpen: boolean;
-}> = ({ activeTab, onSelectTab, isDark, onToggleTheme, profile, onToggleAi, aiOpen }) => {
-  const activeLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'Builder';
+  onToggleAi: () => void;
+}
+
+export const TopHeader: React.FC<TopHeaderProps> = ({
+  activeTab,
+  onSelectTab,
+  isDark,
+  onToggleTheme,
+  profile,
+  aiOpen,
+  onToggleAi,
+}) => {
+  const [scrolled, setScrolled] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 18);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   return (
-    <header className="sticky top-0 z-30 px-4 sm:px-6 pt-3 pb-2">
-      <div className="liquid-dock-lens max-w-[1440px] mx-auto rounded-[24px] px-4 sm:px-6 h-14 flex items-center justify-between gap-6">
-        {/* Zone 1: Brand Title */}
-        <button
+    <header className="sticky top-0 z-40 px-3 sm:px-6 pt-3 pb-2 pointer-events-none">
+      <motion.div
+        animate={{
+          scale: scrolled ? 0.992 : 1,
+          y: scrolled ? -1 : 0,
+        }}
+        transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+        className="max-w-[1600px] mx-auto liquid-dock-lens rounded-full px-3 sm:px-5 py-2 flex items-center justify-between gap-2 sm:gap-3 pointer-events-auto relative overflow-hidden"
+      >
+        {/* Top optical specular meniscus highlight */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-6 top-[1px] h-[2px] rounded-full bg-gradient-to-r from-transparent via-white/95 dark:via-white/40 to-transparent"
+        />
+
+        {/* Brand Identity */}
+        <motion.button
           type="button"
+          whileHover={{ scale: 1.035 }}
+          whileTap={{ scale: 0.96 }}
+          transition={{ type: 'spring', stiffness: 460, damping: 20 }}
           onClick={() => onSelectTab('builder')}
-          className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer group"
+          className="flex items-center gap-2.5 text-left group min-w-0 relative z-10 cursor-pointer"
         >
-          <span className="inline-flex items-center justify-center rounded-xl bg-white/85 dark:bg-white/95 px-1.5 py-0.5 shadow-sm border border-white/75 transition-transform duration-200 group-hover:scale-105">
-            <img
-              src={OFFICIAL_WINGS_LOGO_PATH}
-              alt="Wings Enterprises"
-              referrerPolicy="no-referrer"
-              className="h-7 w-auto object-contain"
-            />
-          </span>
-          <span className="font-display font-bold text-base tracking-tight text-slate-900 dark:text-white">
-            Wings Enterprises
-          </span>
-        </button>
+          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-gradient-to-br from-sky-400 via-sky-600 to-indigo-900 flex items-center justify-center shadow-lg shadow-sky-500/30 border border-white/60 shrink-0 group-hover:scale-105 transition-transform duration-300">
+            <span className="text-white font-display font-bold text-sm sm:text-base tracking-tight">W</span>
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="font-display font-bold text-sm sm:text-base tracking-tight text-slate-900 dark:text-white truncate">
+                {profile?.companyName || 'Wings Enterprises'}
+              </span>
+              <span className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white/75 dark:bg-sky-500/20 text-sky-800 dark:text-sky-200 border border-white/80 dark:border-sky-300/25">
+                <Droplets className="w-2.5 h-2.5" /> Liquid Glass
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate hidden sm:block">
+              {NAV_ITEMS.find((i) => i.id === activeTab)?.label} · Industrial Quotation Studio
+            </p>
+          </div>
+        </motion.button>
 
-        {/* Zone 2: Clean Breadcrumb */}
-        <div className="hidden lg:flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-          <span>Workspace</span>
-          <span aria-hidden="true">/</span>
-          <span className="font-semibold text-slate-900 dark:text-white">{activeLabel}</span>
-          <span aria-hidden="true">·</span>
-          <span>{profile.companyName}</span>
-        </div>
-
-        {/* Zone 3: iOS 26/27 Refractive Droplet Light/Dark Switch + AI Agent + Account Avatar */}
-        <div className="flex items-center gap-3 shrink-0">
-          <button
+        {/* Right Controls */}
+        <div className="flex items-center gap-1.5 sm:gap-2 relative z-10">
+          {/* AI Assistant Quick Launch */}
+          <motion.button
             type="button"
+            data-cursor-id="header-ai-toggle"
+            whileHover={{ scale: 1.06, y: -1 }}
+            whileTap={{ scale: 0.92 }}
+            transition={{ type: 'spring', stiffness: 460, damping: 18 }}
+            onClick={onToggleAi}
+            className={`px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+              aiOpen
+                ? 'liquid-btn-primary'
+                : 'liquid-btn-ghost text-slate-800 dark:text-slate-100'
+            }`}
+            title="Autonomous AI Quotation Assistant & Virtual Cursor"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">AI Cursor</span>
+          </motion.button>
+
+          {/* Refractive Liquid Glass Droplet Light/Dark Switch */}
+          <motion.button
+            type="button"
+            data-cursor-id="header-theme-toggle"
             role="switch"
             aria-checked={isDark}
+            aria-label={isDark ? 'Switch to Light Liquid Glass Theme' : 'Switch to Dark Liquid Glass Theme'}
+            whileHover={{ scale: 1.07 }}
+            whileTap={{ scale: 0.92 }}
+            transition={{ type: 'spring', stiffness: 460, damping: 18 }}
             onClick={onToggleTheme}
-            aria-label={isDark ? 'Switch to Light Liquid Glass theme' : 'Switch to Dark Liquid Glass theme'}
-            data-cursor-target="theme-toggle"
-            data-testid="liquid-theme-toggle"
-            title={isDark ? 'Dark Liquid Glass (Click for Light)' : 'Light Liquid Glass (Click for Dark)'}
-            className="liquid-theme-track relative h-9 w-[86px] rounded-full px-2.5 flex items-center cursor-pointer select-none transition-all duration-300"
+            className="liquid-theme-track relative h-9 w-[82px] sm:w-[92px] rounded-full px-2.5 flex items-center justify-between cursor-pointer select-none"
+            title={isDark ? 'Switch to Light Liquid Glass Theme' : 'Switch to Dark Liquid Glass Theme'}
           >
             <span
-              className={`text-[11px] font-semibold tracking-tight transition-opacity duration-200 ${
-                isDark ? 'opacity-90 text-slate-200 ml-0.5' : 'opacity-0'
+              className={`text-[10px] font-semibold tracking-tight transition-opacity duration-200 z-10 ${
+                isDark ? 'opacity-90 text-slate-200' : 'opacity-0'
               }`}
             >
               Dark
             </span>
             <span
-              className={`text-[11px] font-semibold tracking-tight transition-opacity duration-200 ml-auto ${
-                !isDark ? 'opacity-90 text-slate-700 mr-0.5' : 'opacity-0'
+              className={`text-[10px] font-semibold tracking-tight transition-opacity duration-200 z-10 ${
+                isDark ? 'opacity-0' : 'opacity-95 text-sky-900'
               }`}
             >
               Light
             </span>
 
-            {/* Oversized Protruding Crystal Liquid Glass Droplet Knob */}
+            {/* Sliding Refractive Crystal Droplet Lens */}
             <motion.span
               layout
               transition={{ type: 'spring', stiffness: 460, damping: 24, mass: 0.72 }}
-              style={{
-                left: isDark ? '44px' : '2px',
-              }}
-              className="liquid-theme-droplet absolute top-1/2 -translate-y-1/2 h-10 w-10 rounded-full flex items-center justify-center pointer-events-none"
+              className={`liquid-theme-droplet absolute top-[-2px] w-10 h-10 rounded-full flex items-center justify-center z-20 ${
+                isDark ? 'right-[-2px]' : 'left-[-2px]'
+              }`}
             >
-              <span className="absolute inset-x-2 top-[3px] h-[36%] rounded-full bg-gradient-to-b from-white/75 to-transparent" />
               {isDark ? (
-                <Moon className="w-4 h-4 text-white drop-shadow-[0_0_8px_rgba(255,255,255,0.85)]" />
+                <Moon className="w-4 h-4 text-white drop-shadow-[0_0_8px_rgba(255,255,255,0.65)]" />
               ) : (
-                <Sun className="w-4 h-4 text-amber-500 drop-shadow-[0_0_6px_rgba(245,158,11,0.55)]" />
+                <Sun className="w-4 h-4 text-amber-500 drop-shadow-[0_0_8px_rgba(245,158,11,0.5)]" />
               )}
             </motion.span>
-          </button>
+          </motion.button>
 
-          <button
+          {/* Profile Avatar -> Settings */}
+          <motion.button
             type="button"
-            onClick={onToggleAi}
-            data-cursor-target="ai-toggle"
-            className={`h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-2 whitespace-nowrap cursor-pointer transition-all ${
-              aiOpen
-                ? 'liquid-btn-primary'
-                : 'liquid-btn-ghost text-sky-900 dark:text-sky-100'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>AI Agent</span>
-          </button>
-
-          <button
-            type="button"
+            whileHover={{ scale: 1.05 }}
+            whileTap={{ scale: 0.93 }}
+            transition={{ type: 'spring', stiffness: 460, damping: 20 }}
             onClick={() => onSelectTab('settings')}
-            aria-label="Open account settings"
-            className="h-9 w-9 rounded-xl overflow-hidden border border-white/70 dark:border-sky-300/30 bg-sky-500/20 backdrop-blur-md shadow-sm flex items-center justify-center shrink-0 cursor-pointer transition-transform duration-200 hover:scale-105"
+            className="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full liquid-btn-ghost cursor-pointer"
+            title="Account & Workspace Settings"
           >
-            {profile.photoUrl ? (
+            {profile?.photoUrl ? (
               <img
                 src={profile.photoUrl}
                 alt={profile.displayName}
                 referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
+                className="w-7 h-7 rounded-full object-cover border border-white/80"
               />
             ) : (
-              <span className="text-xs font-display font-bold text-sky-900 dark:text-sky-100">
-                {(profile.displayName || 'W').slice(0, 1).toUpperCase()}
-              </span>
+              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-sky-500 to-cyan-700 text-white text-xs font-bold flex items-center justify-center">
+                {(profile?.displayName || 'W')[0].toUpperCase()}
+              </div>
             )}
-          </button>
+            <span className="hidden md:inline text-xs font-semibold text-slate-800 dark:text-slate-100 max-w-[110px] truncate">
+              {profile?.displayName || 'Account'}
+            </span>
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 hidden lg:inline" />
+          </motion.button>
         </div>
-      </div>
+      </motion.div>
     </header>
   );
 };
 
-interface DragLensState {
-  active: boolean;
-  startX: number;
-  startY: number;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  velX: number;
-  hoveredTab: NavTab;
+interface FloatingDockProps {
+  activeTab: NavTab;
+  onSelectTab: (tab: NavTab) => void;
+  badges?: Partial<Record<NavTab, number>>;
 }
 
 export const FloatingDock: React.FC<FloatingDockProps> = ({
   activeTab,
   onSelectTab,
-  isDark,
-  savedCount,
-  isPrintPreview,
+  badges = {},
 }) => {
-  const dockRef = useRef<HTMLDivElement | null>(null);
-  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const dragPointerIdRef = useRef<number | null>(null);
-  const suppressClickRef = useRef(false);
+  const dockRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<Partial<Record<NavTab, HTMLButtonElement | null>>>({});
 
-  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-  const [glareX, setGlareX] = useState<number>(50);
-  const [glareVisible, setGlareVisible] = useState(false);
-  const [wobbleSeq, setWobbleSeq] = useState(0);
-  const [dragLens, setDragLens] = useState<DragLensState | null>(null);
+  const [bouncingTab, setBouncingTab] = useState<NavTab | null>(null);
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [draggingLens, setDraggingLens] = useState<{
+    active: boolean;
+    x: number;
+    width: number;
+    targetTab: NavTab;
+  } | null>(null);
 
-  if (isPrintPreview) return null;
+  const dragOriginRef = useRef<{ startX: number; moved: boolean } | null>(null);
+
+  // Spring physics for the detached refractive glass lens when dragging across tabs
+  const lensX = useSpring(0, { stiffness: 460, damping: 28, mass: 0.55 });
+  const lensW = useSpring(74, { stiffness: 420, damping: 28, mass: 0.6 });
 
   const handleSelect = (tab: NavTab) => {
-    if (tab !== activeTab) {
-      setWobbleSeq((s) => s + 1);
-    }
+    setBouncingTab(tab);
     onSelectTab(tab);
+    window.setTimeout(() => {
+      setBouncingTab((prev) => (prev === tab ? null : prev));
+    }, 340);
   };
 
-  const findNearestTab = (clientX: number): NavTab => {
-    let closest: NavTab = activeTab;
-    let bestDist = Infinity;
+  const findTabAtClientX = (clientX: number): { tab: NavTab; left: number; width: number } | null => {
+    const dock = dockRef.current;
+    if (!dock) return null;
+    const dockRect = dock.getBoundingClientRect();
+    let closest: { tab: NavTab; left: number; width: number; dist: number } | null = null;
     for (const item of NAV_ITEMS) {
-      const btn = tabRefs.current[item.id];
+      const btn = itemRefs.current[item.id];
       if (!btn) continue;
-      const rect = btn.getBoundingClientRect();
-      const center = rect.left + rect.width / 2;
-      const d = Math.abs(clientX - center);
-      if (d < bestDist) {
-        bestDist = d;
-        closest = item.id;
+      const r = btn.getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      const dist = Math.abs(clientX - cx);
+      if (!closest || dist < closest.dist) {
+        closest = {
+          tab: item.id,
+          left: r.left - dockRect.left,
+          width: r.width,
+          dist,
+        };
       }
     }
-    return closest;
+    return closest ? { tab: closest.tab, left: closest.left, width: closest.width } : null;
   };
 
-  const handleDockPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    const dockEl = dockRef.current;
-    if (!dockEl) return;
-    const dockRect = dockEl.getBoundingClientRect();
-    const pressedTab = findNearestTab(e.clientX);
-    const btn = tabRefs.current[pressedTab];
-    const btnRect = btn?.getBoundingClientRect();
-
-    dragPointerIdRef.current = e.pointerId;
-    suppressClickRef.current = false;
-
-    setDragLens({
-      active: false, // becomes true once user drags > 6px so normal clicks stay snappy
-      startX: e.clientX,
-      startY: e.clientY,
-      x: (btnRect ? btnRect.left - dockRect.left : e.clientX - dockRect.left - 44),
-      y: 0,
-      width: btnRect ? btnRect.width : 88,
-      height: btnRect ? btnRect.height : 36,
-      velX: 0,
-      hoveredTab: pressedTab,
-    });
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    dragOriginRef.current = { startX: e.clientX, moved: false };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const el = dockRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const pct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
-    setGlareX(pct);
-    setGlareVisible(true);
+    const dock = dockRef.current;
+    if (!dock) return;
+    const rect = dock.getBoundingClientRect();
 
-    if (dragPointerIdRef.current === e.pointerId && dragLens) {
-      const dx = e.clientX - dragLens.startX;
-      const dy = e.clientY - dragLens.startY;
-      const movedEnough = dragLens.active || Math.hypot(dx, dy) > 6;
-
-      if (movedEnough) {
-        if (!dragLens.active) {
-          suppressClickRef.current = true;
-          try {
-            el.setPointerCapture(e.pointerId);
-          } catch {
-            // Ignore capture errors in synthetic test events
-          }
+    if (dragOriginRef.current && (e.buttons === 1 || e.pointerType === 'touch')) {
+      const dx = Math.abs(e.clientX - dragOriginRef.current.startX);
+      if (dx > 8 || dragOriginRef.current.moved) {
+        dragOriginRef.current.moved = true;
+        const hit = findTabAtClientX(e.clientX);
+        if (hit) {
+          const clampedX = Math.max(
+            4,
+            Math.min(rect.width - hit.width - 4, e.clientX - rect.left - hit.width / 2)
+          );
+          lensX.set(clampedX);
+          lensW.set(hit.width + 10);
+          setDraggingLens({
+            active: true,
+            x: clampedX,
+            width: hit.width + 10,
+            targetTab: hit.tab,
+          });
         }
-        const hovered = findNearestTab(e.clientX);
-        const targetBtn = tabRefs.current[hovered];
-        const targetWidth = targetBtn ? targetBtn.getBoundingClientRect().width : dragLens.width;
-        const clampedX = Math.max(
-          -8,
-          Math.min(rect.width - targetWidth + 8, e.clientX - rect.left - targetWidth / 2)
-        );
-        const elasticY = Math.max(-18, Math.min(12, dy * 0.35));
-        const velX = Math.max(-24, Math.min(24, clampedX - dragLens.x));
-
-        setDragLens({
-          ...dragLens,
-          active: true,
-          x: clampedX,
-          y: elasticY,
-          width: targetWidth,
-          velX,
-          hoveredTab: hovered,
-        });
       }
     }
   };
 
-  const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragPointerIdRef.current !== e.pointerId) return;
-    const wasDragging = dragLens?.active;
-    const targetTab = dragLens?.hoveredTab;
-
-    dragPointerIdRef.current = null;
-    try {
-      if (dockRef.current?.hasPointerCapture(e.pointerId)) {
-        dockRef.current.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // Ignore
+  const finishDrag = () => {
+    if (draggingLens?.active) {
+      handleSelect(draggingLens.targetTab);
     }
-
-    setDragLens(null);
-
-    if (wasDragging && targetTab) {
-      handleSelect(targetTab);
-      window.setTimeout(() => {
-        suppressClickRef.current = false;
-      }, 60);
-    }
+    dragOriginRef.current = null;
+    setDraggingLens(null);
   };
 
   return (
     <nav
       aria-label="Primary Workspace Navigation"
-      className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 max-w-[96vw]"
+      className="fixed bottom-3.5 left-1/2 -translate-x-1/2 z-40 max-w-[96vw] px-2"
     >
       <div
         ref={dockRef}
-        data-testid="liquid-floating-dock"
-        onPointerDown={handleDockPointerDown}
+        onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={finishDrag}
         onPointerCancel={finishDrag}
         onPointerLeave={() => {
-          if (!dragLens?.active) {
-            setHoveredIdx(null);
-            setGlareVisible(false);
-          }
+          setHoverIndex(null);
+          if (draggingLens?.active) finishDrag();
         }}
-        className="liquid-dock-lens relative rounded-[30px] p-1.5 flex items-center gap-1 overflow-visible touch-none select-none"
+        className="liquid-dock-lens rounded-full px-2 py-2 flex items-center gap-0.5 sm:gap-1 overflow-x-auto sm:overflow-visible no-scrollbar relative touch-none select-none"
       >
-        {/* Dynamic Optical Caustic Specular Glare tracking cursor */}
-        <span
+        {/* Top optical specular refraction edge */}
+        <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-0 rounded-[30px] transition-opacity duration-300"
-          style={{
-            opacity: glareVisible ? 1 : 0.48,
-            background: isDark
-              ? `radial-gradient(160px circle at ${glareX}% 15%, rgba(224,242,254,0.28), rgba(56,189,248,0.12) 44%, transparent 72%)`
-              : `radial-gradient(160px circle at ${glareX}% 15%, rgba(255,255,255,0.72), rgba(125,211,252,0.18) 42%, transparent 72%)`,
-          }}
+          className="pointer-events-none absolute inset-x-7 top-[1px] h-[2px] rounded-full bg-gradient-to-r from-transparent via-white/95 dark:via-white/45 to-transparent"
         />
 
-        {/* Detached Crystal-Clear Magnifying Optical Lens while dragging across tabs */}
-        {dragLens?.active && (
+        {/* Detached Interactive Crystal Lens during drag-scrubbing across dock tabs */}
+        {draggingLens?.active && (
           <motion.div
             aria-hidden="true"
-            data-testid="liquid-drag-lens"
-            animate={{
-              x: dragLens.x,
-              y: dragLens.y,
-              width: dragLens.width + 8,
-              height: dragLens.height + 6,
-              scaleX: 1.06 + Math.min(0.14, Math.abs(dragLens.velX) * 0.008),
-              scaleY: 1.12 - Math.min(0.08, Math.abs(dragLens.velX) * 0.004),
-            }}
-            transition={{ type: 'spring', stiffness: 520, damping: 26, mass: 0.55 }}
-            className="liquid-drag-lens pointer-events-none absolute left-0 top-1 z-20 rounded-[24px] overflow-hidden"
-          >
-            <span className="absolute inset-x-3 top-[2px] h-[40%] rounded-full bg-gradient-to-b from-white/75 via-white/25 to-transparent" />
-            <span className="absolute inset-x-4 bottom-[2px] h-[22%] rounded-full bg-sky-200/40 blur-[2px]" />
-          </motion.div>
+            style={{ x: lensX, width: lensW }}
+            initial={{ scaleY: 0.94, opacity: 0.7 }}
+            animate={{ scaleY: 1.14, opacity: 1 }}
+            transition={{ type: 'spring', stiffness: 460, damping: 20 }}
+            className="liquid-drag-lens pointer-events-none absolute -top-2 -bottom-2 left-0 rounded-full z-20"
+          />
         )}
 
         {NAV_ITEMS.map((item, idx) => {
           const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          const isDragTarget = dragLens?.active && dragLens.hoveredTab === item.id;
-          const dist = hoveredIdx === null ? 99 : Math.abs(hoveredIdx - idx);
-          const magScale = isDragTarget
-            ? 1.14
-            : dist === 0
-              ? 1.08
-              : dist === 1
-                ? 1.03
-                : 1;
-          const magLift = isDragTarget ? -3.5 : dist === 0 ? -2 : dist === 1 ? -0.8 : 0;
+          const isActive = draggingLens?.active
+            ? draggingLens.targetTab === item.id
+            : activeTab === item.id;
+          const isBouncing = bouncingTab === item.id;
+          const badge = badges[item.id];
+
+          // Smooth macOS/iOS optical magnification curve on hover (no blue glow!)
+          const distance = hoverIndex === null ? 99 : Math.abs(hoverIndex - idx);
+          const hoverScale =
+            hoverIndex === null
+              ? 1
+              : distance === 0
+              ? 1.1
+              : distance === 1
+              ? 1.035
+              : 1;
 
           return (
             <motion.button
               key={item.id}
               ref={(el) => {
-                tabRefs.current[item.id] = el;
+                itemRefs.current[item.id] = el;
               }}
               type="button"
-              data-cursor-target={`nav-${item.id}`}
-              onMouseEnter={() => setHoveredIdx(idx)}
+              data-cursor-id={`dock-tab-${item.id}`}
+              onMouseEnter={() => setHoverIndex(idx)}
               onClick={() => {
-                if (suppressClickRef.current) return;
+                if (dragOriginRef.current?.moved) return;
                 handleSelect(item.id);
               }}
-              animate={{ scale: magScale, y: magLift }}
-              whileTap={{ scale: 0.94, scaleX: 1.07, scaleY: 0.9 }}
-              transition={{ type: 'spring', stiffness: 460, damping: 20, mass: 0.65 }}
-              className={`relative z-10 px-3.5 sm:px-4 py-2 rounded-[22px] text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              animate={{
+                scale: isBouncing ? 1.12 : hoverScale,
+                y: distance === 0 ? -2 : 0,
+              }}
+              whileTap={{ scale: 0.91 }}
+              transition={{ type: 'spring', stiffness: 480, damping: 20, mass: 0.6 }}
+              className={`relative z-10 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 px-3 sm:px-4 py-2 sm:py-2.5 rounded-full text-[11px] sm:text-xs font-semibold shrink-0 cursor-pointer ${
                 isActive
-                  ? 'text-slate-950 dark:text-white'
-                  : 'text-slate-700 dark:text-sky-100/80 hover:text-slate-950 dark:hover:text-white'
+                  ? 'text-sky-900 dark:text-white'
+                  : 'text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white'
               }`}
             >
-              {isActive && !dragLens?.active && (
-                <motion.span
-                  layoutId="liquid-active-tab"
+              {/* Protruding Crystal Liquid Glass Squircle Lens Indicator */}
+              {isActive && !draggingLens?.active && (
+                <motion.div
+                  layoutId="liquid-dock-jelly-pill"
+                  animate={
+                    isBouncing
+                      ? { scaleX: [1, 1.18, 0.94, 1.04, 1], scaleY: [1, 0.86, 1.12, 0.98, 1] }
+                      : { scaleX: 1, scaleY: 1 }
+                  }
                   transition={{
-                    type: 'spring',
-                    stiffness: 350,
-                    damping: 19,
-                    mass: 0.85,
+                    layout: { type: 'spring', stiffness: 420, damping: 24, mass: 0.7 },
+                    duration: 0.34,
                   }}
-                  className="liquid-jelly-pill absolute inset-0 rounded-[22px]"
+                  className="absolute -inset-y-1 inset-x-0 rounded-full liquid-jelly-pill pointer-events-none"
                 >
-                  {/* Viscous Jelly Wobble & Crystal Specular Meniscus Arcs */}
-                  <motion.span
-                    key={wobbleSeq}
-                    initial={{ scaleX: 1.24, scaleY: 0.82 }}
-                    animate={{
-                      scaleX: [1.24, 0.92, 1.06, 0.98, 1],
-                      scaleY: [0.82, 1.14, 0.95, 1.02, 1],
-                    }}
-                    transition={{ duration: 0.56, ease: [0.22, 1, 0.36, 1] }}
-                    className="absolute inset-0 rounded-[22px] overflow-hidden"
-                  >
-                    <span className="absolute inset-x-2 top-[1.5px] h-[45%] rounded-full bg-gradient-to-b from-white/75 via-white/20 to-transparent pointer-events-none" />
-                    <span className="absolute inset-x-4 bottom-[1.5px] h-[22%] rounded-full bg-white/45 dark:bg-sky-200/35 blur-[1.5px] pointer-events-none" />
-                  </motion.span>
-                </motion.span>
+                  {/* Specular top glint inside protruding refractive lens */}
+                  <span className="absolute inset-x-3 top-[1.5px] h-[2px] rounded-full bg-gradient-to-r from-transparent via-white to-transparent opacity-95" />
+                </motion.div>
               )}
 
-              <span className="relative z-10 flex items-center gap-1.5">
-                <Icon
-                  className={`w-4 h-4 transition-transform ${
-                    isActive
-                      ? 'text-sky-600 dark:text-white drop-shadow-[0_0_8px_rgba(56,189,248,0.45)]'
-                      : ''
-                  }`}
-                />
-                <span className="hidden sm:inline">{item.label}</span>
-                {item.id === 'quotations' && savedCount > 0 && (
-                  <span
-                    className={`font-mono-num text-[11px] ${
-                      isActive
-                        ? 'text-sky-700 dark:text-sky-200 font-bold'
-                        : 'text-sky-700/80 dark:text-sky-300/80'
-                    }`}
-                  >
-                    ({savedCount})
-                  </span>
-                )}
+              <motion.span
+                className="relative z-10 flex items-center"
+                animate={{
+                  scale: isActive ? 1.12 : 1,
+                }}
+                transition={{ type: 'spring', stiffness: 460, damping: 22 }}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+              </motion.span>
+              <span className="relative z-10 whitespace-nowrap leading-none">
+                {item.shortLabel}
               </span>
+              {typeof badge === 'number' && badge > 0 && (
+                <span
+                  className={`relative z-10 px-1.5 py-0.5 rounded-full text-[9px] font-mono-num leading-none ${
+                    isActive
+                      ? 'bg-sky-600 text-white dark:bg-sky-400/35 dark:text-white shadow-sm'
+                      : 'bg-sky-500/18 text-sky-900 dark:bg-sky-400/20 dark:text-sky-200'
+                  }`}
+                >
+                  {badge}
+                </span>
+              )}
             </motion.button>
           );
         })}

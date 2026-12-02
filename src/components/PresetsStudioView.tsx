@@ -34,6 +34,7 @@ import {
 } from '../utils/defaultPresets';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidToggleSwitch } from './LiquidToggleSwitch';
+import { LiquidSelect } from './LiquidSelect';
 
 interface PresetsStudioViewProps {
   presets: TemplatePreset[];
@@ -465,17 +466,20 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                     AI Generate A4 Preset
                   </h2>
                 </div>
-                <select
-                  aria-label="Template style direction"
+                <LiquidSelect
+                  ariaLabel="Template style direction"
+                  size="xs"
+                  minMenuWidth={195}
+                  align="right"
                   value={aiStyleHint}
-                  onChange={(e) => setAiStyleHint(e.target.value)}
-                  className="liquid-input px-2.5 py-1 rounded-xl text-xs"
-                >
-                  <option value="Liquid Glass Executive">Liquid Glass Executive</option>
-                  <option value="Industrial Manufacturing">Industrial Manufacturing</option>
-                  <option value="Export Proforma Invoice">Export Proforma Invoice</option>
-                  <option value="Minimalist Swiss Grid">Minimalist Swiss Grid</option>
-                </select>
+                  onChange={setAiStyleHint}
+                  options={[
+                    { value: 'Liquid Glass Executive', label: 'Liquid Glass Executive' },
+                    { value: 'Industrial Manufacturing', label: 'Industrial Manufacturing' },
+                    { value: 'Export Proforma Invoice', label: 'Export Proforma Invoice' },
+                    { value: 'Minimalist Swiss Grid', label: 'Minimalist Swiss Grid' },
+                  ]}
+                />
               </div>
               <div className="flex gap-2">
                 <input
@@ -550,20 +554,23 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                       <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
                         Header Style
                       </label>
-                      <select
+                      <LiquidSelect
+                        ariaLabel="Header Style"
+                        size="sm"
+                        className="w-full"
                         value={editingPreset.config.headerBannerStyle}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           updateEditConfig({
-                            headerBannerStyle: e.target.value as PresetLayoutConfig['headerBannerStyle'],
+                            headerBannerStyle: val as PresetLayoutConfig['headerBannerStyle'],
                           })
                         }
-                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
-                      >
-                        <option value="split">Classic Split</option>
-                        <option value="frosted-card">Liquid Glass Card</option>
-                        <option value="top-band">Solid Navy Header Band</option>
-                        <option value="minimal-line">Minimal Hairline</option>
-                      </select>
+                        options={[
+                          { value: 'split', label: 'Classic Split' },
+                          { value: 'frosted-card', label: 'Liquid Glass Card' },
+                          { value: 'top-band', label: 'Solid Navy Header Band' },
+                          { value: 'minimal-line', label: 'Minimal Hairline' },
+                        ]}
+                      />
                     </div>
                     <div>
                       <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
@@ -1024,21 +1031,24 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
                 Asset Category
               </label>
-              <select
+              <LiquidSelect
+                ariaLabel="Asset Category"
+                size="sm"
+                className="w-full"
                 value={assetType}
-                onChange={(e) => {
-                  const next = e.target.value as AssetType;
+                onChange={(val) => {
+                  const next = val as AssetType;
                   setAssetType(next);
                   setAssetOpacity(next === 'watermark' ? 0.08 : 1);
                 }}
-                className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
-              >
-                <option value="logo">Company Logo</option>
-                <option value="watermark">Watermark PNG</option>
-                <option value="border">Bottom Border Image</option>
-                <option value="signature">Signature PNG</option>
-                <option value="letterhead">Blank Letterhead</option>
-              </select>
+                options={[
+                  { value: 'logo', label: 'Company Logo' },
+                  { value: 'watermark', label: 'Watermark PNG' },
+                  { value: 'border', label: 'Bottom Border Image' },
+                  { value: 'signature', label: 'Signature PNG' },
+                  { value: 'letterhead', label: 'Blank Letterhead' },
+                ]}
+              />
             </div>
             <div className="flex-1 min-w-[200px]">
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
@@ -1221,20 +1231,70 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
                 Default Portal Theme
               </label>
-              <select
+              <LiquidSelect
+                ariaLabel="Default Portal Theme"
+                size="sm"
+                className="w-full"
                 value={qrDraft.portalThemePreference || 'match-user'}
-                onChange={(e) =>
+                onChange={(val) =>
                   setQrDraft((p) => ({
                     ...p,
-                    portalThemePreference: e.target.value as QrVerificationConfig['portalThemePreference'],
+                    portalThemePreference: val as QrVerificationConfig['portalThemePreference'],
                   }))
                 }
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
-              >
-                <option value="match-user">Follow Visitor Preference</option>
-                <option value="light-glass">Always Light Liquid Glass</option>
-                <option value="dark-glass">Always Dark Liquid Glass</option>
-              </select>
+                options={[
+                  { value: 'match-user', label: 'Follow Visitor Preference' },
+                  { value: 'light-glass', label: 'Always Light Liquid Glass' },
+                  { value: 'dark-glass', label: 'Always Dark Liquid Glass' },
+                ]}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Portal Header Layout
+              </label>
+              <LiquidSelect
+                ariaLabel="Portal Header Layout"
+                size="sm"
+                className="w-full"
+                value={qrDraft.portalHeaderStyle || 'glass-pill'}
+                onChange={(val) =>
+                  setQrDraft((p) => ({
+                    ...p,
+                    portalHeaderStyle: val as QrVerificationConfig['portalHeaderStyle'],
+                  }))
+                }
+                options={[
+                  { value: 'glass-pill', label: 'Rounded Liquid Glass Card' },
+                  { value: 'centered-executive', label: 'Centered Executive Header' },
+                  { value: 'compact-bar', label: 'Compact Floating Pill Bar' },
+                ]}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Portal Glass Tint Mood
+              </label>
+              <LiquidSelect
+                ariaLabel="Portal Glass Tint Mood"
+                size="sm"
+                className="w-full"
+                value={qrDraft.portalTintStyle || 'crystal'}
+                onChange={(val) =>
+                  setQrDraft((p) => ({
+                    ...p,
+                    portalTintStyle: val as QrVerificationConfig['portalTintStyle'],
+                  }))
+                }
+                options={[
+                  { value: 'crystal', label: 'Crystal Clear Frost' },
+                  { value: 'ocean', label: 'Deep Ocean Blue' },
+                  { value: 'emerald', label: 'Verified Emerald' },
+                  { value: 'slate', label: 'Executive Slate' },
+                ]}
+              />
             </div>
 
             <div className="sm:col-span-2">
@@ -1246,11 +1306,50 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 value={qrDraft.customHeroBadge || ''}
                 onChange={(e) => setQrDraft((p) => ({ ...p, customHeroBadge: e.target.value }))}
                 placeholder="e.g. ISO 9001:2015 Certified Manufacturing"
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
+                className="liquid-input w-full px-3.5 py-2 rounded-2xl text-xs"
               />
             </div>
 
-            <div className="p-3 rounded-xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Top Announcement Banner (Optional)
+              </label>
+              <input
+                type="text"
+                value={qrDraft.announcementBanner || ''}
+                onChange={(e) => setQrDraft((p) => ({ ...p, announcementBanner: e.target.value }))}
+                placeholder="e.g. Special Bulk Export Pricing — Free Factory Sample Dispatch Included"
+                className="liquid-input w-full px-3.5 py-2 rounded-2xl text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Custom CTA Button Label
+              </label>
+              <input
+                type="text"
+                value={qrDraft.customCtaLabel || ''}
+                onChange={(e) => setQrDraft((p) => ({ ...p, customCtaLabel: e.target.value }))}
+                placeholder="e.g. Request Factory Sample"
+                className="liquid-input w-full px-3.5 py-2 rounded-2xl text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Custom CTA Link (https://…)
+              </label>
+              <input
+                type="url"
+                value={qrDraft.customCtaUrl || ''}
+                onChange={(e) => setQrDraft((p) => ({ ...p, customCtaUrl: e.target.value }))}
+                placeholder="https://wingsenterprises.lk/samples"
+                className="liquid-input w-full px-3.5 py-2 rounded-2xl text-xs"
+              />
+            </div>
+
+            <div className="p-3 rounded-2xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
               <LiquidToggleSwitch
                 size="sm"
                 checked={qrDraft.allowClientPdfDownload}
@@ -1259,7 +1358,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               />
             </div>
 
-            <div className="p-3 rounded-xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+            <div className="p-3 rounded-2xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
               <LiquidToggleSwitch
                 size="sm"
                 checked={qrDraft.allowClientPngDownload ?? true}
@@ -1268,7 +1367,34 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               />
             </div>
 
-            <div className="p-3 rounded-xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+            <div className="p-3 rounded-2xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+              <LiquidToggleSwitch
+                size="sm"
+                checked={qrDraft.allowClientCsvExport ?? true}
+                onChange={(next) => setQrDraft((p) => ({ ...p, allowClientCsvExport: next }))}
+                label="Allow Procurement CSV Export"
+              />
+            </div>
+
+            <div className="p-3 rounded-2xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+              <LiquidToggleSwitch
+                size="sm"
+                checked={qrDraft.showValidityCountdown ?? true}
+                onChange={(next) => setQrDraft((p) => ({ ...p, showValidityCountdown: next }))}
+                label="Live Validity Countdown Badge"
+              />
+            </div>
+
+            <div className="p-3 rounded-2xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+              <LiquidToggleSwitch
+                size="sm"
+                checked={qrDraft.showQuickSummaryCards ?? true}
+                onChange={(next) => setQrDraft((p) => ({ ...p, showQuickSummaryCards: next }))}
+                label="Show 4-Card Quick Summary Strip"
+              />
+            </div>
+
+            <div className="p-3 rounded-2xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
               <LiquidToggleSwitch
                 size="sm"
                 checked={qrDraft.allowVolumeSimulator ?? true}
@@ -1277,7 +1403,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               />
             </div>
 
-            <div className="p-3 rounded-xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+            <div className="p-3 rounded-2xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
               <LiquidToggleSwitch
                 size="sm"
                 checked={qrDraft.allowCurrencySwitch ?? true}
@@ -1286,7 +1412,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               />
             </div>
 
-            <div className="p-3 rounded-xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+            <div className="p-3 rounded-2xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
               <LiquidToggleSwitch
                 size="sm"
                 checked={qrDraft.enableClientResponseActions ?? true}
@@ -1297,7 +1423,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               />
             </div>
 
-            <div className="p-3 rounded-xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+            <div className="p-3 rounded-2xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
               <LiquidToggleSwitch
                 size="sm"
                 checked={qrDraft.showVerificationHash ?? true}
@@ -1306,12 +1432,12 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               />
             </div>
 
-            <div className="sm:col-span-2 p-3 rounded-xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
+            <div className="p-3 rounded-2xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
               <LiquidToggleSwitch
                 size="sm"
                 checked={qrDraft.enablePublicAiAgent}
                 onChange={(next) => setQrDraft((p) => ({ ...p, enablePublicAiAgent: next }))}
-                label="Enable Public AI Q&A Concierge Agent"
+                label="Public AI Q&A Concierge Agent"
               />
             </div>
           </div>

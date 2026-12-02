@@ -21,6 +21,7 @@ import {
   encryptBackupBundle,
   type BackupBundle,
 } from '../utils/cryptoBackup';
+import { LiquidSelect } from './LiquidSelect';
 
 interface SettingsViewProps {
   profile: UserProfile;
@@ -242,19 +243,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
                 Default Currency
               </label>
-              <select
+              <LiquidSelect
+                ariaLabel="Default Currency"
+                size="md"
+                className="w-full font-mono-num"
                 value={draft.defaultCurrency}
-                onChange={(e) =>
-                  setDraft((p) => ({ ...p, defaultCurrency: e.target.value as CurrencyCode }))
+                onChange={(val) =>
+                  setDraft((p) => ({ ...p, defaultCurrency: val as CurrencyCode }))
                 }
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm font-mono-num"
-              >
-                {(Object.keys(CURRENCY_META) as CurrencyCode[]).map((c) => (
-                  <option key={c} value={c}>
-                    {CURRENCY_META[c].label}
-                  </option>
-                ))}
-              </select>
+                options={(Object.keys(CURRENCY_META) as CurrencyCode[]).map((c) => ({
+                  value: c,
+                  label: CURRENCY_META[c].label,
+                  badge: CURRENCY_META[c].symbol,
+                }))}
+              />
             </div>
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">

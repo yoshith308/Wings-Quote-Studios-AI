@@ -14,7 +14,7 @@ interface MagneticGlassCardProps extends React.HTMLAttributes<HTMLDivElement> {
  * - Pulls smoothly toward the mouse cursor using Framer Motion useMotionValue + useSpring
  *   (zero React re-renders per mouse pixel move!)
  * - Adds subtle 3D optical tilt and pointer-tracking liquid specular refraction
- * - Exposes data-liquid-interactive="true" for the VolumetricGlowLayer proximity engine
+ * - Exposes data-liquid-interactive="true" for interactive tactile feedback
  */
 export const MagneticGlassCard: React.FC<MagneticGlassCardProps> = ({
   children,
@@ -44,7 +44,7 @@ export const MagneticGlassCard: React.FC<MagneticGlassCardProps> = ({
   const smoothGlareX = useSpring(glareX, { stiffness: 220, damping: 24 });
   const smoothGlareY = useSpring(glareY, { stiffness: 220, damping: 24 });
 
-  const glareBackground = useMotionTemplate`radial-gradient(280px circle at ${smoothGlareX}% ${smoothGlareY}%, rgba(255, 255, 255, 0.52), rgba(56, 189, 248, 0.16) 44%, transparent 74%)`;
+  const glareBackground = useMotionTemplate`radial-gradient(240px circle at ${smoothGlareX}% ${smoothGlareY}%, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.08) 42%, transparent 70%)`;
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = cardRef.current;

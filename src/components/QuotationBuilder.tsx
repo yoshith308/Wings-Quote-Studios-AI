@@ -61,6 +61,7 @@ import { exportQuotationPreview, generatePdfBase64Only } from '../utils/exportEn
 import { sendQuotationViaGmail } from '../services/gmailService';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidToggleSwitch } from './LiquidToggleSwitch';
+import { LiquidSelect } from './LiquidSelect';
 import { SignaturePadModal } from './SignaturePadModal';
 import { AiQuoteToolsModal } from './AiQuoteToolsModal';
 import { EmailTemplatesModal } from './EmailTemplatesModal';
@@ -627,18 +628,20 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               <label htmlFor="quote-currency" className="text-xs text-slate-500 dark:text-slate-400">
                 Currency
               </label>
-              <select
+              <LiquidSelect
                 id="quote-currency"
+                ariaLabel="Select quotation currency"
+                size="xs"
                 value={quotation.currency}
-                onChange={(e) => handleSelectCurrency(e.target.value as CurrencyCode)}
-                className="liquid-input px-2.5 py-1.5 rounded-xl text-xs font-mono-num font-medium"
-              >
-                {(Object.keys(CURRENCY_META) as CurrencyCode[]).map((code) => (
-                  <option key={code} value={code}>
-                    {code}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => handleSelectCurrency(val as CurrencyCode)}
+                minMenuWidth={140}
+                className="w-[86px] font-mono-num font-medium"
+                options={(Object.keys(CURRENCY_META) as CurrencyCode[]).map((code) => ({
+                  value: code,
+                  label: code,
+                  badge: CURRENCY_META[code].symbol,
+                }))}
+              />
               <button
                 type="button"
                 onClick={onRefreshRates}
@@ -814,24 +817,33 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       <span>{showInlineCrm ? 'Close' : 'New Client Inline'}</span>
                     </button>
                   </div>
-                  <select
-                    id="crm-autofill-select"
-                    data-cursor-target="builder-crm-select"
-                    value={quotation.customerId || ''}
-                    onChange={(e) => handleSelectCustomer(e.target.value)}
-                    className="liquid-input w-full px-3.5 py-2.5 rounded-xl text-sm"
-                  >
-                    <option value="">
-                      {customers.length === 0
-                        ? 'No saved CRM clients yet — add one inline or in CRM tab'
-                        : 'Select a CRM client to auto-populate…'}
-                    </option>
-                    {customers.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.businessName} — {c.contactPerson}
-                      </option>
-                    ))}
-                  </select>
+                  <div data-cursor-target="builder-crm-select">
+                    <LiquidSelect
+                      id="crm-autofill-select"
+                      ariaLabel="One-Click CRM Auto-Fill"
+                      value={quotation.customerId || ''}
+                      onChange={(val) => handleSelectCustomer(val)}
+                      placeholder={
+                        customers.length === 0
+                          ? 'No saved CRM clients yet — add one inline or in CRM tab'
+                          : 'Select a CRM client to auto-populate…'
+                      }
+                      options={[
+                        {
+                          value: '',
+                          label:
+                            customers.length === 0
+                              ? 'No saved CRM clients yet — add inline or in CRM'
+                              : 'Select a CRM client to auto-populate…',
+                        },
+                        ...customers.map((c) => ({
+                          value: c.id,
+                          label: c.businessName,
+                          description: c.contactPerson || c.email || undefined,
+                        })),
+                      ]}
+                    />
+                  </div>
                 </div>
 
                 {/* Inline New Customer Creator */}
@@ -993,6 +1005,141 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
                     />
                   </div>
+                </div>
+
+                {/* Export / Trade Terms & Sales Representative */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Incoterms / Delivery Basis
+                    </label>
+                    <LiquidSelect
+                      size="xs"
+                      ariaLabel="Select Incoterms"
+                      value={quotation.payload.incoterms || ''}
+                      onChange={(val) => updatePayload({ incoterms: val })}
+                      options={[
+                        { value: '', label: 'None / Not Specified' },
+                        { value: 'Ex-Works (EXW) Colombo', label: 'Ex-Works (EXW) Colombo' },
+                        { value: 'FOB Colombo Port', label: 'FOB Colombo Port' },
+                        { value: 'CIF Destination Port', label: 'CIF Destination Port' },
+                        { value: 'DDP Client Warehouse', label: 'DDP Client Warehouse' },
+                        { value: 'Island-wide Direct Delivery', label: 'Island-wide Direct Delivery' },
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Packing Specification
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 12 pairs/poly, 300/ctn"
+                      value={quotation.payload.packingSpec || ''}
+                      onChange={(e) => updatePayload({ packingSpec: e.target.value })}
+                      className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Prepared By (Sales Rep)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Kasun Perera — Export Sales"
+                      value={quotation.payload.preparedByName || ''}
+                      onChange={(e) => updatePayload({ preparedByName: e.target.value })}
+                      className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Sales Rep Direct Phone
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. +94 77 248 9200"
+                      value={quotation.payload.preparedByPhone || ''}
+                      onChange={(e) => updatePayload({ preparedByPhone: e.target.value })}
+                      className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs font-mono-num"
+                    />
+                  </div>
+                </div>
+
+                {/* Custom Commercial Spec Fields (HS Code, Origin, Sample Ref, etc.) */}
+                <div className="p-3 rounded-2xl bg-white/40 dark:bg-slate-900/35 border border-white/65 dark:border-sky-200/15 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      Custom Commercial Fields (HS Code, Origin, Certs)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePayload({
+                          customFields: [
+                            ...(quotation.payload.customFields || []),
+                            { label: '', value: '' },
+                          ],
+                        })
+                      }
+                      className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-semibold text-sky-700 dark:text-sky-300 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add Field</span>
+                    </button>
+                  </div>
+                  {(quotation.payload.customFields || []).length === 0 ? (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Add optional key-value specifications rendered neatly on the A4 quote &amp; QR portal.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {(quotation.payload.customFields || []).map((cf, idx) => (
+                        <div key={`cf-${idx}`} className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            placeholder="Label (e.g. HS Code)"
+                            value={cf.label}
+                            onChange={(e) =>
+                              updatePayload({
+                                customFields: (quotation.payload.customFields || []).map((f, i) =>
+                                  i === idx ? { ...f, label: e.target.value } : f
+                                ),
+                              })
+                            }
+                            className="liquid-input w-2/5 px-2.5 py-1.5 rounded-xl text-xs"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Value (e.g. 6116.92)"
+                            value={cf.value}
+                            onChange={(e) =>
+                              updatePayload({
+                                customFields: (quotation.payload.customFields || []).map((f, i) =>
+                                  i === idx ? { ...f, value: e.target.value } : f
+                                ),
+                              })
+                            }
+                            className="liquid-input flex-1 px-2.5 py-1.5 rounded-xl text-xs"
+                          />
+                          <button
+                            type="button"
+                            aria-label="Remove custom field"
+                            onClick={() =>
+                              updatePayload({
+                                customFields: (quotation.payload.customFields || []).filter(
+                                  (_, i) => i !== idx
+                                ),
+                              })
+                            }
+                            className="liquid-btn-ghost p-1.5 rounded-full text-rose-500 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Editable Client Details */}
@@ -1243,20 +1390,20 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                             placeholder="SKU"
                             className="liquid-input px-2.5 py-1.5 rounded-lg text-xs font-mono-num"
                           />
-                          <select
+                          <LiquidSelect
+                            size="xs"
+                            ariaLabel="Select unit conversion"
                             value={`${li.unit}|${li.unitMultiplier}`}
-                            onChange={(e) => {
-                              const [u, m] = e.target.value.split('|');
+                            onChange={(val) => {
+                              const [u, m] = val.split('|');
                               updateLineItem(li.id, { unit: u, unitMultiplier: Number(m) || 1 });
                             }}
-                            className="liquid-input px-2.5 py-1.5 rounded-lg text-xs"
-                          >
-                            {UNIT_CONVERSIONS.map((uc) => (
-                              <option key={uc.unit} value={`${uc.unit}|${uc.multiplier}`}>
-                                {uc.unit}
-                              </option>
-                            ))}
-                          </select>
+                            options={UNIT_CONVERSIONS.map((uc) => ({
+                              value: `${uc.unit}|${uc.multiplier}`,
+                              label: uc.unit,
+                              badge: uc.multiplier > 1 ? `×${uc.multiplier}` : undefined,
+                            }))}
+                          />
                         </div>
 
                         <div className="grid grid-cols-3 gap-2">
@@ -1326,27 +1473,26 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
                     Active A4 Preset Template
                   </label>
-                  <select
+                  <LiquidSelect
+                    ariaLabel="Active A4 Preset Template"
                     value={quotation.presetId}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       onChangeQuotation(
                         {
                           ...quotation,
-                          presetId: e.target.value,
+                          presetId: val,
                           payload: { ...quotation.payload, presetOverrides: {} },
                         },
                         'Preset Changed',
-                        `Applied template preset ${presets.find((p) => p.id === e.target.value)?.name || e.target.value}`
+                        `Applied template preset ${presets.find((p) => p.id === val)?.name || val}`
                       )
                     }
-                    className="liquid-input w-full px-3.5 py-2.5 rounded-xl text-sm"
-                  >
-                    {presets.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} {p.isOfficial ? '(Official)' : ''}
-                      </option>
-                    ))}
-                  </select>
+                    options={presets.map((p) => ({
+                      value: p.id,
+                      label: p.name,
+                      badge: p.isOfficial ? 'Official' : undefined,
+                    }))}
+                  />
                 </div>
 
                 {/* Visibility Toggles (Fluid Liquid Glass Toggle Switches) */}
@@ -1359,8 +1505,12 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       [
                         ['showLogo', 'Header Logo'],
                         ['showVatNumber', 'Show VAT / Tax Number'],
+                        ['showItemNumbers', 'Line Item # Column'],
+                        ['showSkuColumn', 'SKU Code Sub-Label'],
                         ['showDiscountColumn', 'Itemized Discount Column'],
                         ['showProductThumbnails', 'Product Image Thumbnails'],
+                        ['showTotalInWords', 'Grand Total in Words Box'],
+                        ['showPreparedBy', 'Sales Representative Block'],
                         ['showWatermark', 'Watermark Layer'],
                         ['showBottomBorder', 'Wings Glove / Custom Bottom Border'],
                         ['showSignatureBlock', 'Signature Block'],
@@ -1373,10 +1523,14 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     ).map(([field, label]) => (
                       <div
                         key={field}
-                        className="px-3 py-2 rounded-xl bg-white/40 dark:bg-slate-900/35 border border-white/65 dark:border-sky-200/10"
+                        className="px-3 py-2 rounded-2xl bg-white/40 dark:bg-slate-900/35 border border-white/65 dark:border-sky-200/10"
                       >
                         <LiquidToggleSwitch
-                          checked={Boolean(mergedConfig[field])}
+                          checked={
+                            field === 'showItemNumbers' || field === 'showSkuColumn'
+                              ? mergedConfig[field] !== false
+                              : Boolean(mergedConfig[field])
+                          }
                           onChange={(next) => updateOverride({ [field]: next }, label)}
                           label={label}
                           size="sm"
@@ -1506,81 +1660,140 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   <span className="block text-xs font-semibold">
                     Layout, Frame, Typography &amp; Colors
                   </span>
-                  <div className="grid grid-cols-2 gap-2 text-[11px]">
-                    <label className="space-y-1">
-                      <span>Header Banner Style</span>
-                      <select
+                  <div className="grid grid-cols-2 gap-2.5 text-[11px]">
+                    <div className="space-y-1">
+                      <span className="block text-slate-600 dark:text-slate-300 font-medium">
+                        Header Banner Style
+                      </span>
+                      <LiquidSelect
+                        size="xs"
+                        ariaLabel="Header Banner Style"
                         value={mergedConfig.headerBannerStyle || 'split'}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           updateOverride(
                             {
-                              headerBannerStyle: e.target.value as PresetLayoutConfig['headerBannerStyle'],
+                              headerBannerStyle: val as PresetLayoutConfig['headerBannerStyle'],
                             },
                             'Changed header banner style'
                           )
                         }
-                        className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
-                      >
-                        <option value="split">Split Classic</option>
-                        <option value="top-band">Executive Top Band</option>
-                        <option value="frosted-card">Frosted Header Card</option>
-                        <option value="minimal-line">Minimal Hairline</option>
-                      </select>
-                    </label>
-                    <label className="space-y-1">
-                      <span>Paper Border Frame</span>
-                      <select
+                        options={[
+                          { value: 'split', label: 'Split Classic' },
+                          { value: 'top-band', label: 'Executive Top Band' },
+                          { value: 'frosted-card', label: 'Frosted Header Card' },
+                          { value: 'minimal-line', label: 'Minimal Hairline' },
+                        ]}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <span className="block text-slate-600 dark:text-slate-300 font-medium">
+                        Paper Border Frame
+                      </span>
+                      <LiquidSelect
+                        size="xs"
+                        ariaLabel="Paper Border Frame"
                         value={mergedConfig.paperFrameStyle || 'none'}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           updateOverride(
                             {
-                              paperFrameStyle: e.target.value as PresetLayoutConfig['paperFrameStyle'],
+                              paperFrameStyle: val as PresetLayoutConfig['paperFrameStyle'],
                             },
                             'Changed paper frame'
                           )
                         }
-                        className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
-                      >
-                        <option value="none">None (Clean Full Bleed)</option>
-                        <option value="clean-line">Clean Inset Line</option>
-                        <option value="double-formal">Double Formal Border</option>
-                        <option value="accent-bar">Top Accent Band</option>
-                      </select>
-                    </label>
-                    <label className="space-y-1">
-                      <span>Font Family</span>
-                      <select
+                        options={[
+                          { value: 'none', label: 'None (Clean Bleed)' },
+                          { value: 'clean-line', label: 'Clean Inset Line' },
+                          { value: 'double-formal', label: 'Double Formal Border' },
+                          { value: 'accent-bar', label: 'Top Accent Band' },
+                          { value: 'corner-brackets', label: 'Precision Corner Brackets' },
+                        ]}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <span className="block text-slate-600 dark:text-slate-300 font-medium">
+                        Font Family
+                      </span>
+                      <LiquidSelect
+                        size="xs"
+                        ariaLabel="Font Family"
                         value={mergedConfig.fontFamily || 'sans'}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           updateOverride(
-                            { fontFamily: e.target.value as 'sans' | 'serif' | 'mono' },
+                            { fontFamily: val as 'sans' | 'serif' | 'mono' },
                             'Changed document font'
                           )
                         }
-                        className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
-                      >
-                        <option value="sans">Modern Sans</option>
-                        <option value="serif">Executive Serif</option>
-                        <option value="mono">Technical Mono</option>
-                      </select>
-                    </label>
-                    <label className="space-y-1">
-                      <span>Table Style</span>
-                      <select
+                        options={[
+                          { value: 'sans', label: 'Modern Sans' },
+                          { value: 'serif', label: 'Executive Serif' },
+                          { value: 'mono', label: 'Technical Mono' },
+                        ]}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <span className="block text-slate-600 dark:text-slate-300 font-medium">
+                        Table Style
+                      </span>
+                      <LiquidSelect
+                        size="xs"
+                        ariaLabel="Table Style"
                         value={mergedConfig.tableStyle || 'modern'}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           updateOverride(
-                            { tableStyle: e.target.value as 'modern' | 'striped' | 'bordered' },
+                            { tableStyle: val as 'modern' | 'striped' | 'bordered' },
                             'Changed table style'
                           )
                         }
-                        className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
-                      >
-                        <option value="modern">Modern Clean</option>
-                        <option value="striped">Zebra Striped</option>
-                        <option value="bordered">Formal Bordered</option>
-                      </select>
-                    </label>
+                        options={[
+                          { value: 'modern', label: 'Modern Clean' },
+                          { value: 'striped', label: 'Zebra Striped' },
+                          { value: 'bordered', label: 'Formal Bordered' },
+                        ]}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <span className="block text-slate-600 dark:text-slate-300 font-medium">
+                        Layout Density
+                      </span>
+                      <LiquidSelect
+                        size="xs"
+                        ariaLabel="Layout Density"
+                        value={mergedConfig.layoutDensity || 'balanced'}
+                        onChange={(val) =>
+                          updateOverride(
+                            { layoutDensity: val as PresetLayoutConfig['layoutDensity'] },
+                            'Changed layout density'
+                          )
+                        }
+                        options={[
+                          { value: 'compact', label: 'Compact (More Rows)' },
+                          { value: 'balanced', label: 'Balanced Standard' },
+                          { value: 'executive', label: 'Executive Spacious' },
+                        ]}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <span className="block text-slate-600 dark:text-slate-300 font-medium">
+                        Corner &amp; Shape Style
+                      </span>
+                      <LiquidSelect
+                        size="xs"
+                        ariaLabel="Corner and Shape Style"
+                        value={mergedConfig.cornerStyle || 'rounded'}
+                        onChange={(val) =>
+                          updateOverride(
+                            { cornerStyle: val as PresetLayoutConfig['cornerStyle'] },
+                            'Changed corner style'
+                          )
+                        }
+                        options={[
+                          { value: 'rounded', label: 'Curved Rounded' },
+                          { value: 'pill-headers', label: 'Curved Pill Headers' },
+                          { value: 'sharp', label: 'Crisp Architectural' },
+                        ]}
+                      />
+                    </div>
                     <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
                       <span>Accent</span>
                       <input
@@ -2463,20 +2676,64 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       placeholder="WhatsApp Business # (e.g. +94772489200)"
                       className="liquid-input px-3 py-1.5 rounded-xl text-xs"
                     />
-                    <select
+                    <LiquidSelect
+                      size="xs"
+                      ariaLabel="Portal Theme Preference"
                       value={qrConfigDraft.portalThemePreference || 'match-user'}
-                      onChange={(e) =>
+                      onChange={(val) =>
                         setQrConfigDraft((p) => ({
                           ...p,
-                          portalThemePreference: e.target.value as QrVerificationConfig['portalThemePreference'],
+                          portalThemePreference: val as QrVerificationConfig['portalThemePreference'],
                         }))
                       }
-                      className="liquid-input px-3 py-1.5 rounded-xl text-xs"
-                    >
-                      <option value="match-user">Theme: Follow Visitor</option>
-                      <option value="light-glass">Theme: Light Liquid Glass</option>
-                      <option value="dark-glass">Theme: Dark Liquid Glass</option>
-                    </select>
+                      options={[
+                        { value: 'match-user', label: 'Theme: Follow Visitor' },
+                        { value: 'light-glass', label: 'Theme: Light Liquid Glass' },
+                        { value: 'dark-glass', label: 'Theme: Dark Liquid Glass' },
+                      ]}
+                    />
+                    <LiquidSelect
+                      size="xs"
+                      ariaLabel="Portal Header Layout Style"
+                      value={qrConfigDraft.portalHeaderStyle || 'glass-pill'}
+                      onChange={(val) =>
+                        setQrConfigDraft((p) => ({
+                          ...p,
+                          portalHeaderStyle: val as QrVerificationConfig['portalHeaderStyle'],
+                        }))
+                      }
+                      options={[
+                        { value: 'glass-pill', label: 'Header: Floating Glass Pill' },
+                        { value: 'centered-executive', label: 'Header: Centered Executive' },
+                        { value: 'compact-bar', label: 'Header: Compact Bar' },
+                      ]}
+                    />
+                    <LiquidSelect
+                      size="xs"
+                      ariaLabel="Portal Glass Tint Mood"
+                      value={qrConfigDraft.portalTintStyle || 'crystal'}
+                      onChange={(val) =>
+                        setQrConfigDraft((p) => ({
+                          ...p,
+                          portalTintStyle: val as QrVerificationConfig['portalTintStyle'],
+                        }))
+                      }
+                      options={[
+                        { value: 'crystal', label: 'Glass Tint: Pure Crystal' },
+                        { value: 'ocean', label: 'Glass Tint: Ocean Cyan' },
+                        { value: 'emerald', label: 'Glass Tint: Emerald QA' },
+                        { value: 'slate', label: 'Glass Tint: Executive Slate' },
+                      ]}
+                    />
+                    <input
+                      type="text"
+                      value={qrConfigDraft.announcementBanner || ''}
+                      onChange={(e) =>
+                        setQrConfigDraft((p) => ({ ...p, announcementBanner: e.target.value }))
+                      }
+                      placeholder="Top Announcement Banner (e.g. Priority Dispatch Available)"
+                      className="liquid-input px-3 py-1.5 rounded-xl text-xs col-span-2"
+                    />
                     <input
                       type="text"
                       value={qrConfigDraft.customHeroBadge || ''}
@@ -2485,6 +2742,24 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       }
                       placeholder="Hero Quality Badge (e.g. ISO 9001:2015 Certified)"
                       className="liquid-input px-3 py-1.5 rounded-xl text-xs col-span-2"
+                    />
+                    <input
+                      type="text"
+                      value={qrConfigDraft.customCtaLabel || ''}
+                      onChange={(e) =>
+                        setQrConfigDraft((p) => ({ ...p, customCtaLabel: e.target.value }))
+                      }
+                      placeholder="Custom Action Button Label (e.g. Download Spec Sheet)"
+                      className="liquid-input px-3 py-1.5 rounded-xl text-xs"
+                    />
+                    <input
+                      type="url"
+                      value={qrConfigDraft.customCtaUrl || ''}
+                      onChange={(e) =>
+                        setQrConfigDraft((p) => ({ ...p, customCtaUrl: e.target.value }))
+                      }
+                      placeholder="Custom Button URL (https://…)"
+                      className="liquid-input px-3 py-1.5 rounded-xl text-xs"
                     />
                     <input
                       type="text"
@@ -2498,7 +2773,27 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   </div>
 
                   <div className="space-y-1.5 pt-1">
-                    <div className="px-3 py-2 rounded-xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
+                    <div className="px-3 py-2 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
+                      <LiquidToggleSwitch
+                        size="sm"
+                        checked={qrConfigDraft.showValidityCountdown ?? true}
+                        onChange={(next) =>
+                          setQrConfigDraft((p) => ({ ...p, showValidityCountdown: next }))
+                        }
+                        label="Live Validity Countdown Badge"
+                      />
+                    </div>
+                    <div className="px-3 py-2 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
+                      <LiquidToggleSwitch
+                        size="sm"
+                        checked={qrConfigDraft.showQuickSummaryCards ?? true}
+                        onChange={(next) =>
+                          setQrConfigDraft((p) => ({ ...p, showQuickSummaryCards: next }))
+                        }
+                        label="4-Card Quick Summary KPI Strip"
+                      />
+                    </div>
+                    <div className="px-3 py-2 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
                       <LiquidToggleSwitch
                         size="sm"
                         checked={qrConfigDraft.allowClientPdfDownload}
@@ -2508,7 +2803,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         label="Allow Client PDF Download"
                       />
                     </div>
-                    <div className="px-3 py-2 rounded-xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
+                    <div className="px-3 py-2 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
                       <LiquidToggleSwitch
                         size="sm"
                         checked={qrConfigDraft.allowClientPngDownload ?? true}
@@ -2518,7 +2813,17 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         label="Allow Client HD PNG Export"
                       />
                     </div>
-                    <div className="px-3 py-2 rounded-xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
+                    <div className="px-3 py-2 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
+                      <LiquidToggleSwitch
+                        size="sm"
+                        checked={qrConfigDraft.allowClientCsvExport ?? true}
+                        onChange={(next) =>
+                          setQrConfigDraft((p) => ({ ...p, allowClientCsvExport: next }))
+                        }
+                        label="Allow Procurement CSV Export"
+                      />
+                    </div>
+                    <div className="px-3 py-2 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
                       <LiquidToggleSwitch
                         size="sm"
                         checked={qrConfigDraft.allowVolumeSimulator ?? true}
@@ -2528,7 +2833,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         label="Interactive Order Volume Simulator"
                       />
                     </div>
-                    <div className="px-3 py-2 rounded-xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
+                    <div className="px-3 py-2 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
                       <LiquidToggleSwitch
                         size="sm"
                         checked={qrConfigDraft.allowCurrencySwitch ?? true}
@@ -2538,7 +2843,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         label="Live Currency Preview Switcher"
                       />
                     </div>
-                    <div className="px-3 py-2 rounded-xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
+                    <div className="px-3 py-2 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
                       <LiquidToggleSwitch
                         size="sm"
                         checked={qrConfigDraft.enableClientResponseActions ?? true}
@@ -2548,7 +2853,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         label="Client One-Click Approve & Revision Bar"
                       />
                     </div>
-                    <div className="px-3 py-2 rounded-xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
+                    <div className="px-3 py-2 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
                       <LiquidToggleSwitch
                         size="sm"
                         checked={qrConfigDraft.showVerificationHash ?? true}
@@ -2558,7 +2863,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         label="Show Document Verification Fingerprint Hash"
                       />
                     </div>
-                    <div className="px-3 py-2 rounded-xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
+                    <div className="px-3 py-2 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/60 dark:border-sky-200/10">
                       <LiquidToggleSwitch
                         size="sm"
                         checked={qrConfigDraft.enablePublicAiAgent}
@@ -2655,28 +2960,29 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
 
             {/* Reusable Email Template Selector */}
             <div className="flex items-center gap-2">
-              <select
-                aria-label="Select reusable email template"
-                value={selectedEmailTemplateId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setSelectedEmailTemplateId(id);
-                  const tpl = emailTemplates.find((t) => t.id === id);
-                  if (tpl) {
-                    const rendered = renderEmailTemplate(tpl, emailPreviewContext);
-                    setGmailSubject(rendered.subject);
-                    setGmailBody(rendered.body);
-                  }
-                }}
-                className="liquid-input flex-1 px-3 py-2 rounded-xl text-xs"
-              >
-                <option value="">Choose an Email Template…</option>
-                {emailTemplates.map((tpl) => (
-                  <option key={tpl.id} value={tpl.id}>
-                    {tpl.name}
-                  </option>
-                ))}
-              </select>
+              <div className="flex-1 min-w-0">
+                <LiquidSelect
+                  size="sm"
+                  ariaLabel="Select reusable email template"
+                  value={selectedEmailTemplateId}
+                  onChange={(id) => {
+                    setSelectedEmailTemplateId(id);
+                    const tpl = emailTemplates.find((t) => t.id === id);
+                    if (tpl) {
+                      const rendered = renderEmailTemplate(tpl, emailPreviewContext);
+                      setGmailSubject(rendered.subject);
+                      setGmailBody(rendered.body);
+                    }
+                  }}
+                  options={[
+                    { value: '', label: 'Choose an Email Template…' },
+                    ...emailTemplates.map((tpl) => ({
+                      value: tpl.id,
+                      label: tpl.name,
+                    })),
+                  ]}
+                />
+              </div>
               <button
                 type="button"
                 onClick={() => setEmailTemplatesOpen(true)}

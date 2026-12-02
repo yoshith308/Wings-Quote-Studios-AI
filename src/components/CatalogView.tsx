@@ -19,6 +19,7 @@ import type { CatalogItem } from '../types';
 import { formatMoney } from '../utils/calculations';
 import { hasDuplicateActiveSku, parseCatalogCsv } from '../utils/crmRadar';
 import { MagneticGlassCard } from './MagneticGlassCard';
+import { LiquidSelect } from './LiquidSelect';
 
 interface CatalogViewProps {
   items: CatalogItem[];
@@ -345,23 +346,19 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           />
         </div>
 
-        <select
-          aria-label="Filter by category"
+        <LiquidSelect
+          ariaLabel="Filter by category"
+          size="sm"
+          minMenuWidth={170}
           value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
-          className="liquid-input px-3.5 py-2.5 rounded-2xl text-xs font-medium"
-        >
-          {categories.map((cat) => (
-            <option key={cat} value={cat}>
-              {cat}
-            </option>
-          ))}
-        </select>
+          onChange={setCategoryFilter}
+          options={categories.map((cat) => ({ value: cat, label: cat }))}
+        />
 
         <button
           type="button"
           onClick={() => setLowStockOnly((v) => !v)}
-          className={`px-3.5 py-2.5 rounded-2xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+          className={`px-4 py-2 rounded-2xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
             lowStockOnly ? 'liquid-btn-primary' : 'liquid-btn-ghost'
           }`}
         >
@@ -369,18 +366,20 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           <span>Low Stock ({lowStockCount})</span>
         </button>
 
-        <select
-          aria-label="Sort catalog items"
+        <LiquidSelect
+          ariaLabel="Sort catalog items"
+          size="sm"
+          minMenuWidth={195}
           value={sortBy}
-          onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-          className="liquid-input px-3.5 py-2.5 rounded-2xl text-xs font-medium"
-        >
-          <option value="updated">Sort: Recently Updated</option>
-          <option value="name">Sort: Name (A–Z)</option>
-          <option value="priceAsc">Sort: Price Low–High</option>
-          <option value="priceDesc">Sort: Price High–Low</option>
-          <option value="stockAsc">Sort: Stock Level</option>
-        </select>
+          onChange={(val) => setSortBy(val as typeof sortBy)}
+          options={[
+            { value: 'updated', label: 'Sort: Recently Updated' },
+            { value: 'name', label: 'Sort: Name (A–Z)' },
+            { value: 'priceAsc', label: 'Sort: Price Low–High' },
+            { value: 'priceDesc', label: 'Sort: Price High–Low' },
+            { value: 'stockAsc', label: 'Sort: Stock Level' },
+          ]}
+        />
       </div>
 
       {/* Catalog Grid */}
