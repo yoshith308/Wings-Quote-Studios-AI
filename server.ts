@@ -217,6 +217,19 @@ async function startServer() {
     return res.json(found);
   });
 
+  app.delete('/api/public-quotes/:shareId', (req, res) => {
+    const shareId = String(req.params.shareId || '').trim();
+    if (!SHARE_ID_RE.test(shareId)) {
+      return res.status(400).json({ error: 'Invalid shareId format.' });
+    }
+    const existed = publicQuotesMap.delete(shareId);
+    if (existed) {
+      persistPublicQuotesMirror();
+    }
+    return res.json({ ok: true, shareId, removed: existed });
+  });
+
+
   // Live currency conversion anchored to LKR (Sri Lankan Rupees)
   app.get('/api/rates', async (_req, res) => {
     try {

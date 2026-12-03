@@ -16,6 +16,10 @@ export type AssetType = 'logo' | 'watermark' | 'border' | 'signature' | 'letterh
 
 export type ConflictStrategy = 'smart-merge' | 'local-wins' | 'cloud-wins';
 
+export type DensityMode = 'compact' | 'comfortable' | 'spacious';
+
+export type DocumentMode = 'quotation' | 'invoice' | 'note';
+
 export interface OfflineMutation {
   id: string;
   collection: 'items' | 'customers' | 'presets' | 'quotations' | 'emailTemplates' | 'publicQuotes';
@@ -233,6 +237,11 @@ export interface PresetLayoutConfig {
       string
     >
   >;
+  documentMode?: DocumentMode;
+  textAlignment?: 'left' | 'center' | 'right';
+  showCertificateBadge?: boolean;
+  certificateBadgeText?: string;
+  autoArrangeLayout?: boolean;
   typographyScale?: number;
   paperPaddingPx?: number;
   paperBgColor?: string;
@@ -332,6 +341,20 @@ export interface QuotationPayload {
   packingSpec?: string;
   preparedByName?: string;
   preparedByPhone?: string;
+  documentMode?: DocumentMode;
+  invoiceNumber?: string;
+  invoiceDueDate?: string;
+  invoicePoNumber?: string;
+  showPoNumberOnInvoice?: boolean;
+  showDueDateOnInvoice?: boolean;
+  savedQuotationNumber?: string;
+  savedQuotationVatEnabled?: boolean;
+  savedInvoiceVatEnabled?: boolean;
+  noteSubject?: string;
+  noteSalutation?: string;
+  noteBody?: string;
+  noteSignOff?: string;
+  noteReference?: string;
   customFields?: Array<{ label: string; value: string }>;
   bankDetails?: BankDetailsConfig;
   signature: SignatureConfig;

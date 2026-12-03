@@ -1073,7 +1073,8 @@ export interface PublishPublicQuoteResult {
  */
 export async function publishPublicQuoteSnapshot(
   snapshot: PublicQuoteSnapshot,
-  isAuthenticated: boolean
+  isAuthenticated: boolean,
+  preserveShareId = false
 ): Promise<PublishPublicQuoteResult> {
   const saveLocalCopy = (snapToSave: PublicQuoteSnapshot) => {
     try {
@@ -1149,11 +1150,13 @@ export async function publishPublicQuoteSnapshot(
 
     let ref = doc(db, 'public_quotes', finalShareId);
     let existingSnap = await getDoc(ref);
+    let foreignOwnership = existingSnap.exists() && existingSnap.data()?.ownerId !== activeUid;
 
-    if (existingSnap.exists() && existingSnap.data()?.ownerId !== activeUid) {
+    if (foreignOwnership && !preserveShareId) {
       finalShareId = `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
       ref = doc(db, 'public_quotes', finalShareId);
       existingSnap = await getDoc(ref);
+      foreignOwnership = existingSnap.exists() && existingSnap.data()?.ownerId !== activeUid;
     }
 
     finalSnapshot = {
@@ -1167,28 +1170,29 @@ export async function publishPublicQuoteSnapshot(
       },
     };
 
-    if (existingSnap.exists()) {
-      await updateDoc(ref, {
-        quoteNumber: finalSnapshot.quoteNumber.slice(0, 64),
-        quoteData: stripUndefined(finalSnapshot.quoteData),
-        presetData: stripUndefined(finalSnapshot.presetData),
-        verificationConfig: stripUndefined(finalSnapshot.verificationConfig),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
-        shareId: finalShareId,
-        ownerId: activeUid,
-        quoteNumber: finalSnapshot.quoteNumber.slice(0, 64),
-        quoteData: stripUndefined(finalSnapshot.quoteData),
-        presetData: stripUndefined(finalSnapshot.presetData),
-        verificationConfig: stripUndefined(finalSnapshot.verificationConfig),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    if (!foreignOwnership) {
+      if (existingSnap.exists()) {
+        await updateDoc(ref, {
+          quoteNumber: finalSnapshot.quoteNumber.slice(0, 64),
+          quoteData: stripUndefined(finalSnapshot.quoteData),
+          presetData: stripUndefined(finalSnapshot.presetData),
+          verificationConfig: stripUndefined(finalSnapshot.verificationConfig),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          shareId: finalShareId,
+          ownerId: activeUid,
+          quoteNumber: finalSnapshot.quoteNumber.slice(0, 64),
+          quoteData: stripUndefined(finalSnapshot.quoteData),
+          presetData: stripUndefined(finalSnapshot.presetData),
+          verificationConfig: stripUndefined(finalSnapshot.verificationConfig),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      firestoreSynced = true;
     }
-
-    firestoreSynced = true;
   } catch {
     firestoreSynced = false;
   }
@@ -1232,9 +1236,10 @@ export async function fetchPublicQuoteSnapshot(
   const fetchServerMirror = async (): Promise<PublicQuoteSnapshot | null> => {
     try {
       const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 3500);
+      const timer = window.setTimeout(() => controller.abort(), 3000);
       const res = await fetch(`/api/public-quotes/${encodeURIComponent(safeId)}`, {
         signal: controller.signal,
+        cache: 'no-store',
       });
       window.clearTimeout(timer);
       if (!res.ok) return null;
@@ -1245,18 +1250,18 @@ export async function fetchPublicQuoteSnapshot(
     }
   };
 
-  // 1. Try Firestore public_quotes/{shareId} first (never throw raw errors to public UI)
-  try {
-    if (/^[a-zA-Z0-9_-]{1,128}$/.test(safeId)) {
+  const fetchFirestorePublic = async (): Promise<PublicQuoteSnapshot | null> => {
+    try {
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(safeId)) return null;
       const fetchPromise = getDoc(doc(db, 'public_quotes', safeId));
       const timeoutPromise = new Promise<null>((resolve) => {
-        window.setTimeout(() => resolve(null), 3500);
+        window.setTimeout(() => resolve(null), 2600);
       });
       const snap = await Promise.race([fetchPromise, timeoutPromise]);
 
       if (snap && snap.exists()) {
         const d = snap.data();
-        const normalized = normalizePublicQuoteSnapshot({
+        return normalizePublicQuoteSnapshot({
           shareId: String(d.shareId || safeId),
           ownerId: String(d.ownerId || ''),
           quoteNumber: String(d.quoteNumber || ''),
@@ -1269,17 +1274,87 @@ export async function fetchPublicQuoteSnapshot(
           createdAt: timestampToIso(d.createdAt),
           updatedAt: timestampToIso(d.updatedAt),
         });
-        if (normalized) return normalized;
       }
+      return null;
+    } catch {
+      return null;
     }
-  } catch {
-    // Gracefully fall through to server mirror & local cache
+  };
+
+  // Query server mirror and Firestore concurrently so ?quote= renders instantaneously
+  const serverPromise = fetchServerMirror();
+  const firestorePromise = fetchFirestorePublic();
+
+  const serverSnap = await serverPromise;
+  if (serverSnap) {
+    // Allow a brief 350ms window for Firestore in case it holds a newer revision
+    const quickFirestore = await Promise.race([
+      firestorePromise,
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 350)),
+    ]);
+    if (
+      quickFirestore &&
+      quickFirestore.updatedAt &&
+      (!serverSnap.updatedAt || quickFirestore.updatedAt > serverSnap.updatedAt)
+    ) {
+      return quickFirestore;
+    }
+    return serverSnap;
   }
 
-  // 2. Try resilient Express server mirror (/api/public-quotes/:shareId)
-  const serverSnap = await fetchServerMirror();
-  if (serverSnap) return serverSnap;
+  const firestoreSnap = await firestorePromise;
+  if (firestoreSnap) return firestoreSnap;
 
-  // 3. Final offline/same-browser fallback
+  // Final offline/same-browser fallback
   return readLocalFallback();
 }
+
+/**
+ * Permanently revokes a published Quotation or Notice public verification link
+ * across localStorage cache, the Express server mirror, and Firestore `public_quotes/{shareId}`.
+ * Ensures deleted links immediately resolve to `Quotation Unavailable` or `Notice Unavailable`.
+ */
+export async function revokePublicQuoteSnapshot(
+  shareId: string | undefined | null,
+  isAuthenticated: boolean
+): Promise<void> {
+  const safeId = String(shareId || '').trim();
+  if (!safeId || !/^[a-zA-Z0-9_-]{1,128}$/.test(safeId)) return;
+
+  // 1. Remove from same-browser local cache immediately
+  try {
+    const map = JSON.parse(localStorage.getItem(PUBLIC_LOCAL_KEY) || '{}') as Record<
+      string,
+      PublicQuoteSnapshot
+    >;
+    if (safeId in map) {
+      delete map[safeId];
+      localStorage.setItem(PUBLIC_LOCAL_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+
+  // 2. Remove from server-side mirror
+  const serverDelete = fetch(`/api/public-quotes/${encodeURIComponent(safeId)}`, {
+    method: 'DELETE',
+  }).catch(() => undefined);
+
+  // 3. Remove from Firestore public_quotes/{shareId} when authenticated
+  const firestoreDelete = (async () => {
+    if (!isAuthenticated || !auth.currentUser) return;
+    try {
+      const ref = doc(db, 'public_quotes', safeId);
+      const snap = await getDoc(ref);
+      if (snap.exists() && snap.data()?.ownerId === auth.currentUser.uid) {
+        await deleteDoc(ref);
+      }
+    } catch {
+      // Non-fatal if doc was never published to Firestore
+    }
+  })();
+
+  await Promise.all([serverDelete, firestoreDelete]);
+}
+
+

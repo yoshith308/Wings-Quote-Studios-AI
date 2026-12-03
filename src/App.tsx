@@ -11,6 +11,8 @@ import type {
   CurrencyCode,
   CursorAction,
   Customer,
+  DensityMode,
+  DocumentMode,
   EmailTemplate,
   NavTab,
   QrVerificationConfig,
@@ -20,11 +22,22 @@ import type {
   TemplatePreset,
   UserProfile,
 } from './types';
+import { getDensityCssVariables, normalizeDensityMode } from './utils/densityConfig';
 import {
   calculateQuotationTotals,
   createSafeId,
+  generateInvoiceNumber,
+  generateInvoicePoNumber,
+  generateNoticeNumber,
   generateQuoteNumber,
 } from './utils/calculations';
+import {
+  clampGlassTint,
+  computeGlassTintVariables,
+  loadLongTermWorkspaceConfig,
+  saveLongTermWorkspaceConfig,
+} from './utils/liquidGlassTokens';
+import { runLiquidMorph } from './utils/viewTransitionMorph';
 import {
   buildDefaultEmailTemplates,
   buildDefaultPresets,
@@ -50,6 +63,7 @@ import {
   loadLocalWorkspace,
   loadOfflineMutations,
   publishPublicQuoteSnapshot,
+  revokePublicQuoteSnapshot,
   saveLocalWorkspace,
   saveProfileToFirestore,
   upsertAssetToFirestore,
@@ -65,7 +79,8 @@ import type { BackupBundle } from './utils/cryptoBackup';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OnboardingFlow } from './components/OnboardingFlow';
 import { AuthScreen } from './components/AuthScreen';
-import { FloatingDock, TopHeader } from './components/FloatingDock';
+import { FloatingDock, NAV_ITEMS, TopHeader } from './components/FloatingDock';
+import { DetachedTabWindow } from './components/DetachedTabWindow';
 import { QuotationBuilder } from './components/QuotationBuilder';
 import { SavedQuotationsView } from './components/SavedQuotationsView';
 import { CatalogView } from './components/CatalogView';
@@ -78,10 +93,25 @@ import { PublicQuoteView } from './components/PublicQuoteView';
 import { AiAssistantOverlay } from './components/AiAssistantOverlay';
 import { LiquidGlassFilters } from './components/LiquidGlassFilters';
 import { LiquidGlassCaret } from './components/LiquidGlassCaret';
+import {
+  resolveAppRouteLock,
+  resolveDocumentMode,
+  resolveStrictPersistentShareId,
+  type PublicRouteKind,
+} from './utils/quoteShareState';
+import {
+  focusDetachedWindow,
+  moveDetachedWindow,
+  openOrFocusDetachedWindow,
+  reattachDetachedWindow,
+  type DetachedTabWindowState,
+} from './utils/tabDockEngine';
 
 const THEME_STORAGE_KEY = 'wings_theme_v1';
 const GLASS_MODE_KEY = 'wings_glass_mode_v1';
 const GLASS_OPACITY_KEY = 'wings_glass_opacity_v1';
+const GLASS_TINT_KEY = 'wings_glass_tint_v1';
+const DENSITY_MODE_KEY = 'wings_density_mode_v1';
 const ONBOARDING_KEY = 'wings_onboarding_seen_v1';
 const LOCAL_GUEST_UID = 'local_guest_workspace';
 
@@ -101,32 +131,93 @@ function createFreshQuotation(
   ownerId: string,
   profile: UserProfile,
   presets: TemplatePreset[],
-  existingCount: number,
-  rates: Record<CurrencyCode, number>
+  existingQuotes: Quotation[],
+  rates: Record<CurrencyCode, number>,
+  mode: DocumentMode = 'quotation'
 ): Quotation {
   const now = new Date();
   const valid = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
   const issueDate = now.toISOString().slice(0, 10);
   const validUntil = valid.toISOString().slice(0, 10);
-  const defaultPreset = presets.find((p) => p.isOfficial) || presets[0];
+
+  const longTermAll = loadLongTermWorkspaceConfig();
+  const longTerm = longTermAll[mode];
+
+  const modePreset =
+    (longTerm?.presetId ? presets.find((p) => p.id === longTerm.presetId) : undefined) ||
+    presets.find((p) => (p.config.documentMode || 'quotation') === mode && p.isOfficial) ||
+    presets.find((p) => (p.config.documentMode || 'quotation') === mode) ||
+    presets.find((p) => p.isOfficial) ||
+    presets[0];
+
   const currency: CurrencyCode = profile.defaultCurrency || 'LKR';
   const exchangeRate = rates[currency] || 1;
   const id = createSafeId('qt');
   const shareId = createSafeId('share');
 
+  const sameModeQuotes = existingQuotes.filter(
+    (q) => resolveDocumentMode(q.payload.documentMode, undefined, q) === mode
+  );
+  const existingNums = sameModeQuotes.map((q) => q.quoteNumber);
+  const existingPos = sameModeQuotes
+    .map((q) => q.payload.invoicePoNumber || q.payload.referencePoNumber || '')
+    .filter(Boolean);
+
+  const generatedNumber =
+    mode === 'invoice'
+      ? generateInvoiceNumber(sameModeQuotes.length, existingNums)
+      : mode === 'note'
+        ? generateNoticeNumber(sameModeQuotes.length, existingNums)
+        : generateQuoteNumber(sameModeQuotes.length, existingNums);
+
+  const generatedPo =
+    mode === 'invoice'
+      ? generateInvoicePoNumber(sameModeQuotes.length, existingPos)
+      : undefined;
+
+  const defaultTitle =
+    longTerm?.documentTitle ||
+    modePreset?.config.documentTitle ||
+    (mode === 'invoice' ? 'INVOICE' : mode === 'note' ? 'OFFICIAL NOTICE' : 'QUOTATION');
+
+  const defaultPaymentTerms =
+    longTerm?.paymentTerms ||
+    modePreset?.config.paymentTerms ||
+    (mode === 'invoice'
+      ? 'Payment due within 14 days of invoice date via wire transfer or cheque.'
+      : '50% advance upon order confirmation; balance due prior to dispatch.');
+
+  const defaultFooterDisclaimer =
+    longTerm?.footerDisclaimer ||
+    modePreset?.config.footerDisclaimer ||
+    profile.pdfBranding.customFooterText ||
+    (mode === 'note'
+      ? 'Issued by Wings Enterprises Management. Please retain this official notice for your records.'
+      : 'Prices quoted in Sri Lankan Rupees (LKR) unless converted above.');
+
+  const mergedOverrides = {
+    ...(longTerm?.presetOverrides || {}),
+    documentMode: mode,
+  };
+
   return {
     id,
     ownerId,
-    quoteNumber: generateQuoteNumber(existingCount + 1),
+    quoteNumber: generatedNumber,
     status: 'Draft',
     currency,
     exchangeRate,
-    presetId: defaultPreset?.id || 'preset_wings_official',
+    presetId: modePreset?.id || 'preset_wings_official',
     publicShareId: shareId,
     payload: {
-      title: defaultPreset?.config.documentTitle || 'QUOTATION',
+      documentMode: mode,
+      title: defaultTitle,
       issueDate,
       validUntil,
+      invoiceDueDate: mode === 'invoice' ? validUntil : undefined,
+      invoicePoNumber: generatedPo,
+      showPoNumberOnInvoice: mode === 'invoice' ? true : undefined,
+      showDueDateOnInvoice: mode === 'invoice' ? true : undefined,
       customerName: '',
       customerContact: '',
       customerEmail: '',
@@ -140,17 +231,16 @@ function createFreshQuotation(
       companyTaxNumber: profile.pdfBranding.taxNumber || profile.taxNumber,
       lineItems: [],
       taxRatePercent: 18,
-      vatEnabled: true,
+      vatEnabled: mode === 'quotation',
+      savedQuotationVatEnabled: true,
+      savedInvoiceVatEnabled: false,
       freightChargeLkr: 0,
       globalDiscountPercent: 0,
       notes: '',
-      paymentTerms:
-        defaultPreset?.config.paymentTerms ||
-        '50% advance upon order confirmation; balance due prior to dispatch.',
-      footerDisclaimer:
-        defaultPreset?.config.footerDisclaimer ||
-        profile.pdfBranding.customFooterText ||
-        'Prices quoted in Sri Lankan Rupees (LKR) unless converted above.',
+      noteSubject: mode === 'note' ? 'Official Notice — Wings Enterprises' : undefined,
+      noteBody: mode === 'note' ? '' : undefined,
+      paymentTerms: defaultPaymentTerms,
+      footerDisclaimer: defaultFooterDisclaimer,
       signature: {
         mode: 'none',
         drawnDataUrl: '',
@@ -159,14 +249,19 @@ function createFreshQuotation(
         signerTitle: profile.companyName || 'Wings Enterprises',
         transform: { ...DEFAULT_SIGNATURE_TRANSFORM },
       },
-      presetOverrides: {},
+      presetOverrides: mergedOverrides,
       auditLog: [
         {
           id: createSafeId('aud'),
           timestamp: now.toISOString(),
           actor: profile.displayName || 'Workspace User',
           action: 'Created',
-          detail: 'Initialized new A4 quotation workspace',
+          detail:
+            mode === 'invoice'
+              ? `Initialized isolated Invoice workspace (${generatedNumber})`
+              : mode === 'note'
+                ? `Initialized isolated Notice workspace (${generatedNumber})`
+                : `Initialized isolated Quotation workspace (${generatedNumber})`,
         },
       ],
     },
@@ -178,11 +273,18 @@ function createFreshQuotation(
 }
 
 function WingsAppContent() {
-  // Public QR Share route check (?quote=<shareId>)
-  const [publicShareId, setPublicShareId] = useState<string | null>(() => {
+  // Public QR Share route check (?quote=<shareId> or ?notice=<shareId>) with strict lock & isolation
+  const [publicRoute, setPublicRoute] = useState<{
+    shareId: string;
+    routeKind: PublicRouteKind;
+  } | null>(() => {
     if (typeof window === 'undefined') return null;
-    return new URLSearchParams(window.location.search).get('quote');
+    const lock = resolveAppRouteLock(window.location.search);
+    return lock.isPublicQuotePortal && lock.lockedShareId && lock.routeKind
+      ? { shareId: lock.lockedShareId, routeKind: lock.routeKind }
+      : null;
   });
+  const publicShareId = publicRoute?.shareId || null;
 
   const isAutostart = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -215,6 +317,26 @@ function WingsAppContent() {
       return 0.54;
     } catch {
       return 0.54;
+    }
+  });
+
+  const [glassTint, setGlassTint] = useState<number>(() => {
+    try {
+      const saved = parseFloat(localStorage.getItem(GLASS_TINT_KEY) || '');
+      if (!Number.isNaN(saved)) {
+        return clampGlassTint(saved);
+      }
+      return 0.35;
+    } catch {
+      return 0.35;
+    }
+  });
+
+  const [densityMode, setDensityMode] = useState<DensityMode>(() => {
+    try {
+      return normalizeDensityMode(localStorage.getItem(DENSITY_MODE_KEY));
+    } catch {
+      return 'comfortable';
     }
   });
 
@@ -276,6 +398,92 @@ function WingsAppContent() {
     }
   }, [glassOpacity]);
 
+  useEffect(() => {
+    const clamped = clampGlassTint(glassTint);
+    const rootStyle = document.documentElement.style;
+    const vars = computeGlassTintVariables(clamped, isDark);
+    (Object.entries(vars) as Array<[string, string]>).forEach(([key, value]) => {
+      rootStyle.setProperty(key, value);
+    });
+    try {
+      localStorage.setItem(GLASS_TINT_KEY, clamped.toFixed(2));
+    } catch {
+      // ignore
+    }
+  }, [glassTint, isDark]);
+
+  // Global iOS 27 pointer specular glow (--px/--py) & instant <100ms touch press illumination
+  useEffect(() => {
+    const SELECTOR = '.liquid-glass, .liquid-btn-primary, .liquid-btn-ghost, .lg-pressable';
+    let activePressedEl: HTMLElement | null = null;
+    let rafId = 0;
+
+    const handlePointerMove = (e: PointerEvent) => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const target = (e.target as HTMLElement | null)?.closest?.(SELECTOR) as HTMLElement | null;
+        if (!target) return;
+        const rect = target.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const px = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+        const py = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+        target.style.setProperty('--px', `${px.toFixed(1)}%`);
+        target.style.setProperty('--py', `${py.toFixed(1)}%`);
+      });
+    };
+
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = (e.target as HTMLElement | null)?.closest?.(SELECTOR) as HTMLElement | null;
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const px = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+        const py = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+        target.style.setProperty('--px', `${px.toFixed(1)}%`);
+        target.style.setProperty('--py', `${py.toFixed(1)}%`);
+      }
+      activePressedEl?.removeAttribute('data-lg-pressed');
+      target.setAttribute('data-lg-pressed', 'true');
+      activePressedEl = target;
+    };
+
+    const clearPressed = () => {
+      if (activePressedEl) {
+        activePressedEl.removeAttribute('data-lg-pressed');
+        activePressedEl = null;
+      }
+    };
+
+    document.addEventListener('pointermove', handlePointerMove, { passive: true });
+    document.addEventListener('pointerdown', handlePointerDown, { passive: true });
+    window.addEventListener('pointerup', clearPressed, { passive: true });
+    window.addEventListener('pointercancel', clearPressed, { passive: true });
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      document.removeEventListener('pointermove', handlePointerMove);
+      document.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('pointerup', clearPressed);
+      window.removeEventListener('pointercancel', clearPressed);
+    };
+  }, []);
+
+  useEffect(() => {
+    const normalized = normalizeDensityMode(densityMode);
+    const root = document.documentElement;
+    const vars = getDensityCssVariables(normalized);
+    (Object.entries(vars) as Array<[string, string]>).forEach(([key, value]) => {
+      root.style.setProperty(key, value);
+    });
+    root.dataset.density = normalized;
+    try {
+      localStorage.setItem(DENSITY_MODE_KEY, normalized);
+    } catch {
+      // ignore
+    }
+  }, [densityMode]);
+
   // Onboarding & Auth lifecycle
   const [authResolved, setAuthResolved] = useState<boolean>(isAutostart);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
@@ -328,10 +536,17 @@ function WingsAppContent() {
       LOCAL_GUEST_UID,
       defProfile,
       defPresets,
-      0,
-      DEFAULT_EXCHANGE_RATES_FROM_LKR
+      [],
+      DEFAULT_EXCHANGE_RATES_FROM_LKR,
+      'quotation'
     );
   });
+
+  const handleSelectTab = useCallback((nextTab: NavTab) => {
+    runLiquidMorph(() => {
+      setActiveTab(nextTab);
+    });
+  }, []);
 
   const notify = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
     setToast({ text, type });
@@ -362,13 +577,19 @@ function WingsAppContent() {
   }, []);
 
   useEffect(() => {
+    if (publicShareId) return;
     void refreshRates();
-  }, [refreshRates]);
+  }, [publicShareId, refreshRates]);
 
-  // Listen to browser back/forward for ?quote= changes
+  // Listen to browser back/forward for ?quote= or ?notice= changes with strict route lock
   useEffect(() => {
     const onPop = () => {
-      setPublicShareId(new URLSearchParams(window.location.search).get('quote'));
+      const lock = resolveAppRouteLock(window.location.search);
+      setPublicRoute(
+        lock.isPublicQuotePortal && lock.lockedShareId && lock.routeKind
+          ? { shareId: lock.lockedShareId, routeKind: lock.routeKind }
+          : null
+      );
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -400,8 +621,9 @@ function WingsAppContent() {
           saved.presets && saved.presets.length > 0
             ? saved.presets
             : buildDefaultPresets(LOCAL_GUEST_UID),
-          (saved.quotations || []).length,
-          ratesFromLkr
+          saved.quotations || [],
+          ratesFromLkr,
+          'quotation'
         )
       );
     } else {
@@ -415,17 +637,18 @@ function WingsAppContent() {
       setQuotations([]);
       setEmailTemplates(buildDefaultEmailTemplates(LOCAL_GUEST_UID));
       setActiveQuotation(
-        createFreshQuotation(LOCAL_GUEST_UID, freshProfile, freshPresets, 0, ratesFromLkr)
+        createFreshQuotation(LOCAL_GUEST_UID, freshProfile, freshPresets, [], ratesFromLkr, 'quotation')
       );
     }
     setLocalSessionActive(true);
   }, [ratesFromLkr]);
 
   useEffect(() => {
+    if (publicShareId) return;
     if (isAutostart) {
       initializeLocalWorkspace();
     }
-  }, [isAutostart, initializeLocalWorkspace]);
+  }, [isAutostart, initializeLocalWorkspace, publicShareId]);
 
   // Persist local guest workspace automatically
   useEffect(() => {
@@ -458,6 +681,7 @@ function WingsAppContent() {
 
   // Centralized WorkspaceDataManager handling AuthStateChanged, token hydration & strict cache clearing
   useEffect(() => {
+    if (publicShareId) return;
     const manager = new WorkspaceDataManager();
     dataManagerRef.current = manager;
     let hydrateTimer: number | null = null;
@@ -476,7 +700,7 @@ function WingsAppContent() {
           setPresets(cleanPresets);
           setEmailTemplates(buildDefaultEmailTemplates(LOCAL_GUEST_UID));
           setActiveQuotation(
-            createFreshQuotation(LOCAL_GUEST_UID, cleanProfile, cleanPresets, 0, ratesRef.current)
+            createFreshQuotation(LOCAL_GUEST_UID, cleanProfile, cleanPresets, [], ratesRef.current, 'quotation')
           );
         }
         setIsAuthenticated(false);
@@ -496,7 +720,7 @@ function WingsAppContent() {
         setEmailTemplates(buildDefaultEmailTemplates(user.uid));
         setPendingOfflineCount(loadOfflineMutations(user.uid).length);
         setActiveQuotation(
-          createFreshQuotation(user.uid, ensuredProfile, initialPresets, 0, ratesRef.current)
+          createFreshQuotation(user.uid, ensuredProfile, initialPresets, [], ratesRef.current, 'quotation')
         );
       },
       onProfile: (p) => setProfile(p),
@@ -523,7 +747,7 @@ function WingsAppContent() {
       stop();
       dataManagerRef.current = null;
     };
-  }, [notify]);
+  }, [notify, publicShareId]);
 
   const ownerId = isAuthenticated ? profile.uid : LOCAL_GUEST_UID;
 
@@ -558,20 +782,37 @@ function WingsAppContent() {
     [profile.displayName]
   );
 
-  // Save Quotation (persists to Firestore or Local Workspace & updates Saved Quotations immediately)
+  // Save Quotation (persists to Firestore or Local Workspace & strictly preserves existing shareId/QR URL within the same workspace)
   const handleSaveQuotation = useCallback(
     async (quoteToSave: Quotation) => {
       const totals = calculateQuotationTotals(quoteToSave.payload, quoteToSave.exchangeRate);
       const now = new Date().toISOString();
-      const exists = quotations.some((q) => q.id === quoteToSave.id);
+      const savedMode = resolveDocumentMode(quoteToSave.payload.documentMode, undefined, quoteToSave);
+      const matchedById = quotations.find((q) => q.id === quoteToSave.id);
+      const matchedMode = matchedById
+        ? resolveDocumentMode(matchedById.payload.documentMode, undefined, matchedById)
+        : null;
+      const isCrossWorkspaceCollision = Boolean(matchedById && matchedMode !== savedMode);
+      const existingSaved = isCrossWorkspaceCollision ? undefined : matchedById;
+      const exists = Boolean(existingSaved);
+      const resolvedId = isCrossWorkspaceCollision
+        ? createSafeId(savedMode === 'invoice' ? 'inv' : savedMode === 'note' ? 'ntc' : 'quote')
+        : quoteToSave.id;
+      const persistentShareId = resolveStrictPersistentShareId({
+        existingSavedShareId: existingSaved?.publicShareId,
+        currentShareId: isCrossWorkspaceCollision ? undefined : quoteToSave.publicShareId,
+        isExistingSavedQuotation: exists,
+        generateId: () => createSafeId('share'),
+      });
       const normalized: Quotation = {
         ...quoteToSave,
+        id: resolvedId,
         ownerId,
-        publicShareId: quoteToSave.publicShareId || createSafeId('share'),
+        publicShareId: persistentShareId,
         grandTotal: totals.grandTotalDisplay,
         grandTotalLkr: totals.grandTotalLkr,
         updatedAt: now,
-        createdAt: exists ? quoteToSave.createdAt : now,
+        createdAt: exists ? existingSaved!.createdAt : now,
       };
 
       setActiveQuotation(normalized);
@@ -584,7 +825,7 @@ function WingsAppContent() {
         await upsertQuotationToFirestore(ownerId, normalized, !exists);
       }
 
-      // Also keep public snapshot fresh if it already has a shareId
+      // Keep the public snapshot synchronized in-place under the exact persistent shareId
       const matchedPreset =
         presets.find((p) => p.id === normalized.presetId) ||
         presets.find((p) => p.isOfficial) ||
@@ -600,23 +841,44 @@ function WingsAppContent() {
             verificationConfig: profile.qrVerificationConfig,
             updatedAt: now,
           },
-          isAuthenticated
+          isAuthenticated,
+          exists
         ).catch(() => {});
       }
 
-      notify(`Saved quotation ${normalized.quoteNumber}`);
+      // Permanently persist workspace preset & text edits in long-term config
+      saveLongTermWorkspaceConfig(savedMode, {
+        presetId: normalized.presetId,
+        documentTitle: normalized.payload.title,
+        paymentTerms: normalized.payload.paymentTerms,
+        footerDisclaimer: normalized.payload.footerDisclaimer,
+        presetOverrides: normalized.payload.presetOverrides
+          ? { ...normalized.payload.presetOverrides }
+          : undefined,
+      });
+
+      const savedKind =
+        savedMode === 'invoice' ? 'invoice' : savedMode === 'note' ? 'notice' : 'quotation';
+      notify(`Saved ${savedKind} ${normalized.quoteNumber}`);
     },
     [isAuthenticated, notify, ownerId, presets, profile.qrVerificationConfig, quotations]
   );
 
-  // Publish public QR snapshot & return clean PublishPublicQuoteResult (zero raw permission errors!)
+  // Publish public QR snapshot & strictly preserve existing quotation's shareId across edits
   const handlePublishPublicQr = useCallback(
     async (
       quote: Quotation,
       preset: TemplatePreset,
       overrideQrConfig?: QrVerificationConfig
     ): Promise<PublishPublicQuoteResult> => {
-      const shareId = quote.publicShareId || createSafeId('share');
+      const existingSaved = quotations.find((q) => q.id === quote.id);
+      const exists = Boolean(existingSaved);
+      const shareId = resolveStrictPersistentShareId({
+        existingSavedShareId: existingSaved?.publicShareId,
+        currentShareId: quote.publicShareId,
+        isExistingSavedQuotation: exists,
+        generateId: () => createSafeId('share'),
+      });
       const totals = calculateQuotationTotals(quote.payload, quote.exchangeRate);
       const now = new Date().toISOString();
       const effectiveQrConfig = overrideQrConfig || profile.qrVerificationConfig;
@@ -629,7 +891,6 @@ function WingsAppContent() {
         updatedAt: now,
       };
 
-      const exists = quotations.some((q) => q.id === normalized.id);
       setActiveQuotation(normalized);
       setQuotations((prev) => [normalized, ...prev.filter((q) => q.id !== normalized.id)]);
 
@@ -655,14 +916,15 @@ function WingsAppContent() {
           quoteData: normalized,
           presetData: preset,
           verificationConfig: effectiveQrConfig,
-          createdAt: now,
+          createdAt: exists ? existingSaved!.createdAt : now,
           updatedAt: now,
         },
-        isAuthenticated
+        isAuthenticated,
+        exists
       );
 
-      // If a fresh shareId was minted to avoid collision, update local & cloud quotation pointer
-      if (publishResult.shareId !== shareId) {
+      // Only adopt a fresh shareId on first publish if collision occurred; existing quotes keep their permanent URL
+      if (!exists && publishResult.shareId !== shareId) {
         const syncedQuote: Quotation = { ...normalized, publicShareId: publishResult.shareId };
         setActiveQuotation(syncedQuote);
         setQuotations((prev) => [syncedQuote, ...prev.filter((q) => q.id !== syncedQuote.id)]);
@@ -745,11 +1007,18 @@ function WingsAppContent() {
     return () => window.removeEventListener('online', onOnline);
   }, [handleFlushOfflineQueue, isAuthenticated, ownerId]);
 
-  const openPublicPreview = useCallback((shareId: string) => {
-    const url = `${window.location.pathname}?quote=${encodeURIComponent(shareId)}`;
-    window.history.pushState({}, '', url);
-    setPublicShareId(shareId);
-  }, []);
+  const openPublicPreview = useCallback(
+    (shareId: string, documentMode: DocumentMode = 'quotation') => {
+      const routeKind: PublicRouteKind =
+        documentMode === 'invoice' ? 'invoice' : documentMode === 'note' ? 'notice' : 'quote';
+      const param =
+        routeKind === 'invoice' ? 'invoice' : routeKind === 'notice' ? 'notice' : 'quote';
+      const url = `${window.location.pathname}?${param}=${encodeURIComponent(shareId)}`;
+      window.history.pushState({}, '', url);
+      setPublicRoute({ shareId, routeKind });
+    },
+    []
+  );
 
   // Catalog CRUD with live propagation to active & draft quotations
   const handleSaveCatalogItem = useCallback(
@@ -1036,6 +1305,18 @@ function WingsAppContent() {
       if (isAuthenticated) {
         await upsertPresetToFirestore(ownerId, normalized, isNew);
       }
+      const presetMode: DocumentMode =
+        normalized.config.documentMode === 'invoice'
+          ? 'invoice'
+          : normalized.config.documentMode === 'note'
+            ? 'note'
+            : 'quotation';
+      saveLongTermWorkspaceConfig(presetMode, {
+        presetId: normalized.id,
+        documentTitle: normalized.config.documentTitle,
+        paymentTerms: normalized.config.paymentTerms,
+        footerDisclaimer: normalized.config.footerDisclaimer,
+      });
       notify(isNew ? `Saved preset "${normalized.name}"` : `Updated preset "${normalized.name}"`);
     },
     [isAuthenticated, notify, ownerId]
@@ -1123,22 +1404,57 @@ function WingsAppContent() {
     [isAuthenticated, notify, profile]
   );
 
-  // Saved Quotations Actions
-  const handleNewQuotation = useCallback(() => {
-    const fresh = createFreshQuotation(ownerId, profile, presets, quotations.length, ratesFromLkr);
-    setActiveQuotation(fresh);
-    setActiveTab('builder');
-  }, [ownerId, presets, profile, quotations.length, ratesFromLkr]);
+  // Saved Quotations / Invoices / Notices Actions (3 isolated workspaces)
+  const handleNewQuotation = useCallback(
+    (mode: DocumentMode = 'quotation') => {
+      const fresh = createFreshQuotation(
+        ownerId,
+        profile,
+        presets,
+        quotations,
+        ratesFromLkr,
+        mode
+      );
+      runLiquidMorph(() => {
+        setActiveQuotation(fresh);
+        setActiveTab('builder');
+      });
+    },
+    [ownerId, presets, profile, quotations, ratesFromLkr]
+  );
 
   const handleDuplicateQuotation = useCallback(
     async (quote: Quotation) => {
       const now = new Date().toISOString();
+      const mode = resolveDocumentMode(quote.payload.documentMode, undefined, quote);
+      const sameMode = quotations.filter(
+        (q) => resolveDocumentMode(q.payload.documentMode, undefined, q) === mode
+      );
+      const existingNums = sameMode.map((q) => q.quoteNumber);
+      const existingPos = sameMode
+        .map((q) => q.payload.invoicePoNumber || q.payload.referencePoNumber || '')
+        .filter(Boolean);
+      const nextNum =
+        mode === 'invoice'
+          ? generateInvoiceNumber(sameMode.length, existingNums)
+          : mode === 'note'
+            ? generateNoticeNumber(sameMode.length, existingNums)
+            : generateQuoteNumber(sameMode.length, existingNums);
+      const nextPo =
+        mode === 'invoice'
+          ? generateInvoicePoNumber(sameMode.length, existingPos)
+          : quote.payload.invoicePoNumber;
       const dup: Quotation = {
         ...quote,
         id: createSafeId('qt'),
         publicShareId: createSafeId('share'),
-        quoteNumber: generateQuoteNumber(quotations.length + 1),
+        quoteNumber: nextNum,
         status: 'Draft',
+        payload: {
+          ...quote.payload,
+          documentMode: mode,
+          invoicePoNumber: nextPo,
+        },
         createdAt: now,
         updatedAt: now,
       };
@@ -1148,7 +1464,7 @@ function WingsAppContent() {
       }
       notify(`Duplicated as ${dup.quoteNumber}`);
     },
-    [isAuthenticated, notify, ownerId, quotations.length]
+    [isAuthenticated, notify, ownerId, quotations]
   );
 
   const handleUpdateQuotationStatus = useCallback(
@@ -1169,13 +1485,24 @@ function WingsAppContent() {
 
   const handleDeleteQuotation = useCallback(
     async (quoteId: string) => {
+      const target = quotations.find((q) => q.id === quoteId);
+      const mode = target?.payload?.documentMode;
       setQuotations((prev) => prev.filter((q) => q.id !== quoteId));
+      if (target?.publicShareId) {
+        await revokePublicQuoteSnapshot(target.publicShareId, isAuthenticated);
+      }
       if (isAuthenticated) {
         await deleteQuotationFromFirestore(ownerId, quoteId);
       }
-      notify('Deleted saved quotation');
+      notify(
+        mode === 'invoice'
+          ? 'Deleted saved invoice & revoked public link'
+          : mode === 'note'
+            ? 'Deleted saved notice & revoked public link'
+            : 'Deleted saved quotation & revoked public link'
+      );
     },
-    [isAuthenticated, notify, ownerId]
+    [isAuthenticated, notify, ownerId, quotations]
   );
 
   // Encrypted Backup Export / Restore
@@ -1348,6 +1675,51 @@ function WingsAppContent() {
     []
   );
 
+  // Detachable floating Liquid Glass tab windows (fixed bottom pill dock stays strictly anchored)
+  const [detachedWindows, setDetachedWindows] = useState<DetachedTabWindowState[]>([]);
+  const [magneticDockHover, setMagneticDockHover] = useState(false);
+
+  const handleDetachTab = useCallback(
+    (tab: NavTab, dropX: number, dropY: number) => {
+      setDetachedWindows((prev) =>
+        openOrFocusDetachedWindow(
+          prev,
+          tab,
+          dropX,
+          dropY,
+          window.innerWidth,
+          window.innerHeight
+        )
+      );
+      const navItem = NAV_ITEMS.find((item) => item.id === tab);
+      notify(`Detached ${navItem?.label || tab} into floating Liquid Glass view`);
+    },
+    [notify]
+  );
+
+  const handleFocusDetachedWindow = useCallback((tab: NavTab) => {
+    setDetachedWindows((prev) => focusDetachedWindow(prev, tab));
+  }, []);
+
+  const handleMoveDetachedWindow = useCallback((tab: NavTab, x: number, y: number) => {
+    setDetachedWindows((prev) =>
+      moveDetachedWindow(prev, tab, x, y, window.innerWidth, window.innerHeight)
+    );
+  }, []);
+
+  const handleReattachWindow = useCallback(
+    (tab: NavTab, activateInMain = false) => {
+      setDetachedWindows((prev) => reattachDetachedWindow(prev, tab));
+      setMagneticDockHover(false);
+      if (activateInMain) {
+        setActiveTab(tab);
+      }
+      const navItem = NAV_ITEMS.find((item) => item.id === tab);
+      notify(`Re-attached ${navItem?.label || tab} to main workspace`);
+    },
+    [notify]
+  );
+
   const handleSignOut = useCallback(async () => {
     if (isAuthenticated) {
       await signOutAccount();
@@ -1355,6 +1727,7 @@ function WingsAppContent() {
     clearPrivateLocalCaches();
     setLocalSessionActive(false);
     setIsAuthenticated(false);
+    setDetachedWindows([]);
     setItems([]);
     setCustomers([]);
     setAssets([]);
@@ -1364,19 +1737,20 @@ function WingsAppContent() {
     setProfile(cleanProfile);
     setPresets(cleanPresets);
     setActiveQuotation(
-      createFreshQuotation(LOCAL_GUEST_UID, cleanProfile, cleanPresets, 0, ratesFromLkr)
+      createFreshQuotation(LOCAL_GUEST_UID, cleanProfile, cleanPresets, [], ratesFromLkr, 'quotation')
     );
     notify('Signed out and cleared local account caches');
   }, [isAuthenticated, notify, ratesFromLkr]);
 
-  // 1. Public Read-Only QR Verification Website (no auth required & no back-to-workspace option!)
-  if (publicShareId) {
+  // 1. Public Read-Only QR Verification Website (strictly isolated ?quote= vs ?notice=, zero back-to-workspace option)
+  if (publicRoute) {
     return (
       <>
         <LiquidGlassFilters />
         <LiquidGlassCaret />
         <PublicQuoteView
-          shareId={publicShareId}
+          shareId={publicRoute.shareId}
+          routeKind={publicRoute.routeKind}
           isDark={isDark}
           onToggleTheme={() => setIsDark((d) => !d)}
         />
@@ -1440,42 +1814,11 @@ function WingsAppContent() {
     );
   }
 
-  // 4. Main Authenticated / Clean Local Workspace
-  return (
-    <div className="min-h-screen liquid-canvas text-slate-900 dark:text-slate-100 pb-28">
-      <LiquidGlassFilters />
-      <LiquidGlassCaret />
-      {!isPrintPreview && (
-        <TopHeader
-          activeTab={activeTab}
-          onSelectTab={setActiveTab}
-          isDark={isDark}
-          onToggleTheme={() => setIsDark((d) => !d)}
-          profile={profile}
-          aiOpen={aiOpen}
-          onToggleAi={() => setAiOpen((v) => !v)}
-        />
-      )}
-
-      {/* Subtle Liquid Glass Toast */}
-      {toast && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[70] pointer-events-none max-w-[92vw]">
-          <div
-            role="status"
-            className="liquid-glass-strong pointer-events-auto px-4 py-2.5 rounded-2xl inline-flex items-center gap-2 text-xs font-medium shadow-xl whitespace-nowrap"
-          >
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            ) : (
-              <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
-            )}
-            <span className="text-slate-900 dark:text-white">{toast.text}</span>
-          </div>
-        </div>
-      )}
-
-      <main className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-3">
-        {activeTab === 'builder' && (
+  // Shared workspace view renderer for both main canvas and detached floating windows
+  const renderWorkspaceView = (tab: NavTab) => {
+    switch (tab) {
+      case 'builder':
+        return (
           <QuotationBuilder
             quotation={activeQuotation}
             onChangeQuotation={handleChangeQuotation}
@@ -1484,6 +1827,7 @@ function WingsAppContent() {
             onSaveQrVerificationConfig={handleSaveQrVerificationConfig}
             onOpenPublicPreview={openPublicPreview}
             presets={presets}
+            savedQuotations={quotations}
             customers={customers}
             catalogItems={items}
             assets={assets}
@@ -1508,9 +1852,10 @@ function WingsAppContent() {
             externalModalTrigger={builderModalTrigger}
             onClearModalTrigger={() => setBuilderModalTrigger(null)}
           />
-        )}
+        );
 
-        {activeTab === 'quotations' && (
+      case 'quotations':
+        return (
           <SavedQuotationsView
             quotations={quotations}
             presets={presets}
@@ -1531,18 +1876,20 @@ function WingsAppContent() {
             }}
             onOpenPublicQuote={openPublicPreview}
           />
-        )}
+        );
 
-        {activeTab === 'catalog' && (
+      case 'catalog':
+        return (
           <CatalogView
             items={items}
             onSaveItem={handleSaveCatalogItem}
             onSoftDeleteItem={handleSoftDeleteItem}
             onAddToQuotation={(item) => handleAddItemToQuotation(item, 1)}
           />
-        )}
+        );
 
-        {activeTab === 'crm' && (
+      case 'crm':
+        return (
           <CrmView
             customers={customers}
             quotations={quotations}
@@ -1553,9 +1900,10 @@ function WingsAppContent() {
             onDeleteCustomer={handleDeleteCustomer}
             onAutoFillQuote={handleAutoFillCustomer}
           />
-        )}
+        );
 
-        {activeTab === 'presets' && (
+      case 'presets':
+        return (
           <PresetsStudioView
             presets={presets}
             assets={assets}
@@ -1566,25 +1914,69 @@ function WingsAppContent() {
             onSavePreset={handleSavePreset}
             onDeletePreset={handleDeletePreset}
             onApplyPresetToBuilder={(presetId) => {
+              const chosen = presets.find((p) => p.id === presetId);
+              const nextMode: DocumentMode =
+                chosen?.config.documentMode === 'invoice'
+                  ? 'invoice'
+                  : chosen?.config.documentMode === 'note'
+                    ? 'note'
+                    : 'quotation';
               setActiveQuotation((prev) => ({
                 ...prev,
                 presetId,
+                payload: {
+                  ...prev.payload,
+                  documentMode: nextMode,
+                  vatEnabled:
+                    nextMode === 'invoice'
+                      ? (prev.payload.savedInvoiceVatEnabled ?? false)
+                      : nextMode === 'quotation'
+                        ? (prev.payload.savedQuotationVatEnabled ?? true)
+                        : prev.payload.vatEnabled,
+                  title:
+                    nextMode === 'invoice'
+                      ? chosen?.config.documentTitle || 'INVOICE'
+                      : nextMode === 'note'
+                        ? chosen?.config.documentTitle || 'OFFICIAL NOTICE'
+                        : chosen?.config.documentTitle || 'QUOTATION',
+                  presetOverrides: {
+                    ...(prev.payload.presetOverrides || {}),
+                    documentMode: nextMode,
+                  },
+                },
                 updatedAt: new Date().toISOString(),
               }));
-              setActiveTab('builder');
-              notify('Applied template preset to Quotation Builder');
+              saveLongTermWorkspaceConfig(nextMode, {
+                presetId,
+                documentTitle:
+                  nextMode === 'invoice'
+                    ? chosen?.config.documentTitle || 'INVOICE'
+                    : nextMode === 'note'
+                      ? chosen?.config.documentTitle || 'OFFICIAL NOTICE'
+                      : chosen?.config.documentTitle || 'QUOTATION',
+                paymentTerms: chosen?.config.paymentTerms,
+                footerDisclaimer: chosen?.config.footerDisclaimer,
+              });
+              handleSelectTab('builder');
+              notify(
+                nextMode === 'invoice'
+                  ? 'Applied Invoice preset & opened Invoice Workspace'
+                  : nextMode === 'note'
+                    ? 'Applied Notice preset & opened Notice Workspace'
+                    : 'Applied template preset to Quotation Builder'
+              );
             }}
             onAddAsset={handleAddAsset}
             onDeleteAsset={handleDeleteAsset}
             onSaveQrVerificationConfig={handleSaveQrVerificationConfig}
           />
-        )}
+        );
 
-        {activeTab === 'analytics' && (
-          <AnalyticsView quotations={quotations} items={items} customers={customers} />
-        )}
+      case 'analytics':
+        return <AnalyticsView quotations={quotations} items={items} customers={customers} />;
 
-        {activeTab === 'studio3d' && (
+      case 'studio3d':
+        return (
           <Studio3DView
             currency={activeQuotation.currency}
             exchangeRate={activeQuotation.exchangeRate || 1}
@@ -1595,27 +1987,34 @@ function WingsAppContent() {
                 sku: configured.sku,
                 description: configured.description,
                 quantity: configured.quantity,
-                unit: 'Pair',
+                unit: configured.unit || 'Pair',
                 unitMultiplier: 1,
                 unitPriceLkr: configured.unitPriceLkr,
                 discountPercent: 0,
                 imageDataUrl: configured.imageDataUrl,
               };
-              setActiveQuotation((prev) => ({
-                ...prev,
-                payload: {
+              setActiveQuotation((prev) => {
+                const nextPayload = {
                   ...prev.payload,
                   lineItems: [...prev.payload.lineItems, newItem],
-                },
-                updatedAt: new Date().toISOString(),
-              }));
+                };
+                const totals = calculateQuotationTotals(nextPayload, prev.exchangeRate);
+                return {
+                  ...prev,
+                  payload: nextPayload,
+                  grandTotal: totals.grandTotalDisplay,
+                  grandTotalLkr: totals.grandTotalLkr,
+                  updatedAt: new Date().toISOString(),
+                };
+              });
               setActiveTab('builder');
               notify(`Added ${configured.name} from 3D Studio to quotation`);
             }}
           />
-        )}
+        );
 
-        {activeTab === 'settings' && (
+      case 'settings':
+        return (
           <SettingsView
             profile={profile}
             isAuthenticated={isAuthenticated}
@@ -1625,9 +2024,14 @@ function WingsAppContent() {
             onChangeGlassMode={(mode) => {
               setGlassMode(mode);
               setGlassOpacity(mode === 'tinted' ? 0.86 : 0.62);
+              setGlassTint(mode === 'tinted' ? 0.85 : 0.25);
             }}
             glassOpacity={glassOpacity}
             onChangeGlassOpacity={setGlassOpacity}
+            glassTint={glassTint}
+            onChangeGlassTint={setGlassTint}
+            densityMode={densityMode}
+            onChangeDensityMode={setDensityMode}
             pendingOfflineCount={pendingOfflineCount}
             onFlushOfflineQueue={handleFlushOfflineQueue}
             onSaveProfile={handleSaveProfile}
@@ -1636,18 +2040,81 @@ function WingsAppContent() {
             onExportBackupBundle={handleExportBackupBundle}
             onRestoreBackupBundle={handleRestoreBackupBundle}
           />
-        )}
+        );
+    }
+  };
+
+  // 4. Main Authenticated / Clean Local Workspace
+  return (
+    <div className="min-h-screen liquid-canvas text-slate-900 dark:text-slate-100 pb-28">
+      <LiquidGlassFilters />
+      <LiquidGlassCaret />
+      {!isPrintPreview && (
+        <TopHeader
+          activeTab={activeTab}
+          onSelectTab={handleSelectTab}
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((d) => !d)}
+          profile={profile}
+          aiOpen={aiOpen}
+          onToggleAi={() => setAiOpen((v) => !v)}
+        />
+      )}
+
+      {/* Subtle Liquid Glass Toast */}
+      {toast && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[90] pointer-events-none max-w-[92vw]">
+          <div
+            role="status"
+            className="liquid-glass-strong pointer-events-auto px-4 py-2.5 rounded-2xl inline-flex items-center gap-2 text-xs font-medium shadow-xl whitespace-nowrap"
+          >
+            {toast.type === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+            )}
+            <span className="text-slate-900 dark:text-white">{toast.text}</span>
+          </div>
+        </div>
+      )}
+
+      <main className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-3">
+        {renderWorkspaceView(activeTab)}
       </main>
+
+      {/* Detached Floating Liquid Glass Tab Views */}
+      {!isPrintPreview &&
+        detachedWindows.map((win) => {
+          const navMeta = NAV_ITEMS.find((item) => item.id === win.id);
+          if (!navMeta) return null;
+          return (
+            <DetachedTabWindow
+              key={win.id}
+              win={win}
+              title={navMeta.label}
+              icon={navMeta.icon}
+              onFocus={handleFocusDetachedWindow}
+              onMove={handleMoveDetachedWindow}
+              onReattach={handleReattachWindow}
+              onMagneticHoverChange={setMagneticDockHover}
+            >
+              {renderWorkspaceView(win.id)}
+            </DetachedTabWindow>
+          );
+        })}
 
       {!isPrintPreview && (
         <FloatingDock
           activeTab={activeTab}
-          onSelectTab={setActiveTab}
+          onSelectTab={handleSelectTab}
           badges={{
             quotations: quotations.length || undefined,
             catalog: items.filter((i) => !i.deleted).length || undefined,
             crm: customers.length || undefined,
           }}
+          detachedTabs={detachedWindows.map((w) => w.id)}
+          onDetachTab={handleDetachTab}
+          magneticReattachActive={magneticDockHover}
         />
       )}
 

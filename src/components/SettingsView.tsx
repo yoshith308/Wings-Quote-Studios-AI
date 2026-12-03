@@ -14,8 +14,10 @@ import {
   RefreshCw,
   GitMerge,
   RotateCcw,
+  LayoutGrid,
 } from 'lucide-react';
-import type { ConflictStrategy, CurrencyCode, UserProfile } from '../types';
+import type { ConflictStrategy, CurrencyCode, DensityMode, UserProfile } from '../types';
+import { DENSITY_MODES } from '../utils/densityConfig';
 import { CURRENCY_META } from '../utils/calculations';
 import {
   decryptBackupBundle,
@@ -25,6 +27,7 @@ import {
 import { LiquidSelect } from './LiquidSelect';
 import { LiquidSlider } from './LiquidSlider';
 import { LiquidToggleSwitch } from './LiquidToggleSwitch';
+import { LiquidInfoTip } from './LiquidInfoTip';
 
 interface SettingsViewProps {
   profile: UserProfile;
@@ -35,6 +38,10 @@ interface SettingsViewProps {
   onChangeGlassMode: (mode: 'clear' | 'tinted') => void;
   glassOpacity: number;
   onChangeGlassOpacity: (opacity: number) => void;
+  glassTint?: number;
+  onChangeGlassTint?: (tint: number) => void;
+  densityMode: DensityMode;
+  onChangeDensityMode: (mode: DensityMode) => void;
   pendingOfflineCount: number;
   onFlushOfflineQueue: () => Promise<void>;
   onSaveProfile: (updated: UserProfile) => Promise<void>;
@@ -53,6 +60,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onChangeGlassMode,
   glassOpacity,
   onChangeGlassOpacity,
+  glassTint = 0.35,
+  onChangeGlassTint,
+  densityMode,
+  onChangeDensityMode,
   pendingOfflineCount,
   onFlushOfflineQueue,
   onSaveProfile,
@@ -444,6 +455,70 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </form>
 
+      {/* Workspace Density Mode (Compact / Comfortable / Spacious) */}
+      <div
+        data-testid="settings-density-card"
+        className="liquid-glass rounded-[28px] p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-slate-900 dark:text-white">
+            <LayoutGrid className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <h2 className="text-base font-display font-bold">
+              Workspace Density Mode
+            </h2>
+            <LiquidInfoTip
+              title="Dynamic Workspace Spacing Tokens"
+              content="Switches container padding, card padding, toolbar margins, and grid gaps across the Quotation, Invoice, and Notice Builder using global CSS variables."
+            />
+          </div>
+          <span
+            data-testid="density-active-tokens"
+            className="text-[11px] font-mono-num px-3 py-1 rounded-full bg-white/60 dark:bg-slate-800/70 text-slate-700 dark:text-sky-200 border border-white/80 dark:border-sky-200/20"
+          >
+            Pad {DENSITY_MODES[densityMode].cssVars['--ws-container-pad']} · Gap{' '}
+            {DENSITY_MODES[densityMode].cssVars['--ws-grid-gap']}
+          </span>
+        </div>
+
+        <p className="text-xs text-slate-600 dark:text-slate-300">
+          Choose how compact or spacious panels, controls, and containers appear across the Builder workspace.
+        </p>
+
+        <div
+          role="radiogroup"
+          aria-label="Workspace Density Mode"
+          className="grid sm:grid-cols-3 gap-3 p-1.5 rounded-[24px] bg-white/40 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15"
+        >
+          {(['compact', 'comfortable', 'spacious'] as DensityMode[]).map((mode) => {
+            const meta = DENSITY_MODES[mode];
+            const active = densityMode === mode;
+            return (
+              <button
+                key={mode}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                data-testid={`density-mode-${mode}`}
+                onClick={() => onChangeDensityMode(mode)}
+                className={`p-3.5 rounded-[18px] text-left transition-all cursor-pointer border ${
+                  active
+                    ? 'liquid-seg-active border-white/95 dark:border-sky-200/35 text-slate-900 dark:text-white shadow-[0_8px_22px_rgba(14,165,233,0.14)]'
+                    : 'bg-transparent border-transparent hover:bg-white/45 dark:hover:bg-white/5 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-display font-bold">{meta.label}</p>
+                  <span className="text-[10px] font-mono-num opacity-75">
+                    {meta.cssVars['--ws-container-pad']}
+                  </span>
+                </div>
+                <p className="text-[11px] opacity-75 mt-0.5 leading-snug">{meta.tagline}</p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Liquid Glass Optics + Offline Sync & Conflict Resolution */}
       <div className="grid lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-6 liquid-glass rounded-[28px] p-6 space-y-5">
@@ -453,22 +528,86 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <h2 className="text-base font-display font-bold">
                 Liquid Glass Optics &amp; Global Opacity
               </h2>
+              <LiquidInfoTip
+                title="Production-Safe Liquid Glass Optics"
+                content="Adjusts precomputed frosted alpha tokens across all panels, floating bars, calendars, and menus in both Light and Dark Liquid Glass themes."
+              />
             </div>
             <button
               type="button"
               onClick={() => {
                 onChangeGlassMode('clear');
                 onChangeGlassOpacity(0.54);
+                onChangeGlassTint?.(0.35);
               }}
-              className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+              className="liquid-btn-ghost lg-pressable px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" />
               <span>Reset</span>
             </button>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            Fine-tune global Liquid Glass surface transparency (<code className="font-mono-num">--glass-opacity</code>) across every panel, floating bar, dropdown, and card in real time.
+            Control the iOS 27 <code className="font-mono-num">--glass-tint</code> slider (<code className="font-mono-num">0</code> Ultra Clear → <code className="font-mono-num">1</code> Fully Tinted) and global surface opacity across every card, floating dock, sheet, and menu.
           </p>
+
+          {/* iOS 27 --glass-tint Slider (0 Ultra Clear -> 1 Fully Tinted) */}
+          <div
+            data-testid="settings-glass-tint-card"
+            className="rounded-2xl p-4 bg-white/40 dark:bg-slate-900/40 border border-white/75 dark:border-sky-200/15 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="settings-glass-tint-slider"
+                className="text-xs font-semibold text-slate-800 dark:text-slate-100"
+              >
+                iOS 27 Liquid Glass Tint (<code className="font-mono-num">--glass-tint</code>)
+              </label>
+              <span
+                data-testid="settings-glass-tint-value"
+                className="text-[11px] font-mono-num font-bold text-sky-700 dark:text-sky-300"
+              >
+                {glassTint.toFixed(2)} · {glassTint <= 0.15 ? 'Ultra Clear' : glassTint >= 0.7 ? 'Tinted' : 'Balanced'}
+              </span>
+            </div>
+            <input
+              id="settings-glass-tint-slider"
+              data-testid="settings-glass-tint-slider"
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={glassTint}
+              aria-label="iOS 27 Liquid Glass Tint"
+              onChange={(e) => onChangeGlassTint?.(Number(e.target.value))}
+              className="w-full accent-sky-600 cursor-pointer"
+            />
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              {(
+                [
+                  [0.0, 'Ultra Clear (0.0)'],
+                  [0.35, 'iOS 27 Crystal (0.35)'],
+                  [0.85, 'Tinted Glass (0.85)'],
+                ] as const
+              ).map(([presetTint, presetLabel]) => {
+                const active = Math.abs(glassTint - presetTint) <= 0.04;
+                return (
+                  <button
+                    key={presetLabel}
+                    type="button"
+                    data-testid={`settings-glass-tint-preset-${presetTint}`}
+                    onClick={() => onChangeGlassTint?.(presetTint)}
+                    className={`lg-pressable px-3 py-1.5 rounded-full text-[11px] font-semibold cursor-pointer transition-all border ${
+                      active
+                        ? 'liquid-seg-active text-slate-900 dark:text-white border-white/80'
+                        : 'liquid-btn-ghost border-white/70 dark:border-sky-200/15'
+                    }`}
+                  >
+                    {presetLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Global --glass-opacity Slider */}
           <div className="rounded-2xl p-4 bg-white/40 dark:bg-slate-900/40 border border-white/75 dark:border-sky-200/15 space-y-3">
@@ -498,7 +637,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     key={presetLabel}
                     type="button"
                     onClick={() => onChangeGlassOpacity(presetVal)}
-                    className={`px-3 py-1.5 rounded-full text-[11px] font-semibold cursor-pointer transition-all border ${
+                    className={`lg-pressable px-3 py-1.5 rounded-full text-[11px] font-semibold cursor-pointer transition-all border ${
                       active
                         ? 'liquid-btn-primary border-white/60'
                         : 'liquid-btn-ghost border-white/70 dark:border-sky-200/15'
@@ -572,6 +711,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <h2 className="text-base font-display font-bold">
                 Offline Sync &amp; Conflict Resolution
               </h2>
+              <LiquidInfoTip
+                title="Offline Vault & Tenant Isolation"
+                content="Changes queue automatically offline and reconcile with your cloud account on reconnect. Signing out wipes local caches and auto-saved drafts."
+              />
             </div>
             <span className="text-[11px] font-mono-num px-2.5 py-1 rounded-xl bg-sky-500/12 text-sky-800 dark:text-sky-200 border border-sky-500/20">
               {pendingOfflineCount} queued

@@ -63,7 +63,7 @@ test('formatMoney formats LKR and USD cleanly', () => {
 
 test('generateQuoteNumber and createSafeId obey Firestore ID rules', () => {
   const num = generateQuoteNumber(4);
-  assert.match(num, /^WE-Q-\d{4}-0005$/);
+  assert.match(num, /^WE-Q-\d{4}-100005$/);
   const id = createSafeId('quote');
   assert.match(id, /^[a-zA-Z0-9_-]+$/);
 });

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   Sparkles,
   Upload,
@@ -14,8 +15,10 @@ import {
   Wand2,
   FileCheck2,
   Layers,
+  FileText,
 } from 'lucide-react';
 import type {
+  A4SectionId,
   AssetType,
   BrandAsset,
   ElementTransform,
@@ -31,9 +34,12 @@ import {
   DEFAULT_BORDER_TRANSFORM,
   DEFAULT_LOGO_TRANSFORM,
   DEFAULT_WATERMARK_TRANSFORM,
+  OFFICIAL_WINGS_BOTTOM_BORDER_PATH,
   OFFICIAL_WINGS_LOGO_PATH,
 } from '../utils/defaultPresets';
 import {
+  A4_SECTION_META,
+  DEFAULT_A4_SECTION_ORDER,
   DEFAULT_QR_SECTION_ORDER,
   QR_SECTION_META,
   normalizeSectionOrder,
@@ -41,6 +47,7 @@ import {
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidToggleSwitch } from './LiquidToggleSwitch';
 import { LiquidSelect } from './LiquidSelect';
+import { LiquidInfoTip } from './LiquidInfoTip';
 import { SortableSectionList } from './SortableSectionList';
 
 interface PresetsStudioViewProps {
@@ -112,15 +119,80 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
   const [qrSavedNote, setQrSavedNote] = useState<string | null>(null);
 
   const allTags = useMemo(() => {
-    const set = new Set<string>(['All', 'Official', 'Formal', 'Draft', 'Client-specific', 'Liquid Glass']);
+    const set = new Set<string>(['All', 'Note', 'Official', 'Formal', 'Draft', 'Client-specific', 'Liquid Glass']);
     presets.forEach((p) => p.tags?.forEach((t) => set.add(t)));
     return Array.from(set);
   }, [presets]);
 
   const filteredPresets = useMemo(() => {
     if (tagFilter === 'All') return presets;
-    return presets.filter((p) => p.tags?.includes(tagFilter) || p.category === tagFilter);
+    return presets.filter(
+      (p) =>
+        p.tags?.includes(tagFilter) ||
+        p.category === tagFilter ||
+        (tagFilter === 'Note' && p.config?.documentMode === 'note')
+    );
   }, [presets, tagFilter]);
+
+  const handleCreateNotePreset = () => {
+    const now = new Date().toISOString();
+    const blankNote: TemplatePreset = {
+      id: createSafeId('preset_note'),
+      ownerId,
+      name: 'Custom Official Note',
+      category: 'Note',
+      tags: ['Note', 'Formal'],
+      isOfficial: false,
+      accentColor: '#0284c7',
+      secondaryColor: '#0c4a6e',
+      layoutStyle: 'official',
+      config: {
+        showLogo: true,
+        logoUrl: pdfBranding.defaultLogoUrl || OFFICIAL_WINGS_LOGO_PATH,
+        logoTransform: { ...DEFAULT_LOGO_TRANSFORM },
+        showCompanyTaxDetails: true,
+        showVatNumber: false,
+        showDiscountColumn: false,
+        showProductThumbnails: false,
+        showPaymentTerms: false,
+        showSignatureBlock: true,
+        showFooterDisclaimer: true,
+        showQrCodeFooter: false,
+        customQrUrl: '',
+        qrLabel: 'Verify Official Note',
+        showWatermark: false,
+        watermarkImageUrl: '',
+        watermarkText: 'WINGS ENTERPRISES',
+        watermarkTransform: { ...DEFAULT_WATERMARK_TRANSFORM },
+        showBottomBorder: true,
+        bottomBorderImageUrl: OFFICIAL_WINGS_BOTTOM_BORDER_PATH,
+        bottomBorderSvg: '',
+        bottomBorderHeightPx: 66,
+        bottomBorderTransform: { ...DEFAULT_BORDER_TRANSFORM },
+        emptyLetterheadMode: false,
+        letterheadImageUrl: '',
+        letterheadTopPaddingMm: 36,
+        letterheadBottomPaddingMm: 26,
+        headerBannerStyle: 'split',
+        paymentTerms: '',
+        footerDisclaimer: 'Official correspondence issued by Wings Enterprises (Pvt) Ltd.',
+        documentTitle: 'OFFICIAL NOTE',
+        documentMode: 'note',
+        showCertificateBadge: false,
+        certificateBadgeText: '',
+        autoArrangeLayout: true,
+        fontFamily: 'sans',
+        layoutDensity: 'balanced',
+        paperFrameStyle: 'clean-line',
+        cornerStyle: 'rounded',
+        typographyScale: 1,
+        paperPaddingPx: 40,
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+    setEditingPreset(blankNote);
+  };
 
   const activePreviewPreset = useMemo(
     () =>
@@ -430,7 +502,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-slate-900/5 dark:bg-white/5">
+        <div className="liquid-segmented-track flex flex-wrap items-center gap-1 p-1.5 rounded-full">
           {(
             [
               ['templates', 'Presets Library', Layers],
@@ -438,21 +510,33 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               ['assets', 'Asset Library', ImageIcon],
               ['qr_portal', 'Public QR Portal', ShieldCheck],
             ] as const
-          ).map(([id, label, Icon]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setSubTab(id)}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all ${
-                subTab === id
-                  ? 'bg-white dark:bg-slate-800 text-sky-700 dark:text-sky-300 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{label}</span>
-            </button>
-          ))}
+          ).map(([id, label, Icon]) => {
+            const active = subTab === id;
+            return (
+              <motion.button
+                key={id}
+                type="button"
+                whileHover={{ scale: 1.03 }}
+                whileTap={{ scale: 0.94 }}
+                onClick={() => setSubTab(id)}
+                className={`relative px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                  active
+                    ? 'text-sky-900 dark:text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="presets-studio-jelly-tab"
+                    transition={{ type: 'spring', stiffness: 440, damping: 24, mass: 0.7 }}
+                    className="absolute inset-0 rounded-full liquid-segmented-pill liquid-tab-loop liquid-jelly-loop pointer-events-none"
+                  />
+                )}
+                <Icon className="w-3.5 h-3.5 relative z-10" />
+                <span className="relative z-10">{label}</span>
+              </motion.button>
+            );
+          })}
         </div>
       </div>
 
@@ -609,6 +693,222 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                         className="w-full h-9 rounded-xl cursor-pointer bg-transparent"
                       />
                     </div>
+                    <div>
+                      <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        <span>Document Type</span>
+                        <LiquidInfoTip
+                          title="Quotation, Invoice, or Notice"
+                          content="Choose Quotation for itemized pricing offers, Commercial Invoice for billing documents, or Standalone Notice for official memos and announcements."
+                        />
+                      </label>
+                      <LiquidSelect
+                        ariaLabel="Document Type"
+                        size="sm"
+                        className="w-full"
+                        value={editingPreset.config.documentMode || 'quotation'}
+                        onChange={(val) =>
+                          updateEditConfig({
+                            documentMode: val as 'quotation' | 'invoice' | 'note',
+                            documentTitle:
+                              val === 'invoice' &&
+                              (editingPreset.config.documentTitle === 'QUOTATION' ||
+                                editingPreset.config.documentTitle === 'OFFICIAL NOTE')
+                                ? 'INVOICE'
+                                : val === 'note' &&
+                                    (editingPreset.config.documentTitle === 'QUOTATION' ||
+                                      editingPreset.config.documentTitle === 'INVOICE')
+                                  ? 'OFFICIAL NOTE'
+                                  : val === 'quotation' &&
+                                      (editingPreset.config.documentTitle === 'INVOICE' ||
+                                        editingPreset.config.documentTitle === 'OFFICIAL NOTE')
+                                    ? 'QUOTATION'
+                                    : editingPreset.config.documentTitle,
+                          })
+                        }
+                        options={[
+                          { value: 'quotation', label: 'Commercial Quotation' },
+                          { value: 'invoice', label: 'Commercial Invoice' },
+                          { value: 'note', label: 'Standalone Notice / Memo' },
+                        ]}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Document Title
+                      </label>
+                      <input
+                        type="text"
+                        value={editingPreset.config.documentTitle || ''}
+                        onChange={(e) => updateEditConfig({ documentTitle: e.target.value })}
+                        placeholder="QUOTATION, INVOICE, or OFFICIAL NOTICE"
+                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        <span>Font Family</span>
+                        <LiquidInfoTip
+                          title="Synced Typography"
+                          content="Applies identically in Presets Studio, Quotation Builder, exported A4 PDFs, and the Public QR Portal."
+                        />
+                      </label>
+                      <LiquidSelect
+                        ariaLabel="Font Family"
+                        size="sm"
+                        className="w-full"
+                        value={editingPreset.config.fontFamily || 'sans'}
+                        onChange={(val) =>
+                          updateEditConfig({ fontFamily: val as PresetLayoutConfig['fontFamily'] })
+                        }
+                        options={[
+                          { value: 'sans', label: 'Modern Sans (Jakarta)' },
+                          { value: 'serif', label: 'Executive Serif (Georgia)' },
+                          { value: 'mono', label: 'Technical Mono' },
+                        ]}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Layout Density
+                      </label>
+                      <LiquidSelect
+                        ariaLabel="Layout Density"
+                        size="sm"
+                        className="w-full"
+                        value={editingPreset.config.layoutDensity || 'balanced'}
+                        onChange={(val) =>
+                          updateEditConfig({
+                            layoutDensity: val as PresetLayoutConfig['layoutDensity'],
+                          })
+                        }
+                        options={[
+                          { value: 'compact', label: 'Compact (More Items / Page)' },
+                          { value: 'balanced', label: 'Balanced Enterprise' },
+                          { value: 'executive', label: 'Executive Spacious' },
+                        ]}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Paper Frame Style
+                      </label>
+                      <LiquidSelect
+                        ariaLabel="Paper Frame Style"
+                        size="sm"
+                        className="w-full"
+                        value={editingPreset.config.paperFrameStyle || 'none'}
+                        onChange={(val) =>
+                          updateEditConfig({
+                            paperFrameStyle: val as PresetLayoutConfig['paperFrameStyle'],
+                          })
+                        }
+                        options={[
+                          { value: 'none', label: 'Clean Borderless' },
+                          { value: 'clean-line', label: 'Fine Hairline Frame' },
+                          { value: 'accent-bar', label: 'Top Accent Stripe' },
+                          { value: 'double-formal', label: 'Double Formal Frame' },
+                          { value: 'corner-brackets', label: 'Architectural Brackets' },
+                        ]}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Table Style &amp; Corners
+                      </label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <LiquidSelect
+                          ariaLabel="Table Style"
+                          size="xs"
+                          value={editingPreset.config.tableStyle || 'modern'}
+                          onChange={(val) =>
+                            updateEditConfig({ tableStyle: val as PresetLayoutConfig['tableStyle'] })
+                          }
+                          options={[
+                            { value: 'modern', label: 'Modern' },
+                            { value: 'striped', label: 'Striped' },
+                            { value: 'bordered', label: 'Grid' },
+                            { value: 'minimal', label: 'Minimal' },
+                          ]}
+                        />
+                        <LiquidSelect
+                          ariaLabel="Corner Style"
+                          size="xs"
+                          value={editingPreset.config.cornerStyle || 'rounded'}
+                          onChange={(val) =>
+                            updateEditConfig({
+                              cornerStyle: val as PresetLayoutConfig['cornerStyle'],
+                            })
+                          }
+                          options={[
+                            { value: 'rounded', label: 'Rounded' },
+                            { value: 'pill-headers', label: 'Soft 2XL' },
+                            { value: 'sharp', label: 'Sharp' },
+                          ]}
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Paper Background
+                      </label>
+                      <input
+                        type="color"
+                        value={editingPreset.config.paperBgColor || '#ffffff'}
+                        onChange={(e) => updateEditConfig({ paperBgColor: e.target.value })}
+                        className="w-full h-8 rounded-xl cursor-pointer bg-transparent"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Text Ink Color
+                      </label>
+                      <input
+                        type="color"
+                        value={editingPreset.config.textColorOverride || '#0f172a'}
+                        onChange={(e) => updateEditConfig({ textColorOverride: e.target.value })}
+                        className="w-full h-8 rounded-xl cursor-pointer bg-transparent"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Strict Certificate Badge Sync Control (A4 + Public QR Portal) */}
+                  <div className="p-3 rounded-2xl bg-sky-500/8 border border-sky-500/20 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          Top Certificate / Quality Badge
+                        </span>
+                        <LiquidInfoTip
+                          title="Strict Badge Sync (A4 & QR Portal)"
+                          content="When toggled OFF or cleared, certificate text such as 'ISO 9001:2015' is completely removed from both A4 exports and the live Public QR Portal."
+                        />
+                      </div>
+                      <LiquidToggleSwitch
+                        size="sm"
+                        checked={editingPreset.config.showCertificateBadge !== false}
+                        onChange={(next) =>
+                          updateEditConfig({
+                            showCertificateBadge: next,
+                            certificateBadgeText: next
+                              ? editingPreset.config.certificateBadgeText ??
+                                'ISO 9001:2015 Quality Assured Manufacturing'
+                              : '',
+                          })
+                        }
+                        label=""
+                      />
+                    </div>
+                    {editingPreset.config.showCertificateBadge !== false && (
+                      <input
+                        type="text"
+                        value={editingPreset.config.certificateBadgeText ?? ''}
+                        onChange={(e) =>
+                          updateEditConfig({ certificateBadgeText: e.target.value })
+                        }
+                        placeholder="Leave blank to hide badge (e.g. ISO 9001:2015 Certified)"
+                        className="liquid-input w-full px-3 py-1.5 rounded-xl text-xs"
+                      />
+                    )}
                   </div>
 
                   {/* Custom Tags */}
@@ -638,7 +938,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                         type="text"
                         value={newTagText}
                         onChange={(e) => setNewTagText(e.target.value)}
-                        placeholder="Add tag (e.g. Formal, Draft, Client-specific)"
+                        placeholder="Add tag (e.g. Note, Formal, Draft, Client-specific)"
                         className="liquid-input flex-1 px-3 py-1.5 rounded-xl text-xs"
                       />
                       <button
@@ -660,20 +960,32 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
 
                   {/* Explicit Feature Toggles (Fluid Liquid Glass Toggle Switches) */}
                   <div className="pt-2 border-t border-slate-900/10 dark:border-sky-200/15 space-y-1.5">
-                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                      Preset Visibility Toggles
-                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        Preset Visibility &amp; Layout Toggles
+                      </p>
+                      <LiquidInfoTip
+                        title="Synced Visibility Controls"
+                        content="Every toggle here is synchronized with the Quotation Builder Design tab and persists cleanly across templates."
+                      />
+                    </div>
                     {(
                       [
+                        ['autoArrangeLayout', 'Auto-Arrange Multi-Item & Page Flow'],
                         ['showLogo', 'Header Logo'],
                         ['showCompanyTaxDetails', 'Company Tax Details'],
                         ['showVatNumber', 'Show VAT / Tax Registration Number'],
+                        ['showItemNumbers', 'Line Item Row Numbers (#)'],
+                        ['showSkuColumn', 'Show SKU Sub-codes'],
                         ['showDiscountColumn', 'Itemized Discount Column'],
                         ['showProductThumbnails', 'Product Image Thumbnails'],
                         ['showPaymentTerms', 'Payment Terms Block'],
+                        ['showTotalInWords', 'Net Total in Words'],
+                        ['showPreparedBy', 'Prepared By (Sales Rep)'],
                         ['showBankDetails', 'Bank & Wire Transfer Details'],
                         ['showStatusRibbon', 'Top-Right Status Stamp Ribbon'],
                         ['showSignatureBlock', 'Signature Block'],
+                        ['showOfficialSeal', 'Official Company Seal Stamp'],
                         ['showFooterDisclaimer', 'Footer Legal Disclaimer'],
                         ['showQrCodeFooter', 'Enable QR Code Footer (Live Web Link)'],
                         ['showWatermark', 'Watermark Overlay'],
@@ -687,7 +999,13 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                       >
                         <LiquidToggleSwitch
                           size="sm"
-                          checked={Boolean(editingPreset.config[key])}
+                          checked={
+                            key === 'autoArrangeLayout' ||
+                            key === 'showItemNumbers' ||
+                            key === 'showSkuColumn'
+                              ? editingPreset.config[key] !== false
+                              : Boolean(editingPreset.config[key])
+                          }
                           onChange={(next) => updateEditConfig({ [key]: next })}
                           label={label}
                         />
@@ -715,8 +1033,36 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                     </div>
                   )}
 
-                  {/* Watermark Opacity & Border Height */}
+                  {/* Typography Scale, Margins, Watermark Opacity & Border Height */}
                   <div className="grid grid-cols-2 gap-3 text-[11px] pt-2 border-t border-slate-900/10 dark:border-sky-200/15">
+                    <label>
+                      Typography Scale ({Math.round((editingPreset.config.typographyScale || 1) * 100)}%)
+                      <input
+                        type="range"
+                        min={0.85}
+                        max={1.2}
+                        step={0.02}
+                        value={editingPreset.config.typographyScale || 1}
+                        onChange={(e) =>
+                          updateEditConfig({ typographyScale: Number(e.target.value) })
+                        }
+                        className="w-full accent-sky-600"
+                      />
+                    </label>
+                    <label>
+                      Page Margins ({editingPreset.config.paperPaddingPx ?? 40}px)
+                      <input
+                        type="range"
+                        min={20}
+                        max={52}
+                        step={2}
+                        value={editingPreset.config.paperPaddingPx ?? 40}
+                        onChange={(e) =>
+                          updateEditConfig({ paperPaddingPx: Number(e.target.value) })
+                        }
+                        className="w-full accent-sky-600"
+                      />
+                    </label>
                     <label>
                       Logo Scale ({editingPreset.config.logoTransform.scale.toFixed(2)}x)
                       <input
@@ -777,6 +1123,38 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                       />
                     </label>
                   </div>
+
+                  {/* Drag & Drop A4 Section Order (Synced with Quotation Builder) */}
+                  {editingPreset.config.documentMode !== 'note' && (
+                    <div className="pt-2 border-t border-slate-900/10 dark:border-sky-200/15 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          A4 Section Order (Drag &amp; Drop)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateEditConfig({ sectionOrder: [...DEFAULT_A4_SECTION_ORDER] })
+                          }
+                          className="text-[11px] text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                        >
+                          Reset Order
+                        </button>
+                      </div>
+                      <SortableSectionList<A4SectionId>
+                        compact
+                        items={normalizeSectionOrder(
+                          editingPreset.config.sectionOrder,
+                          DEFAULT_A4_SECTION_ORDER
+                        ).map((id) => ({
+                          id,
+                          label: A4_SECTION_META[id].label,
+                          description: A4_SECTION_META[id].description,
+                        }))}
+                        onReorder={(nextOrder) => updateEditConfig({ sectionOrder: nextOrder })}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-900/10 dark:border-sky-200/15">
@@ -800,22 +1178,32 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               </div>
             ) : (
               <div className="space-y-4">
-                {/* Tag Filter Bar */}
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  {allTags.map((tag) => (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={() => setTagFilter(tag)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                        tagFilter === tag
-                          ? 'bg-sky-600 text-white shadow-sm'
-                          : 'liquid-btn-ghost text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      {tag}
-                    </button>
-                  ))}
+                {/* Tag Filter Bar + Quick New Note Template CTA */}
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                    {allTags.map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => setTagFilter(tag)}
+                        className={`px-2.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                          tagFilter === tag
+                            ? 'bg-sky-600 text-white shadow-sm'
+                            : 'liquid-btn-ghost text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCreateNotePreset}
+                    className="liquid-btn-ghost px-3 py-1.5 rounded-full text-xs font-semibold text-sky-700 dark:text-sky-300 flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>+ New Note Preset</span>
+                  </button>
                 </div>
 
                 {/* Preset Cards */}

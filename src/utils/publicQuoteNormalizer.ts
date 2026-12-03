@@ -130,6 +130,20 @@ export function normalizePresetConfig(
     showPreparedBy: c.showPreparedBy ?? false,
     sectionOrder: normalizeSectionOrder(c.sectionOrder, DEFAULT_A4_SECTION_ORDER),
     sectionLabels: c.sectionLabels ? { ...c.sectionLabels } : undefined,
+    documentMode:
+      c.documentMode === 'invoice'
+        ? 'invoice'
+        : c.documentMode === 'note'
+          ? 'note'
+          : 'quotation',
+    textAlignment:
+      c.textAlignment === 'center' || c.textAlignment === 'right'
+        ? c.textAlignment
+        : 'left',
+    showCertificateBadge: c.showCertificateBadge,
+    certificateBadgeText:
+      typeof c.certificateBadgeText === 'string' ? c.certificateBadgeText : undefined,
+    autoArrangeLayout: c.autoArrangeLayout ?? true,
     typographyScale:
       Number.isFinite(Number(c.typographyScale)) && Number(c.typographyScale) > 0.6
         ? Math.min(1.25, Math.max(0.8, Number(c.typographyScale)))
@@ -177,7 +191,7 @@ export function normalizeQrVerificationConfig(
     enableClientResponseActions: v.enableClientResponseActions ?? true,
     showVerificationHash: v.showVerificationHash ?? true,
     portalThemePreference: v.portalThemePreference || 'match-user',
-    customHeroBadge: v.customHeroBadge || '',
+    customHeroBadge: typeof v.customHeroBadge === 'string' ? v.customHeroBadge : '',
     announcementBanner: v.announcementBanner || '',
     showValidityCountdown: v.showValidityCountdown ?? true,
     allowClientCsvExport: v.allowClientCsvExport ?? true,
@@ -230,6 +244,28 @@ export function normalizeQuotation(raw?: Partial<Quotation> | null): Quotation {
     packingSpec: rawPayload.packingSpec || '',
     preparedByName: rawPayload.preparedByName || '',
     preparedByPhone: rawPayload.preparedByPhone || '',
+    documentMode:
+      rawPayload.documentMode === 'invoice'
+        ? 'invoice'
+        : rawPayload.documentMode === 'note'
+          ? 'note'
+          : 'quotation',
+    invoiceNumber: rawPayload.invoiceNumber || undefined,
+    invoiceDueDate: rawPayload.invoiceDueDate || undefined,
+    invoicePoNumber: rawPayload.invoicePoNumber || undefined,
+    showPoNumberOnInvoice:
+      typeof rawPayload.showPoNumberOnInvoice === 'boolean'
+        ? rawPayload.showPoNumberOnInvoice
+        : undefined,
+    showDueDateOnInvoice:
+      typeof rawPayload.showDueDateOnInvoice === 'boolean'
+        ? rawPayload.showDueDateOnInvoice
+        : undefined,
+    noteSubject: rawPayload.noteSubject || '',
+    noteSalutation: rawPayload.noteSalutation || '',
+    noteBody: rawPayload.noteBody || '',
+    noteSignOff: rawPayload.noteSignOff || '',
+    noteReference: rawPayload.noteReference || '',
     customFields: Array.isArray(rawPayload.customFields)
       ? rawPayload.customFields
           .filter((f) => f && (f.label || f.value))

@@ -118,12 +118,70 @@ export function formatMoney(amount: number, currency: CurrencyCode = 'LKR'): str
   })}`;
 }
 
-export function generateQuoteNumber(existingCount: number): string {
+export const WORKSPACE_SEQUENCE_BANDS = {
+  quotation: { prefix: 'Q', base: 100000 },
+  invoice: { prefix: 'INV', base: 500000 },
+  note: { prefix: 'NTC', base: 900000 },
+} as const;
+
+function nextMassiveGapSequence(
+  bandBase: number,
+  existingCount: number,
+  existingNumbers?: string[]
+): number {
+  let maxSeq = bandBase + Math.max(0, existingCount);
+  if (existingNumbers && existingNumbers.length > 0) {
+    for (const num of existingNumbers) {
+      const m = String(num || '').match(/-(\d{4,})$/);
+      if (m) {
+        const parsed = parseInt(m[1], 10);
+        if (Number.isFinite(parsed) && parsed >= bandBase && parsed < bandBase + 350000) {
+          if (parsed > maxSeq) maxSeq = parsed;
+        }
+      }
+    }
+  }
+  return maxSeq + 1;
+}
+
+export function generateQuoteNumber(existingCount: number, existingNumbers?: string[]): string {
   const now = new Date();
   const yy = String(now.getFullYear()).slice(-2);
   const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const seq = String(existingCount + 1).padStart(4, '0');
+  const seq = String(
+    nextMassiveGapSequence(WORKSPACE_SEQUENCE_BANDS.quotation.base, existingCount, existingNumbers)
+  ).padStart(6, '0');
   return `WE-Q-${yy}${mm}-${seq}`;
+}
+
+export function generateInvoiceNumber(existingCount: number, existingNumbers?: string[]): string {
+  const now = new Date();
+  const yy = String(now.getFullYear()).slice(-2);
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const seq = String(
+    nextMassiveGapSequence(WORKSPACE_SEQUENCE_BANDS.invoice.base, existingCount, existingNumbers)
+  ).padStart(6, '0');
+  return `WE-INV-${yy}${mm}-${seq}`;
+}
+
+export function generateNoticeNumber(existingCount: number, existingNumbers?: string[]): string {
+  const now = new Date();
+  const yy = String(now.getFullYear()).slice(-2);
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const seq = String(
+    nextMassiveGapSequence(WORKSPACE_SEQUENCE_BANDS.note.base, existingCount, existingNumbers)
+  ).padStart(6, '0');
+  return `WE-NTC-${yy}${mm}-${seq}`;
+}
+
+export function generateInvoicePoNumber(existingCount: number, existingNumbers?: string[]): string {
+  const now = new Date();
+  const yy = String(now.getFullYear()).slice(-2);
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const seq = String(
+    nextMassiveGapSequence(WORKSPACE_SEQUENCE_BANDS.invoice.base, existingCount, existingNumbers)
+  ).padStart(6, '0');
+  return `PO-INV-${yy}${mm}-${seq}`;
 }
 
 export function createSafeId(prefix: string): string {
@@ -131,3 +189,4 @@ export function createSafeId(prefix: string): string {
   const ts = Date.now().toString(36);
   return `${prefix}_${ts}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
 }
+

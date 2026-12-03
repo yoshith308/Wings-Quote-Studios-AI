@@ -44,11 +44,22 @@ import {
   normalizePublicQuoteSnapshot,
 } from '../utils/publicQuoteNormalizer';
 import { DEFAULT_QR_SECTION_ORDER, normalizeSectionOrder } from '../utils/layoutEngine';
+import { resolveCertificateBadge } from '../utils/documentPagination';
+import {
+  buildPublicShareUrl,
+  resolvePublicUnavailableState,
+  type PublicRouteKind,
+} from '../utils/quoteShareState';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidSelect } from './LiquidSelect';
+import {
+  PdfExportProgressOverlay,
+  type PdfExportProgressState,
+} from './PdfExportProgressOverlay';
 
 interface PublicQuoteViewProps {
   shareId: string;
+  routeKind?: PublicRouteKind;
   isDark: boolean;
   onToggleTheme: () => void;
 }
@@ -65,6 +76,18 @@ const QUICK_CLIENT_PROMPTS = [
   'Estimate total cost if we double the order volume',
 ];
 
+const QUICK_INVOICE_PROMPTS = [
+  'Summarize the billed items and net invoice total',
+  'What are the payment terms and bank transfer details?',
+  'When is payment due and what is the PO number?',
+];
+
+const QUICK_NOTICE_PROMPTS = [
+  'Summarize the key points of this official notice',
+  'Which products or references are mentioned?',
+  'How can we contact Wings Enterprises about this notice?',
+];
+
 const FALLBACK_PUBLIC_RATES: Record<CurrencyCode, number> = {
   LKR: 1,
   USD: 0.00338,
@@ -79,14 +102,30 @@ const FALLBACK_PUBLIC_RATES: Record<CurrencyCode, number> = {
 
 export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
   shareId,
+  routeKind = 'quote',
   isDark,
   onToggleTheme,
 }) => {
   const [snapshot, setSnapshot] = useState<PublicQuoteSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [unavailableTitle, setUnavailableTitle] = useState<
+    'Quotation Unavailable' | 'Invoice Unavailable' | 'Notice Unavailable'
+  >(
+    routeKind === 'invoice'
+      ? 'Invoice Unavailable'
+      : routeKind === 'notice'
+        ? 'Notice Unavailable'
+        : 'Quotation Unavailable'
+  );
   const [exporting, setExporting] = useState<'pdf' | 'png' | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [exportProgress, setExportProgress] = useState<PdfExportProgressState>({
+    visible: false,
+    percent: 0,
+    stage: '',
+    formatLabel: 'A4 PDF',
+  });
 
   const [volumeMultiplier, setVolumeMultiplier] = useState<number>(1);
   const [previewCurrency, setPreviewCurrency] = useState<CurrencyCode>('LKR');
@@ -117,15 +156,22 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     let active = true;
     setLoading(true);
     setError(null);
+    setUnavailableTitle(
+      routeKind === 'invoice'
+        ? 'Invoice Unavailable'
+        : routeKind === 'notice'
+          ? 'Notice Unavailable'
+          : 'Quotation Unavailable'
+    );
 
     fetchPublicQuoteSnapshot(shareId)
       .then((raw) => {
         if (!active) return;
         const normalized = normalizePublicQuoteSnapshot(raw);
-        if (!normalized) {
-          setError(
-            'This quotation link could not be found or has not been published yet. Please request a fresh QR code from the sender.'
-          );
+        const unavailableCheck = resolvePublicUnavailableState(routeKind, normalized);
+        if (unavailableCheck.unavailable || !normalized) {
+          setUnavailableTitle(unavailableCheck.title);
+          setError(unavailableCheck.message);
           setSnapshot(null);
         } else {
           setSnapshot(normalized);
@@ -135,15 +181,32 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
               id: 'welcome',
               role: 'assistant',
               text:
-                normalized.verificationConfig?.aiGreeting ||
-                'Welcome to the verified quotation portal. Ask me anything about pricing, volume scaling, specifications, VAT, or payment terms.',
+                routeKind === 'invoice'
+                  ? 'Welcome to the verified invoice portal. Ask me anything about billed items, payment terms, bank transfer details, due date, or invoice totals.'
+                  : routeKind === 'notice'
+                    ? 'Welcome to the verified notice portal. Ask me anything about this official announcement, referenced products, or contact details.'
+                    : normalized.verificationConfig?.aiGreeting ||
+                      'Welcome to the verified quotation portal. Ask me anything about pricing, volume scaling, specifications, VAT, or payment terms.',
             },
           ]);
         }
       })
       .catch(() => {
         if (!active) return;
-        setError('Unable to load this verified quotation right now. Please refresh or retry.');
+        setUnavailableTitle(
+          routeKind === 'invoice'
+            ? 'Invoice Unavailable'
+            : routeKind === 'notice'
+              ? 'Notice Unavailable'
+              : 'Quotation Unavailable'
+        );
+        setError(
+          routeKind === 'invoice'
+            ? 'Unable to load this verified invoice right now. Please refresh or retry.'
+            : routeKind === 'notice'
+              ? 'Unable to load this verified notice right now. Please refresh or retry.'
+              : 'Unable to load this verified quotation right now. Please refresh or retry.'
+        );
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -152,7 +215,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     return () => {
       active = false;
     };
-  }, [shareId]);
+  }, [shareId, routeKind]);
 
   useEffect(() => {
     if (!snapshot || appliedPortalThemeRef.current) return;
@@ -214,21 +277,45 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     if (!snapshot) return;
     const el = document.getElementById('public-quotation-a4-preview');
     if (!el) return;
+    const formatLabel = format === 'pdf' ? 'A4 PDF' : 'HD PNG';
     setExporting(format);
     setExportNotice(null);
+    setExportProgress({
+      visible: true,
+      percent: 8,
+      stage: 'Preparing verified A4 document…',
+      formatLabel,
+    });
     try {
-      await exportQuotationPreview(el, snapshot.quoteNumber || 'Wings-Quotation', {
-        format,
-        paperSize: 'a4',
-        includeProductThumbnails: true,
-        highResScale: 2,
-        showPageNumbers: format === 'pdf',
-      });
+      await exportQuotationPreview(
+        el,
+        snapshot.quoteNumber ||
+          (routeKind === 'invoice'
+            ? 'Wings-Invoice'
+            : routeKind === 'notice'
+              ? 'Wings-Notice'
+              : 'Wings-Quotation'),
+        {
+          format,
+          paperSize: 'a4',
+          includeProductThumbnails: true,
+          highResScale: 2,
+          showPageNumbers: format === 'pdf' && routeKind === 'notice',
+        },
+        {
+          strictSinglePage: routeKind !== 'notice',
+          onProgress: (percent, stage) => {
+            setExportProgress({ visible: true, percent, stage, formatLabel });
+          },
+        }
+      );
       setExportNotice(`Downloaded ${snapshot.quoteNumber}.${format}`);
       setTimeout(() => setExportNotice(null), 3000);
+      await new Promise((r) => setTimeout(r, 420));
     } catch (err) {
       setExportNotice(err instanceof Error ? err.message : 'Download failed.');
     } finally {
+      setExportProgress((prev) => ({ ...prev, visible: false }));
       setExporting(null);
     }
   };
@@ -327,10 +414,18 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           <Loader2 className="w-8 h-8 text-sky-600 dark:text-sky-400 animate-spin" />
           <div>
             <h1 className="font-display font-bold text-lg text-slate-900 dark:text-white">
-              Verifying Live Quotation
+              {routeKind === 'invoice'
+                ? 'Verifying Live Invoice'
+                : routeKind === 'notice'
+                  ? 'Verifying Live Notice'
+                  : 'Verifying Live Quotation'}
             </h1>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-              Retrieving authenticated A4 quotation record…
+              {routeKind === 'invoice'
+                ? 'Retrieving authenticated A4 invoice record…'
+                : routeKind === 'notice'
+                  ? 'Retrieving authenticated A4 notice record…'
+                  : 'Retrieving authenticated A4 quotation record…'}
             </p>
           </div>
         </div>
@@ -341,15 +436,26 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
   if (error || !snapshot || !simulatedQuote) {
     return (
       <div className="min-h-screen liquid-canvas flex flex-col items-center justify-center px-4">
-        <div className="liquid-glass-strong rounded-[32px] p-8 max-w-md w-full text-center relative z-10">
+        <div
+          data-testid="public-unavailable-card"
+          className="liquid-glass-strong rounded-[32px] p-8 max-w-md w-full text-center relative z-10"
+        >
           <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mx-auto">
             <FileWarning className="w-6 h-6 text-amber-600 dark:text-amber-300" />
           </div>
-          <h1 className="mt-4 font-display font-bold text-xl text-slate-900 dark:text-white">
-            Quotation Link Unavailable
+          <h1
+            data-testid="public-unavailable-heading"
+            className="mt-4 font-display font-bold text-xl text-slate-900 dark:text-white"
+          >
+            {unavailableTitle}
           </h1>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            {error || 'No verified quotation exists for this QR code.'}
+            {error ||
+              (routeKind === 'invoice'
+                ? 'This official invoice is no longer available or has been removed.'
+                : routeKind === 'notice'
+                  ? 'This official notice is no longer available or has been removed.'
+                  : 'This quotation is no longer available or has been removed.')}
           </p>
         </div>
       </div>
@@ -358,18 +464,40 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
 
   const cfg = snapshot.verificationConfig;
   const preset = snapshot.presetData;
+  const mergedPresetConfig = {
+    ...preset.config,
+    ...(simulatedQuote.payload.presetOverrides || {}),
+  };
+  const isInvoiceMode =
+    routeKind === 'invoice' ||
+    simulatedQuote.payload.documentMode === 'invoice' ||
+    mergedPresetConfig.documentMode === 'invoice';
+  const isNoteMode =
+    !isInvoiceMode &&
+    (routeKind === 'notice' ||
+      simulatedQuote.payload.documentMode === 'note' ||
+      mergedPresetConfig.documentMode === 'note');
+  const resolvedHeroBadge = resolveCertificateBadge(
+    mergedPresetConfig,
+    '',
+    cfg.customHeroBadge
+  );
   const publicUrl =
     typeof window !== 'undefined'
-      ? `${window.location.origin}/?quote=${encodeURIComponent(snapshot.shareId)}`
+      ? buildPublicShareUrl(
+          window.location.origin,
+          snapshot.shareId,
+          isInvoiceMode ? 'invoice' : isNoteMode ? 'note' : 'quotation'
+        )
       : '';
 
-  const showVolumeSim = cfg.allowVolumeSimulator !== false;
-  const showCurrencySim = cfg.allowCurrencySwitch !== false;
+  const showVolumeSim = !isNoteMode && !isInvoiceMode && cfg.allowVolumeSimulator !== false;
+  const showCurrencySim = !isNoteMode && cfg.allowCurrencySwitch !== false;
   const showClientActions = cfg.enableClientResponseActions !== false;
   const showHash = cfg.showVerificationHash !== false;
-  const showCountdown = cfg.showValidityCountdown !== false;
-  const allowCsv = cfg.allowClientCsvExport !== false;
-  const showQuickCards = cfg.showQuickSummaryCards !== false;
+  const showCountdown = !isNoteMode && !isInvoiceMode && cfg.showValidityCountdown !== false;
+  const allowCsv = !isNoteMode && cfg.allowClientCsvExport !== false;
+  const showQuickCards = !isNoteMode && cfg.showQuickSummaryCards !== false;
   const qrSectionOrder = normalizeSectionOrder<QrPortalSectionId>(
     cfg.qrSectionOrder,
     DEFAULT_QR_SECTION_ORDER
@@ -407,15 +535,20 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
 
   const cleanWhatsAppDigits = (cfg.contactWhatsApp || cfg.contactPhone || '').replace(/[^0-9]/g, '');
   const buildClientResponseText = (mode: 'approve' | 'revision') => {
+    const docWord = isInvoiceMode ? 'Invoice' : isNoteMode ? 'Notice' : 'Quotation';
     const header =
       mode === 'approve'
-        ? `Quotation APPROVED: #${simulatedQuote.quoteNumber}`
-        : `Revision Requested for Quotation #${simulatedQuote.quoteNumber}`;
+        ? isInvoiceMode
+          ? `Payment Confirmation for Invoice #${simulatedQuote.quoteNumber}`
+          : `${docWord} APPROVED: #${simulatedQuote.quoteNumber}`
+        : `Billing / Revision Inquiry for ${docWord} #${simulatedQuote.quoteNumber}`;
     return [
       header,
       `Client: ${simulatedQuote.payload.customerName || 'Client'}`,
-      `Simulated Volume: ${volumeMultiplier}× · Total: ${formatMoney(simulatedQuote.grandTotal, previewCurrency)}`,
-      clientPoRef.trim() ? `Client PO / Ref: ${clientPoRef.trim()}` : '',
+      isInvoiceMode
+        ? `Invoice Total: ${formatMoney(simulatedQuote.grandTotal, previewCurrency)}`
+        : `Simulated Volume: ${volumeMultiplier}× · Total: ${formatMoney(simulatedQuote.grandTotal, previewCurrency)}`,
+      clientPoRef.trim() ? `Client PO / Remittance Ref: ${clientPoRef.trim()}` : '',
       clientNote.trim() ? `Notes: ${clientNote.trim()}` : '',
       `Verification Hash: ${fingerprintHash}`,
       `Portal Link: ${publicUrl}`,
@@ -459,20 +592,36 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                   cfg.portalHeaderStyle === 'centered-executive' ? 'justify-center' : ''
                 }`}
               >
-                <h1 className="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-white truncate">
-                  {cfg.portalTitle || 'Wings Enterprises · Verified Quotation Portal'}
+                <h1
+                  data-testid="public-portal-title"
+                  className="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-white truncate"
+                >
+                  {isInvoiceMode
+                    ? 'Wings Enterprises · Verified Invoice Portal'
+                    : isNoteMode
+                      ? 'Wings Enterprises · Verified Notice Portal'
+                      : cfg.portalTitle || 'Wings Enterprises · Verified Quotation Portal'}
                 </h1>
                 <span
                   className="inline-flex items-center gap-1 text-[11px] font-semibold px-3 py-0.5 rounded-full text-white shrink-0"
                   style={{ backgroundColor: cfg.accentColor || '#0284c7' }}
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>{cfg.verifiedBadgeText || 'Authentic Digital Quotation'}</span>
+                  <span>
+                    {isInvoiceMode
+                      ? 'Authentic Official Invoice'
+                      : isNoteMode
+                        ? 'Authentic Official Notice'
+                        : cfg.verifiedBadgeText || 'Authentic Digital Quotation'}
+                  </span>
                 </span>
-                {cfg.customHeroBadge && (
-                  <span className="inline-flex items-center gap-1 text-[10.5px] font-medium px-2.5 py-0.5 rounded-full bg-white/75 dark:bg-slate-800/75 text-slate-700 dark:text-sky-200 border border-slate-900/10 dark:border-sky-200/20 shrink-0">
+                {resolvedHeroBadge && (
+                  <span
+                    data-testid="qr-hero-certificate-badge"
+                    className="inline-flex items-center gap-1 text-[10.5px] font-medium px-2.5 py-0.5 rounded-full bg-white/75 dark:bg-slate-800/75 text-slate-700 dark:text-sky-200 border border-slate-900/10 dark:border-sky-200/20 shrink-0"
+                  >
                     <Award className="w-3 h-3 text-sky-600 dark:text-sky-400" />
-                    <span>{cfg.customHeroBadge}</span>
+                    <span>{resolvedHeroBadge}</span>
                   </span>
                 )}
                 {showCountdown && validityInfo && (
@@ -492,11 +641,29 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                 )}
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 truncate">
-                Quote #{simulatedQuote.quoteNumber} · Prepared for{' '}
-                {simulatedQuote.payload.customerName || 'Valued Client'} · Net Total:{' '}
-                <span className="font-mono-num font-semibold text-slate-900 dark:text-white">
-                  {formatMoney(simulatedQuote.grandTotal, simulatedQuote.currency)}
-                </span>
+                {isInvoiceMode ? (
+                  <>
+                    Invoice #{simulatedQuote.quoteNumber} · Billed to{' '}
+                    {simulatedQuote.payload.customerName || 'Valued Client'} · Invoice Total:{' '}
+                    <span className="font-mono-num font-semibold text-slate-900 dark:text-white">
+                      {formatMoney(simulatedQuote.grandTotal, simulatedQuote.currency)}
+                    </span>
+                  </>
+                ) : isNoteMode ? (
+                  <>
+                    Official Note #{simulatedQuote.quoteNumber} ·{' '}
+                    {simulatedQuote.payload.noteSubject || simulatedQuote.payload.title} · Addressed to{' '}
+                    {simulatedQuote.payload.customerName || 'Valued Recipient'}
+                  </>
+                ) : (
+                  <>
+                    Quote #{simulatedQuote.quoteNumber} · Prepared for{' '}
+                    {simulatedQuote.payload.customerName || 'Valued Client'} · Net Total:{' '}
+                    <span className="font-mono-num font-semibold text-slate-900 dark:text-white">
+                      {formatMoney(simulatedQuote.grandTotal, simulatedQuote.currency)}
+                    </span>
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -652,7 +819,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                       <div className="liquid-glass rounded-[24px] px-4 py-3">
                         <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                          <span>Net Quotation Total</span>
+                          <span>{isInvoiceMode ? 'Net Invoice Total' : 'Net Quotation Total'}</span>
                         </div>
                         <p className="mt-1 font-display font-bold text-base text-slate-900 dark:text-white font-mono-num">
                           {formatMoney(simulatedQuote.grandTotal, simulatedQuote.currency)}
@@ -667,30 +834,43 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                       <div className="liquid-glass rounded-[24px] px-4 py-3">
                         <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                           <Truck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                          <span>Dispatch &amp; Terms</span>
+                          <span>{isInvoiceMode ? 'PO / Payment Info' : 'Dispatch & Terms'}</span>
                         </div>
                         <p className="mt-1 font-display font-bold text-sm text-slate-900 dark:text-white truncate">
-                          {simulatedQuote.payload.deliveryLeadTime ||
-                            simulatedQuote.payload.incoterms ||
-                            'Standard Dispatch'}
+                          {isInvoiceMode
+                            ? simulatedQuote.payload.invoicePoNumber ||
+                              simulatedQuote.payload.bankDetails?.bankName ||
+                              'Commercial Settlement'
+                            : simulatedQuote.payload.deliveryLeadTime ||
+                              simulatedQuote.payload.incoterms ||
+                              'Standard Dispatch'}
                         </p>
                         <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
-                          {simulatedQuote.payload.incoterms ||
-                            simulatedQuote.payload.packingSpec ||
-                            'Direct factory fulfillment'}
+                          {isInvoiceMode
+                            ? simulatedQuote.payload.bankDetails?.bankName || 'Wire / Bank Transfer'
+                            : simulatedQuote.payload.incoterms ||
+                              simulatedQuote.payload.packingSpec ||
+                              'Direct factory fulfillment'}
                         </p>
                       </div>
 
                       <div className="liquid-glass rounded-[24px] px-4 py-3">
                         <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                           <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                          <span>Quote Validity</span>
+                          <span>{isInvoiceMode ? 'Payment Due' : 'Quote Validity'}</span>
                         </div>
                         <p className="mt-1 font-display font-bold text-sm text-slate-900 dark:text-white">
-                          {validityInfo?.label || simulatedQuote.payload.validUntil}
+                          {isInvoiceMode
+                            ? simulatedQuote.payload.showDueDateOnInvoice === false
+                              ? 'On Receipt'
+                              : simulatedQuote.payload.invoiceDueDate ||
+                                simulatedQuote.payload.validUntil
+                            : validityInfo?.label || simulatedQuote.payload.validUntil}
                         </p>
                         <p className="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono-num">
-                          Expires {simulatedQuote.payload.validUntil}
+                          {isInvoiceMode
+                            ? `Issued ${simulatedQuote.payload.issueDate}`
+                            : `Expires ${simulatedQuote.payload.validUntil}`}
                         </p>
                       </div>
                     </div>
@@ -791,10 +971,14 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="text-xs">
                           <p className="font-semibold text-slate-800 dark:text-slate-100">
-                            Ready to proceed with Quote #{simulatedQuote.quoteNumber}?
+                            {isInvoiceMode
+                              ? `Confirm settlement or inquire about Invoice #${simulatedQuote.quoteNumber}`
+                              : `Ready to proceed with Quote #${simulatedQuote.quoteNumber}?`}
                           </p>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Confirm order approval or request a quantity/price adjustment directly with sales.
+                            {isInvoiceMode
+                              ? 'Send remittance reference confirmation or request a billing clarification directly.'
+                              : 'Confirm order approval or request a quantity/price adjustment directly with sales.'}
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -806,7 +990,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                             className={`liquid-btn-primary px-4 py-2 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 cursor-pointer`}
                           >
                             <ThumbsUp className="w-3.5 h-3.5" />
-                            <span>Approve Quote</span>
+                            <span>{isInvoiceMode ? 'Confirm Payment' : 'Approve Quote'}</span>
                           </button>
                           <button
                             type="button"
@@ -816,12 +1000,12 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                             className={`liquid-btn-ghost px-4 py-2 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 cursor-pointer`}
                           >
                             <Edit3 className="w-3.5 h-3.5" />
-                            <span>Request Revision</span>
+                            <span>{isInvoiceMode ? 'Billing Inquiry' : 'Request Revision'}</span>
                           </button>
                           {cleanWhatsAppDigits && (
                             <a
                               href={`https://wa.me/${cleanWhatsAppDigits}?text=${encodeURIComponent(
-                                `Hello ${simulatedQuote.payload.companyName || 'Sales Team'}, regarding Quotation #${simulatedQuote.quoteNumber} (${publicUrl}).`
+                                `Hello ${simulatedQuote.payload.companyName || 'Sales Team'}, regarding ${isInvoiceMode ? 'Invoice' : 'Quotation'} #${simulatedQuote.quoteNumber} (${publicUrl}).`
                               )}`}
                               target="_blank"
                               rel="noreferrer"
@@ -919,18 +1103,46 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                       data-qr-section="document"
                       className="liquid-glass rounded-[30px] p-4 sm:p-6"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-slate-900/10 dark:border-sky-200/15">
+                      <div className="print-hide flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-slate-900/10 dark:border-sky-200/15">
                         <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
                           <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                           <span>
-                            Read-only official record · Valid until{' '}
-                            <span className="font-mono-num font-semibold">
-                              {simulatedQuote.payload.validUntil}
-                            </span>
-                            {volumeMultiplier !== 1 && (
-                              <span className="ml-2 text-sky-700 dark:text-sky-300 font-semibold">
-                                (Simulating {volumeMultiplier}× volume)
-                              </span>
+                            {isInvoiceMode ? (
+                              <>
+                                Read-only official invoice · Issued{' '}
+                                <span className="font-mono-num font-semibold">
+                                  {simulatedQuote.payload.issueDate}
+                                </span>
+                                {simulatedQuote.payload.showDueDateOnInvoice !== false && (
+                                  <>
+                                    {' '}
+                                    · Due{' '}
+                                    <span className="font-mono-num font-semibold">
+                                      {simulatedQuote.payload.invoiceDueDate ||
+                                        simulatedQuote.payload.validUntil}
+                                    </span>
+                                  </>
+                                )}
+                              </>
+                            ) : isNoteMode ? (
+                              <>
+                                Read-only official notice · Issued{' '}
+                                <span className="font-mono-num font-semibold">
+                                  {simulatedQuote.payload.issueDate}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                Read-only official record · Valid until{' '}
+                                <span className="font-mono-num font-semibold">
+                                  {simulatedQuote.payload.validUntil}
+                                </span>
+                                {volumeMultiplier !== 1 && (
+                                  <span className="ml-2 text-sky-700 dark:text-sky-300 font-semibold">
+                                    (Simulating {volumeMultiplier}× volume)
+                                  </span>
+                                )}
+                              </>
                             )}
                           </span>
                         </div>
@@ -1082,16 +1294,26 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                   </div>
                   <div className="min-w-0">
                     <h2 className="font-display font-bold text-sm text-slate-900 dark:text-white">
-                      Live AI Quote Concierge
+                      {isInvoiceMode
+                        ? 'Live AI Invoice Concierge'
+                        : isNoteMode
+                          ? 'Live AI Notice Assistant'
+                          : 'Live AI Quote Concierge'}
                     </h2>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Grounded strictly on Quote #{simulatedQuote.quoteNumber}
+                      Grounded strictly on {isInvoiceMode ? 'Invoice' : isNoteMode ? 'Notice' : 'Quote'} #
+                      {simulatedQuote.quoteNumber}
                     </p>
                   </div>
                 </div>
 
                 <div className="px-4 pt-3 pb-2 flex flex-wrap gap-1.5 border-b border-slate-900/5 dark:border-sky-200/10">
-                  {QUICK_CLIENT_PROMPTS.map((q) => (
+                  {(isInvoiceMode
+                    ? QUICK_INVOICE_PROMPTS
+                    : isNoteMode
+                      ? QUICK_NOTICE_PROMPTS
+                      : QUICK_CLIENT_PROMPTS
+                  ).map((q) => (
                     <button
                       key={q}
                       type="button"
@@ -1124,7 +1346,13 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                   {asking && (
                     <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 px-1">
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600" />
-                      <span>Reviewing verified quotation details…</span>
+                      <span>
+                        {isInvoiceMode
+                          ? 'Reviewing verified invoice details…'
+                          : isNoteMode
+                            ? 'Reviewing verified notice details…'
+                            : 'Reviewing verified quotation details…'}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -1140,7 +1368,13 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                     type="text"
                     value={question}
                     onChange={(e) => setQuestion(e.target.value)}
-                    placeholder="Ask about pricing, volume discounts, or terms…"
+                    placeholder={
+                      isInvoiceMode
+                        ? 'Ask about billed items, bank details, due date, or totals…'
+                        : isNoteMode
+                          ? 'Ask about this official notice or contact details…'
+                          : 'Ask about pricing, volume discounts, or terms…'
+                    }
                     className="liquid-input flex-1 h-10 rounded-full px-4 text-xs"
                   />
                   <button
@@ -1157,6 +1391,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           )}
         </div>
       </main>
+      <PdfExportProgressOverlay state={exportProgress} isDark={isDark} />
     </div>
   );
 };

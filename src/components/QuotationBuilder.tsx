@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { motion } from 'framer-motion';
 import QRCode from 'qrcode';
 import {
@@ -50,6 +51,13 @@ import {
   Move,
   ArrowLeftRight,
   Grid3X3,
+  FileDown,
+  Loader2,
+  Printer,
+  Wand2,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
 } from 'lucide-react';
 import type {
   A4SectionId,
@@ -57,6 +65,7 @@ import type {
   CatalogItem,
   CurrencyCode,
   Customer,
+  DocumentMode,
   ElementTransform,
   EmailTemplate,
   ExportOptions,
@@ -75,7 +84,13 @@ import {
   calculateQuotationTotals,
   createSafeId,
   formatMoney,
+  generateInvoiceNumber,
+  generateInvoicePoNumber,
+  generateNoticeNumber,
+  generateQuoteNumber,
 } from '../utils/calculations';
+import { saveLongTermWorkspaceConfig } from '../utils/liquidGlassTokens';
+import { runLiquidMorph } from '../utils/viewTransitionMorph';
 import { OFFICIAL_WINGS_BOTTOM_BORDER_PATH } from '../utils/defaultPresets';
 import { DEFAULT_BANK_DETAILS } from '../utils/publicQuoteNormalizer';
 import {
@@ -93,6 +108,11 @@ import {
 } from '../utils/layoutEngine';
 import { renderEmailTemplate } from '../utils/conflictResolver';
 import { exportQuotationPreview, generatePdfBase64Only } from '../utils/exportEngine';
+import {
+  buildPublicShareUrl,
+  resolveDocumentMode,
+  resolveDynamicQrLabel,
+} from '../utils/quoteShareState';
 import { sendQuotationViaGmail } from '../services/gmailService';
 import { QuotationPreviewA4, type DraggableCanvasElement } from './QuotationPreviewA4';
 import { LiquidToggleSwitch } from './LiquidToggleSwitch';
@@ -102,6 +122,70 @@ import { SortableSectionList } from './SortableSectionList';
 import { SignaturePadModal } from './SignaturePadModal';
 import { AiQuoteToolsModal } from './AiQuoteToolsModal';
 import { EmailTemplatesModal } from './EmailTemplatesModal';
+import {
+  PdfExportProgressOverlay,
+  type PdfExportProgressState,
+} from './PdfExportProgressOverlay';
+import { LiquidQuickGlanceDatePicker } from './LiquidQuickGlanceDatePicker';
+import { InfoTooltip } from './InfoTooltip';
+
+const PHOTOREALISTIC_NOTICE_GLOVES: Array<{
+  name: string;
+  sku: string;
+  description: string;
+  unit: string;
+  unitPriceLkr: number;
+  imageDataUrl: string;
+}> = [
+  {
+    name: 'Cotton Knitted Safety Glove (7G)',
+    sku: 'WE-CK-7G',
+    description: 'Heavy-duty natural cotton seamless knit with reinforced overlock cuff',
+    unit: 'Pair',
+    unitPriceLkr: 135,
+    imageDataUrl: '/assets/aistudio/cotton_knitted_a071752c.webp',
+  },
+  {
+    name: 'Nylon Seamless Inspection Glove (13G)',
+    sku: 'WE-NY-13G',
+    description: 'Low-lint 13-gauge breathable nylon liner for precision assembly',
+    unit: 'Pair',
+    unitPriceLkr: 165,
+    imageDataUrl: '/assets/aistudio/nylon_knitted_6b36cadf.png',
+  },
+  {
+    name: 'Cotton PVC Dotted Grip Glove',
+    sku: 'WE-DC-01',
+    description: 'High-traction PVC micro-dots on knitted cotton palm for warehouse handling',
+    unit: 'Pair',
+    unitPriceLkr: 185,
+    imageDataUrl: '/assets/aistudio/dot_glove_cotton_6094bd5a.jpg',
+  },
+  {
+    name: 'Nylon PVC Dotted Grip Glove',
+    sku: 'WE-DN-02',
+    description: 'Flexible 13G nylon shell with anti-slip PVC grip dots',
+    unit: 'Pair',
+    unitPriceLkr: 210,
+    imageDataUrl: '/assets/aistudio/dot_glove_nylon_f0b508a4.jpg',
+  },
+  {
+    name: 'Open-Finger Cotton Dexterity Glove',
+    sku: 'WE-OF-CT',
+    description: 'Half-finger knitted cotton liner for fine tactile control',
+    unit: 'Pair',
+    unitPriceLkr: 155,
+    imageDataUrl: '/assets/aistudio/open_finger_cotton_99f7ab5f.jpg',
+  },
+  {
+    name: 'Open-Finger Nylon Precision Glove',
+    sku: 'WE-OF-NY',
+    description: 'Breathable open-finger nylon knit for electronics & delicate handling',
+    unit: 'Pair',
+    unitPriceLkr: 175,
+    imageDataUrl: '/assets/aistudio/open_finger_nylon_2a95a942.jpg',
+  },
+];
 
 interface QuotationBuilderProps {
   quotation: Quotation;
@@ -113,8 +197,9 @@ interface QuotationBuilderProps {
     overrideQrConfig?: QrVerificationConfig
   ) => Promise<PublishPublicQuoteResult>;
   onSaveQrVerificationConfig: (config: QrVerificationConfig) => Promise<void>;
-  onOpenPublicPreview: (shareId: string) => void;
+  onOpenPublicPreview: (shareId: string, documentMode?: DocumentMode) => void;
   presets: TemplatePreset[];
+  savedQuotations?: Quotation[];
   customers: Customer[];
   catalogItems: CatalogItem[];
   assets: BrandAsset[];
@@ -171,9 +256,9 @@ const SortableBuilderPanel: React.FC<SortableBuilderPanelProps> = ({
       ref={setNodeRef}
       style={style}
       data-testid={`builder-panel-${id}`}
-      className={`${spanClass} space-y-2.5 ${isDragging ? 'opacity-90' : ''}`}
+      className={`${spanClass} space-y-2.5 ${id === 'editor' ? 'print-hide' : ''} ${isDragging ? 'opacity-90' : ''}`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+      <div className="print-hide flex flex-wrap items-center justify-between gap-2 px-1">
         <button
           type="button"
           {...attributes}
@@ -199,6 +284,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   onSaveQrVerificationConfig,
   onOpenPublicPreview,
   presets,
+  savedQuotations = [],
   customers,
   catalogItems,
   assets,
@@ -221,6 +307,41 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [canvasDragMode, setCanvasDragMode] = useState(false);
+  const [isDarkTheme, setIsDarkTheme] = useState<boolean>(() =>
+    typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+  );
+  const [exportProgress, setExportProgress] = useState<PdfExportProgressState>({
+    visible: false,
+    percent: 0,
+    stage: '',
+    formatLabel: 'A4 PDF',
+  });
+  const previewHostRef = useRef<HTMLDivElement | null>(null);
+  const [previewHostWidth, setPreviewHostWidth] = useState<number>(0);
+
+  useEffect(() => {
+    const el = previewHostRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const updateWidth = () => {
+      const nextW = Math.round(el.clientWidth);
+      if (nextW > 0) setPreviewHostWidth(nextW);
+    };
+    updateWidth();
+    const ro = new ResizeObserver(() => updateWidth());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isPrintPreview]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const syncTheme = () => {
+      setIsDarkTheme(document.documentElement.classList.contains('dark'));
+    };
+    syncTheme();
+    const obs = new MutationObserver(syncTheme);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    return () => obs.disconnect();
+  }, []);
   const [panelOrder, setPanelOrder] = useState<BuilderPanelId[]>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(BUILDER_PANEL_ORDER_KEY) || 'null');
@@ -605,20 +726,69 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   const addBlankLineItem = () => {
     const newLine: QuotationLineItem = {
       id: createSafeId('li'),
-      name: 'Custom Line Item',
-      sku: `CUSTOM-${quotation.payload.lineItems.length + 1}`,
+      name: isInvoiceWorkspace
+        ? 'Invoiced Product Line'
+        : isNoticeWorkspace
+          ? 'Featured Product Item'
+          : 'Custom Line Item',
+      sku: isInvoiceWorkspace
+        ? `INV-ITEM-${quotation.payload.lineItems.length + 1}`
+        : isNoticeWorkspace
+          ? `NTC-ITEM-${quotation.payload.lineItems.length + 1}`
+          : `CUSTOM-${quotation.payload.lineItems.length + 1}`,
       description: '',
       quantity: 1,
-      unit: 'Unit',
+      unit: 'Pair',
       unitMultiplier: 1,
       unitPriceLkr: 0,
       discountPercent: 0,
     };
     updatePayload(
       { lineItems: [...quotation.payload.lineItems, newLine] },
-      'Custom Row Added',
-      'Added blank custom quotation item'
+      isInvoiceWorkspace
+        ? 'Invoice Item Added'
+        : isNoticeWorkspace
+          ? 'Notice Item Added'
+          : 'Custom Row Added',
+      isInvoiceWorkspace
+        ? 'Added item to Invoice Workspace'
+        : isNoticeWorkspace
+          ? 'Added item to Notice Workspace'
+          : 'Added blank custom quotation item'
     );
+  };
+
+  const addPhotorealisticGloveItem = (tpl: (typeof PHOTOREALISTIC_NOTICE_GLOVES)[number]) => {
+    const newLine: QuotationLineItem = {
+      id: createSafeId('li'),
+      name: tpl.name,
+      sku: tpl.sku,
+      description: tpl.description,
+      quantity: 100,
+      unit: tpl.unit,
+      unitMultiplier: 1,
+      unitPriceLkr: tpl.unitPriceLkr,
+      discountPercent: 0,
+      imageDataUrl: tpl.imageDataUrl,
+    };
+    updatePayload(
+      { lineItems: [...quotation.payload.lineItems, newLine] },
+      'Product Added',
+      `Added ${tpl.name} (${tpl.sku})`
+    );
+  };
+
+  const handleUploadLineItemImage = (
+    lineId: string,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      updateLineItem(lineId, { imageDataUrl: String(reader.result || '') });
+    };
+    reader.readAsDataURL(file);
   };
 
   const updateLineItem = (lineId: string, patch: Partial<QuotationLineItem>) => {
@@ -642,7 +812,13 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
     setSaveMessage(null);
     try {
       await onSaveQuotation(quotation);
-      setSaveMessage('Saved to Saved Quotations');
+      setSaveMessage(
+        isInvoiceWorkspace
+          ? 'Saved Invoice & synced Live QR'
+          : isNoticeWorkspace
+            ? 'Saved Notice & synced Live QR'
+            : 'Saved to Saved Quotations'
+      );
       setTimeout(() => setSaveMessage(null), 3200);
     } finally {
       setSaving(false);
@@ -652,6 +828,265 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   const [exportError, setExportError] = useState<string | null>(null);
   const [aiToolsOpen, setAiToolsOpen] = useState(false);
 
+  const activeDocumentMode: DocumentMode = resolveDocumentMode(
+    quotation.payload.documentMode,
+    activePreset,
+    quotation
+  );
+  const isNoticeWorkspace = activeDocumentMode === 'note';
+  const isInvoiceWorkspace = activeDocumentMode === 'invoice';
+
+  // Permanently record preset selections & text edits in long-term workspace config
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveLongTermWorkspaceConfig(activeDocumentMode, {
+        presetId: quotation.presetId,
+        documentTitle: quotation.payload.title,
+        paymentTerms: quotation.payload.paymentTerms,
+        footerDisclaimer: quotation.payload.footerDisclaimer,
+        presetOverrides: quotation.payload.presetOverrides
+          ? { ...quotation.payload.presetOverrides }
+          : undefined,
+      });
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeDocumentMode,
+    quotation.presetId,
+    quotation.payload.title,
+    quotation.payload.paymentTerms,
+    quotation.payload.footerDisclaimer,
+    quotation.payload.presetOverrides,
+  ]);
+
+  const existingNumbersByMode = useMemo(() => {
+    const map: Record<DocumentMode, string[]> = { quotation: [], invoice: [], note: [] };
+    const invoicePos: string[] = [];
+    for (const q of savedQuotations) {
+      const m = resolveDocumentMode(q.payload.documentMode, undefined, q);
+      map[m].push(q.quoteNumber);
+      if (m === 'invoice' && (q.payload.invoicePoNumber || q.payload.referencePoNumber)) {
+        invoicePos.push(q.payload.invoicePoNumber || q.payload.referencePoNumber || '');
+      }
+    }
+    return { map, invoicePos };
+  }, [savedQuotations]);
+
+  const handleSwitchWorkspaceMode = (nextMode: DocumentMode) => {
+    if (nextMode === activeDocumentMode) return;
+
+    const targetPreset =
+      nextMode === 'invoice'
+        ? presets.find((p) => p.config.documentMode === 'invoice' && p.isOfficial) ||
+          presets.find((p) => p.config.documentMode === 'invoice') ||
+          activePreset
+        : nextMode === 'note'
+          ? presets.find((p) => p.config.documentMode === 'note') || activePreset
+          : presets.find(
+              (p) =>
+                p.config.documentMode !== 'note' &&
+                p.config.documentMode !== 'invoice' &&
+                p.isOfficial
+            ) ||
+            presets.find(
+              (p) => p.config.documentMode !== 'note' && p.config.documentMode !== 'invoice'
+            ) ||
+            activePreset;
+
+    // Non-destructively stash current mode's number & VAT flag before switching
+    const prevSavedQuoteNum =
+      activeDocumentMode === 'quotation'
+        ? quotation.quoteNumber
+        : quotation.payload.savedQuotationNumber;
+    const prevSavedQuoteVat =
+      activeDocumentMode === 'quotation'
+        ? quotation.payload.vatEnabled
+        : (quotation.payload.savedQuotationVatEnabled ?? true);
+    const prevSavedInvNum =
+      activeDocumentMode === 'invoice'
+        ? quotation.quoteNumber
+        : quotation.payload.invoiceNumber;
+    const prevSavedInvVat =
+      activeDocumentMode === 'invoice'
+        ? quotation.payload.vatEnabled
+        : (quotation.payload.savedInvoiceVatEnabled ?? false);
+    const prevSavedNoticeNum =
+      activeDocumentMode === 'note'
+        ? quotation.quoteNumber
+        : quotation.payload.noteReference;
+
+    // Auto-generate editable massive-gap non-overlapping numbers for each isolated workspace
+    const ensuredQuoteNumber =
+      prevSavedQuoteNum && /^WE-Q-/i.test(prevSavedQuoteNum.trim())
+        ? prevSavedQuoteNum.trim()
+        : generateQuoteNumber(
+            existingNumbersByMode.map.quotation.length,
+            existingNumbersByMode.map.quotation
+          );
+    const ensuredInvoiceNumber =
+      prevSavedInvNum && /^WE-INV-/i.test(prevSavedInvNum.trim())
+        ? prevSavedInvNum.trim()
+        : generateInvoiceNumber(
+            existingNumbersByMode.map.invoice.length,
+            existingNumbersByMode.map.invoice
+          );
+    const ensuredNoticeNumber =
+      prevSavedNoticeNum && /^WE-NTC-/i.test(prevSavedNoticeNum.trim())
+        ? prevSavedNoticeNum.trim()
+        : generateNoticeNumber(
+            existingNumbersByMode.map.note.length,
+            existingNumbersByMode.map.note
+          );
+    const ensuredInvoicePo =
+      quotation.payload.invoicePoNumber?.trim() ||
+      quotation.payload.referencePoNumber?.trim() ||
+      generateInvoicePoNumber(
+        existingNumbersByMode.invoicePos.length,
+        existingNumbersByMode.invoicePos
+      );
+    const ensuredInvoiceDueDate =
+      quotation.payload.invoiceDueDate ||
+      quotation.payload.validUntil ||
+      new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+    const nextQuoteNumber =
+      nextMode === 'invoice'
+        ? ensuredInvoiceNumber
+        : nextMode === 'note'
+          ? ensuredNoticeNumber
+          : ensuredQuoteNumber;
+
+    const currentTitle = (quotation.payload.title || '').trim();
+    const isGenericDocTitle =
+      !currentTitle ||
+      /^(quotation|commercial\s+quotation|invoice|proforma\s+invoice|tax\s+invoice|official\s+note|official\s+notice|dispatch\s+notice|commercial\s+notice)$/i.test(
+        currentTitle
+      );
+
+    const nextTitle =
+      nextMode === 'invoice'
+        ? isGenericDocTitle
+          ? 'INVOICE'
+          : currentTitle
+        : nextMode === 'note'
+          ? isGenericDocTitle
+            ? 'OFFICIAL NOTICE'
+            : currentTitle
+          : isGenericDocTitle
+            ? 'QUOTATION'
+            : currentTitle;
+
+    const nextQrLabel = resolveDynamicQrLabel(mergedConfig.qrLabel, nextMode);
+
+    const nextVatEnabled =
+      nextMode === 'invoice'
+        ? prevSavedInvVat
+        : nextMode === 'quotation'
+          ? prevSavedQuoteVat
+          : false;
+
+    const nextOverrides: Partial<PresetLayoutConfig> = {
+      ...(quotation.payload.presetOverrides || {}),
+      documentMode: nextMode,
+      qrLabel: nextQrLabel,
+    };
+
+    if (nextMode === 'invoice') {
+      nextOverrides.showBankDetails =
+        quotation.payload.presetOverrides?.showBankDetails ?? true;
+      nextOverrides.showPaymentTerms =
+        quotation.payload.presetOverrides?.showPaymentTerms ?? true;
+      nextOverrides.showDiscountColumn =
+        quotation.payload.presetOverrides?.showDiscountColumn ?? false;
+      nextOverrides.showProductThumbnails =
+        quotation.payload.presetOverrides?.showProductThumbnails ?? true;
+      nextOverrides.showVatNumber = nextVatEnabled;
+    } else if (nextMode === 'quotation') {
+      nextOverrides.showDiscountColumn =
+        quotation.payload.presetOverrides?.showDiscountColumn ?? true;
+      nextOverrides.showVatNumber = nextVatEnabled;
+    } else {
+      nextOverrides.showVatNumber = false;
+      nextOverrides.showDiscountColumn = false;
+      nextOverrides.showBankDetails = false;
+      nextOverrides.showTotalInWords = false;
+    }
+
+    const nextPayload: Quotation['payload'] = {
+      ...quotation.payload,
+      documentMode: nextMode,
+      title: nextTitle,
+      vatEnabled: nextVatEnabled,
+      savedQuotationNumber: ensuredQuoteNumber,
+      savedQuotationVatEnabled: prevSavedQuoteVat,
+      savedInvoiceVatEnabled: prevSavedInvVat,
+      invoiceNumber: ensuredInvoiceNumber,
+      noteReference: ensuredNoticeNumber,
+      invoicePoNumber: ensuredInvoicePo,
+      invoiceDueDate: ensuredInvoiceDueDate,
+      showPoNumberOnInvoice: quotation.payload.showPoNumberOnInvoice ?? true,
+      showDueDateOnInvoice: quotation.payload.showDueDateOnInvoice ?? true,
+      bankDetails:
+        nextMode === 'invoice'
+          ? quotation.payload.bankDetails || { ...DEFAULT_BANK_DETAILS }
+          : quotation.payload.bankDetails,
+      paymentTerms:
+        nextMode === 'invoice' && !quotation.payload.paymentTerms?.trim()
+          ? 'Payment due within 14 days from invoice date via corporate bank transfer. Quote Invoice Number as remittance reference.'
+          : quotation.payload.paymentTerms,
+      noteSubject:
+        nextMode === 'note'
+          ? quotation.payload.noteSubject || 'Official Product & Supply Update'
+          : quotation.payload.noteSubject,
+      noteSalutation:
+        nextMode === 'note'
+          ? quotation.payload.noteSalutation || 'Dear Valued Partner,'
+          : quotation.payload.noteSalutation,
+      noteBody:
+        nextMode === 'note'
+          ? quotation.payload.noteBody ||
+            'Please find the latest official update from Wings Enterprises (Pvt) Ltd regarding our industrial glove product specifications, unit availability, and scheduled dispatch allocations.'
+          : quotation.payload.noteBody,
+      noteSignOff:
+        nextMode === 'note'
+          ? quotation.payload.noteSignOff || 'Yours sincerely,\nWings Enterprises Management'
+          : quotation.payload.noteSignOff,
+      presetOverrides: nextOverrides,
+    };
+
+    const nextTotals = calculateQuotationTotals(nextPayload, quotation.exchangeRate);
+    const savedRecordWithSameId = (savedQuotations || []).find((q) => q.id === quotation.id);
+    const savedRecordMode = savedRecordWithSameId
+      ? resolveDocumentMode(savedRecordWithSameId.payload.documentMode, undefined, savedRecordWithSameId)
+      : null;
+    const needsFreshWorkspaceId = Boolean(savedRecordWithSameId && savedRecordMode !== nextMode);
+    const nextDocId = needsFreshWorkspaceId
+      ? createSafeId(nextMode === 'invoice' ? 'inv' : nextMode === 'note' ? 'ntc' : 'quote')
+      : quotation.id;
+    const nextPublicShareId = needsFreshWorkspaceId ? undefined : quotation.publicShareId;
+
+    runLiquidMorph(() => {
+      onChangeQuotation(
+        {
+          ...quotation,
+          id: nextDocId,
+          publicShareId: nextPublicShareId,
+          quoteNumber: nextQuoteNumber,
+          presetId: targetPreset.id,
+          payload: nextPayload,
+          grandTotal: nextTotals.grandTotalDisplay,
+          grandTotalLkr: nextTotals.grandTotalLkr,
+        },
+        'Workspace Mode Switched',
+        nextMode === 'invoice'
+          ? `Switched to Invoice Workspace (${ensuredInvoiceNumber}, VAT off by default)`
+          : nextMode === 'note'
+            ? `Switched to Notice Workspace (${ensuredNoticeNumber})`
+            : `Switched back to Quotation Workspace (${ensuredQuoteNumber})`
+      );
+    });
+  };
+
   const handleRunExport = async () => {
     const previewEl = document.getElementById('quotation-a4-preview');
     if (!previewEl) {
@@ -660,23 +1095,42 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
     }
     setExporting(true);
     setExportError(null);
+    setExportModalOpen(false);
+    const formatLabel =
+      exportOpts.format === 'pdf'
+        ? `${(exportOpts.paperSize || 'a4').toUpperCase()} PDF`
+        : `HD ${exportOpts.format.toUpperCase()}`;
+    setExportProgress({
+      visible: true,
+      percent: 6,
+      stage: 'Initializing A4 export engine…',
+      formatLabel,
+    });
     try {
-      // Wait a tick if thumbnail toggle changed the preview DOM
-      await new Promise((r) => setTimeout(r, 120));
-      await exportQuotationPreview(previewEl, quotation.quoteNumber, {
-        ...exportOpts,
-        metadata: {
-          title: `${quotation.payload.title || 'Quotation'} ${quotation.quoteNumber}`,
-          author: quotation.payload.companyName || profile.companyName,
-          subject: `Prepared for ${quotation.payload.customerName || 'Client'}`,
-          keywords: `${quotation.quoteNumber}, ${quotation.currency}, Wings Quote Studio`,
+      await new Promise((r) => setTimeout(r, 140));
+      await exportQuotationPreview(
+        previewEl,
+        quotation.quoteNumber,
+        {
+          ...exportOpts,
+          paperSize: exportOpts.paperSize || 'a4',
+          metadata: {
+            title: `${quotation.payload.title || (isNoticeWorkspace ? 'Notice' : 'Quotation')} ${quotation.quoteNumber}`,
+            author: quotation.payload.companyName || profile.companyName,
+            subject: `Prepared for ${quotation.payload.customerName || 'Client'}`,
+            keywords: `${quotation.quoteNumber}, ${quotation.currency}, Wings Quote Studio`,
+          },
         },
-      });
-      setSaveMessage(
-        `Downloaded ${quotation.quoteNumber}.${exportOpts.format}`
+        {
+          strictSinglePage: !isNoticeWorkspace,
+          onProgress: (percent, stage) => {
+            setExportProgress({ visible: true, percent, stage, formatLabel });
+          },
+        }
       );
+      setSaveMessage(`Downloaded ${quotation.quoteNumber}.${exportOpts.format}`);
       setTimeout(() => setSaveMessage(null), 3200);
-      setExportModalOpen(false);
+      await new Promise((r) => setTimeout(r, 480));
     } catch (err) {
       setExportError(
         err instanceof Error
@@ -684,6 +1138,61 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
           : 'Export failed unexpectedly. Please retry.'
       );
     } finally {
+      setExportProgress((prev) => ({ ...prev, visible: false }));
+      setExporting(false);
+    }
+  };
+
+  const handleQuickExportA4Pdf = async () => {
+    const previewEl = document.getElementById('quotation-a4-preview');
+    if (!previewEl) {
+      setExportError('Live A4 preview could not be located. Please retry.');
+      return;
+    }
+    setExporting(true);
+    setExportError(null);
+    setExportProgress({
+      visible: true,
+      percent: 8,
+      stage: 'Preparing A4 document canvas…',
+      formatLabel: 'A4 PDF',
+    });
+    try {
+      await new Promise((r) => setTimeout(r, 120));
+      await exportQuotationPreview(
+        previewEl,
+        quotation.quoteNumber,
+        {
+          ...exportOpts,
+          format: 'pdf',
+          paperSize: 'a4',
+          highResScale: 2,
+          showPageNumbers: isNoticeWorkspace,
+          metadata: {
+            title: `${quotation.payload.title || (isNoticeWorkspace ? 'Notice' : 'Quotation')} ${quotation.quoteNumber}`,
+            author: quotation.payload.companyName || profile.companyName,
+            subject: `Prepared for ${quotation.payload.customerName || 'Client'}`,
+            keywords: `${quotation.quoteNumber}, ${quotation.currency}, Wings Quote Studio`,
+          },
+        },
+        {
+          strictSinglePage: !isNoticeWorkspace,
+          onProgress: (percent, stage) => {
+            setExportProgress({ visible: true, percent, stage, formatLabel: 'A4 PDF' });
+          },
+        }
+      );
+      setSaveMessage(`Downloaded A4 PDF (${quotation.quoteNumber}.pdf)`);
+      setTimeout(() => setSaveMessage(null), 3200);
+      await new Promise((r) => setTimeout(r, 480));
+    } catch (err) {
+      setExportError(
+        err instanceof Error
+          ? err.message
+          : 'Quick A4 PDF export failed. Please retry.'
+      );
+    } finally {
+      setExportProgress((prev) => ({ ...prev, visible: false }));
       setExporting(false);
     }
   };
@@ -693,7 +1202,11 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
     setQrNotice(null);
     try {
       const result = await onPublishPublicQr(quotation, activePreset, overrideCfg);
-      const url = `${window.location.origin}/?quote=${encodeURIComponent(result.shareId)}`;
+      const url = buildPublicShareUrl(
+        window.location.origin,
+        result.shareId,
+        activeDocumentMode
+      );
       setQrShareId(result.shareId);
       setQrShareUrl(url);
       setQrSyncedToCloud(result.syncedToCloud);
@@ -727,7 +1240,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
       grandTotal: formatMoney(totals.grandTotalDisplay, quotation.currency),
       validUntil: quotation.payload.validUntil,
       publicQuoteUrl: quotation.publicShareId
-        ? `${window.location.origin}/?quote=${encodeURIComponent(quotation.publicShareId)}`
+        ? buildPublicShareUrl(window.location.origin, quotation.publicShareId, activeDocumentMode)
         : 'Available upon request',
       companyName: quotation.payload.companyName || profile.companyName,
       senderName: quotation.payload.signature.signerName || profile.displayName || 'Sales Team',
@@ -835,52 +1348,120 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pb-28">
       {/* Action Toolbar */}
       {!isPrintPreview && (
-        <div className="liquid-glass rounded-2xl p-3.5 mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div
+          data-testid="builder-action-toolbar"
+          className="print-hide liquid-glass rounded-2xl ws-density-toolbar flex flex-wrap items-center justify-between gap-3"
+        >
           <div className="flex flex-wrap items-center gap-3">
             <div>
               <p className="text-[11px] font-medium text-sky-700 dark:text-sky-300">
-                Active Quotation · {quotation.status}
+                {isInvoiceWorkspace
+                  ? 'Invoice Workspace'
+                  : isNoticeWorkspace
+                    ? 'Notice Workspace'
+                    : 'Active Quotation'}{' '}
+                · {quotation.status}
               </p>
               <div className="flex items-center gap-2">
-                <span className="font-display font-bold text-base text-slate-900 dark:text-white font-mono-num">
-                  {quotation.quoteNumber}
+                <span
+                  data-testid="builder-active-doc-number"
+                  className="font-display font-bold text-base text-slate-900 dark:text-white font-mono-num"
+                >
+                  {isNoticeWorkspace
+                    ? quotation.payload.noteReference || quotation.quoteNumber
+                    : quotation.quoteNumber}
                 </span>
-                <span className="text-xs text-slate-500 dark:text-slate-400">·</span>
-                <span className="text-sm font-mono-num font-semibold text-sky-700 dark:text-sky-300">
-                  {formatMoney(totals.grandTotalDisplay, quotation.currency)}
-                </span>
+                {!isNoticeWorkspace && (
+                  <>
+                    <span className="text-xs text-slate-500 dark:text-slate-400">·</span>
+                    <span className="text-sm font-mono-num font-semibold text-sky-700 dark:text-sky-300">
+                      {formatMoney(totals.grandTotalDisplay, quotation.currency)}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
 
-            {/* Currency Converter Selector (LKR Default) */}
+            {/* Dedicated 3-Way Workspace Mode Switcher: Quotation / Invoice Workspace / Notice Workspace */}
             <div className="flex items-center gap-1.5 pl-3 border-l border-slate-900/10 dark:border-sky-200/15">
-              <label htmlFor="quote-currency" className="text-xs text-slate-500 dark:text-slate-400">
-                Currency
-              </label>
-              <LiquidSelect
-                id="quote-currency"
-                ariaLabel="Select quotation currency"
-                size="xs"
-                value={quotation.currency}
-                onChange={(val) => handleSelectCurrency(val as CurrencyCode)}
-                minMenuWidth={140}
-                className="w-[86px] font-mono-num font-medium"
-                options={(Object.keys(CURRENCY_META) as CurrencyCode[]).map((code) => ({
-                  value: code,
-                  label: code,
-                  badge: CURRENCY_META[code].symbol,
-                }))}
-              />
-              <button
-                type="button"
-                onClick={onRefreshRates}
-                title={`Exchange rates (${ratesSource})`}
-                aria-label="Refresh live currency exchange rates"
-                className="liquid-btn-ghost p-1.5 rounded-lg cursor-pointer"
+              <div
+                data-testid="workspace-mode-switch"
+                className="liquid-segmented-track p-1 rounded-full inline-flex items-center gap-0.5"
               >
-                <RefreshCw className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
-              </button>
+                {(
+                  [
+                    ['quotation', 'Quotation'],
+                    ['invoice', 'Invoice Workspace'],
+                    ['note', 'Notice Workspace'],
+                  ] as const
+                ).map(([modeId, modeLabel]) => {
+                  const active = activeDocumentMode === modeId;
+                  return (
+                    <button
+                      key={modeId}
+                      type="button"
+                      data-testid={`workspace-mode-${modeId}`}
+                      onClick={() => handleSwitchWorkspaceMode(modeId)}
+                      className={`relative px-3 py-1 rounded-full text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'text-sky-800 dark:text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="workspaceModeJellyPill"
+                          transition={{ type: 'spring', stiffness: 460, damping: 22 }}
+                          className="liquid-segmented-pill absolute inset-0 rounded-full"
+                        />
+                      )}
+                      <span className="relative z-10">{modeLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <InfoTooltip
+                title="Dedicated Workspaces"
+                content="Switch non-destructively between Quotation, Invoice Workspace (auto-generated Invoice # & PO #, VAT off by default, bank & payment terms, isolated ?invoice= QR links), and Notice Workspace (?notice= QR links)."
+                isDark={isDarkTheme}
+                testId="info-workspace-mode"
+              />
             </div>
+
+            {/* Currency Converter Selector (Hidden in Notice Workspace, Reappears in Quotation & Invoice Workspaces) */}
+            {!isNoticeWorkspace && (
+              <div
+                data-testid="builder-currency-selector"
+                className="flex items-center gap-1.5 pl-3 border-l border-slate-900/10 dark:border-sky-200/15"
+              >
+                <label htmlFor="quote-currency" className="text-xs text-slate-500 dark:text-slate-400">
+                  Currency
+                </label>
+                <LiquidSelect
+                  id="quote-currency"
+                  ariaLabel="Select quotation currency"
+                  size="xs"
+                  value={quotation.currency}
+                  onChange={(val) => handleSelectCurrency(val as CurrencyCode)}
+                  minMenuWidth={140}
+                  className="w-[86px] font-mono-num font-medium"
+                  options={(Object.keys(CURRENCY_META) as CurrencyCode[]).map((code) => ({
+                    value: code,
+                    label: code,
+                    badge: CURRENCY_META[code].symbol,
+                  }))}
+                />
+                <button
+                  type="button"
+                  onClick={onRefreshRates}
+                  title={`Exchange rates (${ratesSource})`}
+                  aria-label="Refresh live currency exchange rates"
+                  className="liquid-btn-ghost p-1.5 rounded-lg cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -900,21 +1481,39 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
 
             <button
               type="button"
+              onClick={() => window.print()}
+              data-testid="builder-print-a4-btn"
+              title="Print ONLY the isolated A4 document"
+              className="liquid-btn-ghost px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Print A4</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onTogglePrintPreview}
               className="liquid-btn-ghost px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Eye className="w-3.5 h-3.5" />
-              <span>Print Preview</span>
+              <span>Preview</span>
             </button>
 
             <button
               type="button"
               data-cursor-target="builder-qr"
+              data-testid="builder-live-qr-btn"
               onClick={() => void handleOpenQrModal()}
               className="liquid-btn-ghost px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <QrCode className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-              <span>Live QR Link</span>
+              <span>
+                {isInvoiceWorkspace
+                  ? 'Live Invoice QR'
+                  : isNoticeWorkspace
+                    ? 'Live Notice QR'
+                    : 'Live QR Link'}
+              </span>
             </button>
 
             <button
@@ -945,12 +1544,21 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
             <button
               type="button"
               data-cursor-target="builder-save"
+              data-testid="builder-save-btn"
               disabled={saving}
               onClick={() => void handleSave()}
               className="liquid-btn-primary px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>{saving ? 'Saving…' : 'Save Quotation'}</span>
+              <span>
+                {saving
+                  ? 'Saving…'
+                  : isInvoiceWorkspace
+                    ? 'Save Invoice'
+                    : isNoticeWorkspace
+                      ? 'Save Notice'
+                      : 'Save Quotation'}
+              </span>
             </button>
           </div>
         </div>
@@ -958,11 +1566,19 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
 
       {/* Print Preview Exit Bar */}
       {isPrintPreview && (
-        <div className="mb-4 flex items-center justify-between liquid-glass-strong rounded-2xl px-4 py-3">
+        <div className="print-hide mb-4 flex items-center justify-between liquid-glass-strong rounded-2xl px-4 py-3">
           <span className="text-sm font-display font-semibold text-slate-900 dark:text-white">
             Clean Print Preview Mode — {quotation.quoteNumber}
           </span>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Print A4 Only</span>
+            </button>
             <button
               type="button"
               onClick={() => setExportModalOpen(true)}
@@ -987,7 +1603,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
       {!isPrintPreview && (
         <div
           data-testid="builder-snap-grid-bar"
-          className="liquid-glass rounded-full px-3.5 py-2 flex flex-wrap items-center justify-between gap-2.5"
+          className="print-hide liquid-glass rounded-full px-3.5 py-2 mb-4 flex flex-wrap items-center justify-between gap-2.5"
         >
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="flex items-center gap-2">
@@ -995,6 +1611,12 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               <span className="text-[11px] font-display font-bold text-slate-800 dark:text-slate-100">
                 Snap to Grid
               </span>
+              <InfoTooltip
+                title="Enterprise Snap-to-Grid"
+                content="Aligns dragged workspace panels and interactive A4 canvas overlays (logo, signature, seal, watermark) cleanly onto an 8px, 16px, or 24px grid."
+                isDark={isDarkTheme}
+                testId="info-snap-grid"
+              />
               <LiquidToggleSwitch
                 size="sm"
                 tone="sky"
@@ -1071,7 +1693,8 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
       >
         <SortableContext items={panelOrder} strategy={horizontalListSortingStrategy}>
           <div
-            className={`relative grid gap-6 rounded-[30px] transition-all ${
+            data-testid="builder-workspace-grid"
+            className={`relative grid ws-density-grid rounded-[30px] transition-all ${
               isPrintPreview ? 'grid-cols-1' : 'lg:grid-cols-12 items-start'
             } ${
               isDraggingPanel && snapToGrid
@@ -1091,9 +1714,18 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 spanClass={`${BUILDER_GRID_RATIO_META[gridRatio].editorSpan} ${
                   panelOrder[0] === 'editor' ? 'lg:order-1' : 'lg:order-2'
                 }`}
-                title="Quotation Studio Controls"
+                title={
+                  isInvoiceWorkspace
+                    ? 'Invoice Studio Controls'
+                    : isNoticeWorkspace
+                      ? 'Notice Studio Controls'
+                      : 'Quotation Studio Controls'
+                }
               >
-                <div className="liquid-glass rounded-[28px] p-5 space-y-5">
+                <div
+                  data-testid="builder-editor-container"
+                  className="liquid-glass rounded-[28px] ws-density-container ws-density-stack"
+                >
             {/* Fluid Liquid Glass Segmented Control Sub-Tabs */}
             <div className="liquid-segmented-track grid grid-cols-4 gap-1 p-1.5 rounded-2xl">
               {(
@@ -1120,7 +1752,9 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     {isActive && (
                       <motion.span
                         layoutId="builderSubTabPill"
-                        transition={{ type: 'spring', stiffness: 420, damping: 28, mass: 0.7 }}
+                        initial={{ scaleX: 1.12, scaleY: 0.9 }}
+                        animate={{ scaleX: 1, scaleY: 1 }}
+                        transition={{ type: 'spring', stiffness: 460, damping: 20, mass: 0.65 }}
                         className="liquid-segmented-pill absolute inset-0 rounded-xl"
                       />
                     )}
@@ -1252,230 +1886,727 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   </form>
                 )}
 
-                {/* Document Metadata */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      Document Title
-                    </label>
-                    <input
-                      type="text"
-                      value={quotation.payload.title}
-                      onChange={(e) => updatePayload({ title: e.target.value })}
-                      className="liquid-input w-full px-3 py-2 rounded-xl text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      Quote Number
-                    </label>
-                    <input
-                      type="text"
-                      value={quotation.quoteNumber}
-                      onChange={(e) =>
-                        onChangeQuotation({ ...quotation, quoteNumber: e.target.value })
-                      }
-                      className="liquid-input w-full px-3 py-2 rounded-xl text-sm font-mono-num"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      Issue Date
-                    </label>
-                    <input
-                      type="date"
-                      value={quotation.payload.issueDate}
-                      onChange={(e) => updatePayload({ issueDate: e.target.value })}
-                      className="liquid-input w-full px-3 py-2 rounded-xl text-sm font-mono-num"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      Valid Until
-                    </label>
-                    <input
-                      type="date"
-                      value={quotation.payload.validUntil}
-                      onChange={(e) => updatePayload({ validUntil: e.target.value })}
-                      className="liquid-input w-full px-3 py-2 rounded-xl text-sm font-mono-num"
-                    />
-                  </div>
-                </div>
+                {/* Document Metadata — Cleanly Tailored to Notice Workspace vs Quotation Mode */}
+                {isNoticeWorkspace ? (
+                  <div data-testid="notice-workspace-fields" className="space-y-3.5">
+                    <div className="p-3 rounded-2xl bg-sky-500/8 border border-sky-400/25 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-sky-900 dark:text-sky-200">
+                        Standalone Notice Workspace Active
+                      </span>
+                      <InfoTooltip
+                        title="Dedicated Notice Workspace"
+                        content="Quotation-only fields (PO#, Lead Time, Warranty, Packing, VAT) are hidden automatically. Extended multi-paragraph notices auto-paginate cleanly across A4 pages, and QR links route to ?notice=."
+                        isDark={isDarkTheme}
+                        testId="info-notice-workspace"
+                      />
+                    </div>
 
-                {/* Commercial Reference Strip (PO #, Lead Time, Warranty) */}
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      PO / Ref #
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. PO-2026-88"
-                      value={quotation.payload.referencePoNumber || ''}
-                      onChange={(e) => updatePayload({ referencePoNumber: e.target.value })}
-                      className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs font-mono-num"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      Delivery Lead Time
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. 7–10 Work Days"
-                      value={quotation.payload.deliveryLeadTime || ''}
-                      onChange={(e) => updatePayload({ deliveryLeadTime: e.target.value })}
-                      className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      Quality / Warranty
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. ISO / EN388 QA"
-                      value={quotation.payload.warrantyNote || ''}
-                      onChange={(e) => updatePayload({ warrantyNote: e.target.value })}
-                      className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
-                    />
-                  </div>
-                </div>
-
-                {/* Export / Trade Terms & Sales Representative */}
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      Incoterms / Delivery Basis
-                    </label>
-                    <LiquidSelect
-                      size="xs"
-                      ariaLabel="Select Incoterms"
-                      value={quotation.payload.incoterms || ''}
-                      onChange={(val) => updatePayload({ incoterms: val })}
-                      options={[
-                        { value: '', label: 'None / Not Specified' },
-                        { value: 'Ex-Works (EXW) Colombo', label: 'Ex-Works (EXW) Colombo' },
-                        { value: 'FOB Colombo Port', label: 'FOB Colombo Port' },
-                        { value: 'CIF Destination Port', label: 'CIF Destination Port' },
-                        { value: 'DDP Client Warehouse', label: 'DDP Client Warehouse' },
-                        { value: 'Island-wide Direct Delivery', label: 'Island-wide Direct Delivery' },
-                      ]}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      Packing Specification
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. 12 pairs/poly, 300/ctn"
-                      value={quotation.payload.packingSpec || ''}
-                      onChange={(e) => updatePayload({ packingSpec: e.target.value })}
-                      className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      Prepared By (Sales Rep)
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Kasun Perera — Export Sales"
-                      value={quotation.payload.preparedByName || ''}
-                      onChange={(e) => updatePayload({ preparedByName: e.target.value })}
-                      className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      Sales Rep Direct Phone
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. +94 77 248 9200"
-                      value={quotation.payload.preparedByPhone || ''}
-                      onChange={(e) => updatePayload({ preparedByPhone: e.target.value })}
-                      className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs font-mono-num"
-                    />
-                  </div>
-                </div>
-
-                {/* Custom Commercial Spec Fields (HS Code, Origin, Sample Ref, etc.) */}
-                <div className="p-3 rounded-2xl bg-white/40 dark:bg-slate-900/35 border border-white/65 dark:border-sky-200/15 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-                      Custom Commercial Fields (HS Code, Origin, Certs)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updatePayload({
-                          customFields: [
-                            ...(quotation.payload.customFields || []),
-                            { label: '', value: '' },
-                          ],
-                        })
-                      }
-                      className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-semibold text-sky-700 dark:text-sky-300 flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Add Field</span>
-                    </button>
-                  </div>
-                  {(quotation.payload.customFields || []).length === 0 ? (
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Add optional key-value specifications rendered neatly on the A4 quote &amp; QR portal.
-                    </p>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {(quotation.payload.customFields || []).map((cf, idx) => (
-                        <div key={`cf-${idx}`} className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            placeholder="Label (e.g. HS Code)"
-                            value={cf.label}
-                            onChange={(e) =>
-                              updatePayload({
-                                customFields: (quotation.payload.customFields || []).map((f, i) =>
-                                  i === idx ? { ...f, label: e.target.value } : f
-                                ),
-                              })
-                            }
-                            className="liquid-input w-2/5 px-2.5 py-1.5 rounded-xl text-xs"
-                          />
-                          <input
-                            type="text"
-                            placeholder="Value (e.g. 6116.92)"
-                            value={cf.value}
-                            onChange={(e) =>
-                              updatePayload({
-                                customFields: (quotation.payload.customFields || []).map((f, i) =>
-                                  i === idx ? { ...f, value: e.target.value } : f
-                                ),
-                              })
-                            }
-                            className="liquid-input flex-1 px-2.5 py-1.5 rounded-xl text-xs"
-                          />
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          Notice Title
+                        </label>
+                        <input
+                          type="text"
+                          value={quotation.payload.title}
+                          onChange={(e) => updatePayload({ title: e.target.value })}
+                          placeholder="OFFICIAL NOTICE"
+                          className="liquid-input w-full px-3 py-2 rounded-xl text-sm"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                            Notice Reference #
+                          </label>
                           <button
                             type="button"
-                            aria-label="Remove custom field"
-                            onClick={() =>
-                              updatePayload({
-                                customFields: (quotation.payload.customFields || []).filter(
-                                  (_, i) => i !== idx
-                                ),
-                              })
-                            }
-                            className="liquid-btn-ghost p-1.5 rounded-full text-rose-500 cursor-pointer"
+                            data-testid="notice-regen-number-btn"
+                            title="Auto-generate next Notice Number (900001+)"
+                            onClick={() => {
+                              const nextNum = generateNoticeNumber(
+                                existingNumbersByMode.map.note.length,
+                                [...existingNumbersByMode.map.note, quotation.quoteNumber]
+                              );
+                              onChangeQuotation({
+                                ...quotation,
+                                quoteNumber: nextNum,
+                                payload: { ...quotation.payload, noteReference: nextNum },
+                              });
+                            }}
+                            className="text-[10px] font-semibold text-sky-700 dark:text-sky-300 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Wand2 className="w-2.5 h-2.5" />
+                            <span>Auto</span>
                           </button>
                         </div>
-                      ))}
+                        <input
+                          type="text"
+                          data-testid="notice-number-input"
+                          value={quotation.payload.noteReference || quotation.quoteNumber}
+                          onChange={(e) => {
+                            onChangeQuotation({
+                              ...quotation,
+                              quoteNumber: e.target.value,
+                              payload: { ...quotation.payload, noteReference: e.target.value },
+                            });
+                          }}
+                          className="liquid-input w-full px-3 py-2 rounded-xl text-sm font-mono-num"
+                        />
+                      </div>
                     </div>
-                  )}
-                </div>
+
+                    <div>
+                      <div className="flex items-center gap-1.5 mb-1">
+                        <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                          Notice Issue Date
+                        </label>
+                        <InfoTooltip
+                          title="Quick Glance Calendar"
+                          content="Select the official notice date with quick month navigation, time chip, and instant Reset."
+                          isDark={isDarkTheme}
+                          testId="info-notice-date"
+                        />
+                      </div>
+                      <LiquidQuickGlanceDatePicker
+                        label="Notice Issue Date"
+                        value={quotation.payload.issueDate}
+                        onChange={(nextIso) => updatePayload({ issueDate: nextIso })}
+                        isDark={isDarkTheme}
+                        testId="date-picker-notice-issue"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Notice Subject / Headline
+                      </label>
+                      <input
+                        type="text"
+                        data-testid="notice-subject-input"
+                        value={quotation.payload.noteSubject || ''}
+                        onChange={(e) => updatePayload({ noteSubject: e.target.value })}
+                        placeholder="e.g. Updated Export Pricing & New Glove Stock Dispatch"
+                        className="liquid-input w-full px-3 py-2 rounded-xl text-sm font-medium"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Salutation
+                      </label>
+                      <input
+                        type="text"
+                        value={quotation.payload.noteSalutation || ''}
+                        onChange={(e) => updatePayload({ noteSalutation: e.target.value })}
+                        placeholder="Dear Valued Partner,"
+                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                          Notice Message Body (Auto-Paginates on A4)
+                        </label>
+                        <InfoTooltip
+                          title="Multi-Page Auto-Pagination"
+                          content="Extended paragraphs automatically flow across discrete A4 sheets with reserved space for featured Notice Items, signature, and bottom border."
+                          isDark={isDarkTheme}
+                          testId="info-notice-body"
+                        />
+                      </div>
+                      <textarea
+                        rows={6}
+                        data-testid="notice-body-input"
+                        value={quotation.payload.noteBody || ''}
+                        onChange={(e) => updatePayload({ noteBody: e.target.value })}
+                        placeholder="Write your official announcement, dispatch schedule, or product bulletin here…"
+                        className="liquid-input w-full px-3 py-2.5 rounded-2xl text-xs leading-relaxed"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Closing Sign-Off
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={quotation.payload.noteSignOff || ''}
+                        onChange={(e) => updatePayload({ noteSignOff: e.target.value })}
+                        placeholder="Yours sincerely,\nWings Enterprises Management"
+                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+                      />
+                    </div>
+                  </div>
+                ) : isInvoiceWorkspace ? (
+                  <div data-testid="invoice-workspace-fields" className="space-y-3.5">
+                    <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-400/30 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-200">
+                        Dedicated Invoice Workspace Active
+                      </span>
+                      <InfoTooltip
+                        title="Dedicated Invoice Workspace"
+                        content="Uses auto-generated editable Invoice & PO numbers, keeps VAT off by default until enabled, includes Bank & Payment Terms, hides Quotation-only fields cleanly, and publishes to isolated ?invoice= live QR links."
+                        isDark={isDarkTheme}
+                        testId="info-invoice-workspace"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          Invoice Title
+                        </label>
+                        <input
+                          type="text"
+                          data-testid="invoice-title-input"
+                          value={quotation.payload.title}
+                          onChange={(e) => updatePayload({ title: e.target.value })}
+                          placeholder="INVOICE"
+                          className="liquid-input w-full px-3 py-2 rounded-xl text-sm"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                            Invoice Number
+                          </label>
+                          <button
+                            type="button"
+                            data-testid="invoice-regen-number-btn"
+                            title="Auto-generate next Invoice Number (500001+)"
+                            onClick={() => {
+                              const nextNum = generateInvoiceNumber(
+                                existingNumbersByMode.map.invoice.length,
+                                [...existingNumbersByMode.map.invoice, quotation.quoteNumber]
+                              );
+                              onChangeQuotation({
+                                ...quotation,
+                                quoteNumber: nextNum,
+                                payload: { ...quotation.payload, invoiceNumber: nextNum },
+                              });
+                            }}
+                            className="text-[10px] font-semibold text-sky-700 dark:text-sky-300 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                          >
+                            <Wand2 className="w-2.5 h-2.5" />
+                            <span>Auto</span>
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          data-testid="invoice-number-input"
+                          value={quotation.quoteNumber}
+                          onChange={(e) =>
+                            onChangeQuotation({
+                              ...quotation,
+                              quoteNumber: e.target.value,
+                              payload: { ...quotation.payload, invoiceNumber: e.target.value },
+                            })
+                          }
+                          className="liquid-input w-full px-3 py-2 rounded-xl text-sm font-mono-num"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          Invoice Date
+                        </label>
+                        <LiquidQuickGlanceDatePicker
+                          label="Invoice Date"
+                          value={quotation.payload.issueDate}
+                          pairedRangeDate={
+                            quotation.payload.showDueDateOnInvoice !== false
+                              ? quotation.payload.invoiceDueDate || quotation.payload.validUntil
+                              : undefined
+                          }
+                          onChange={(nextIso) => updatePayload({ issueDate: nextIso })}
+                          isDark={isDarkTheme}
+                          testId="date-picker-invoice-issue"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                            Due Date
+                          </label>
+                          <span className="text-[10px] text-slate-400">
+                            {quotation.payload.showDueDateOnInvoice === false ? 'Hidden' : 'Shown'}
+                          </span>
+                        </div>
+                        <LiquidQuickGlanceDatePicker
+                          label="Due Date"
+                          value={quotation.payload.invoiceDueDate || quotation.payload.validUntil}
+                          pairedRangeDate={quotation.payload.issueDate}
+                          onChange={(nextIso) => updatePayload({ invoiceDueDate: nextIso })}
+                          isDark={isDarkTheme}
+                          testId="date-picker-invoice-due"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Auto-Generated & Editable PO Number */}
+                    <div className="p-3 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/70 dark:border-sky-200/15 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          Purchase Order (PO) Number
+                        </label>
+                        <button
+                          type="button"
+                          data-testid="invoice-regen-po-btn"
+                          onClick={() => {
+                            const nextPo = generateInvoicePoNumber(
+                              existingNumbersByMode.invoicePos.length,
+                              [
+                                ...existingNumbersByMode.invoicePos,
+                                quotation.payload.invoicePoNumber || '',
+                              ].filter(Boolean)
+                            );
+                            updatePayload({
+                              invoicePoNumber: nextPo,
+                            });
+                          }}
+                          className="text-[10.5px] font-semibold text-sky-700 dark:text-sky-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Wand2 className="w-3 h-3" />
+                          <span>Auto-Generate PO #</span>
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        data-testid="invoice-po-input"
+                        disabled={quotation.payload.showPoNumberOnInvoice === false}
+                        placeholder="Auto-generated PO-INV-..."
+                        value={quotation.payload.invoicePoNumber || ''}
+                        onChange={(e) => updatePayload({ invoicePoNumber: e.target.value })}
+                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs font-mono-num disabled:opacity-45"
+                      />
+
+                      {/* Non-Destructive Optional Invoice Section Toggles */}
+                      <div className="grid grid-cols-1 gap-1.5 pt-1">
+                        <LiquidToggleSwitch
+                          size="sm"
+                          checked={quotation.payload.showPoNumberOnInvoice !== false}
+                          onChange={(next) =>
+                            updatePayload(
+                              { showPoNumberOnInvoice: next },
+                              'Invoice PO Toggled',
+                              next ? 'Shown PO Number on Invoice' : 'Hidden PO Number on Invoice'
+                            )
+                          }
+                          label="Show PO Number on Invoice"
+                          ariaLabel="Show PO Number on Invoice"
+                        />
+                        <LiquidToggleSwitch
+                          size="sm"
+                          checked={quotation.payload.showDueDateOnInvoice !== false}
+                          onChange={(next) =>
+                            updatePayload(
+                              { showDueDateOnInvoice: next },
+                              'Invoice Due Date Toggled',
+                              next ? 'Shown Due Date on Invoice' : 'Hidden Due Date on Invoice'
+                            )
+                          }
+                          label="Show Payment Due Date"
+                          ariaLabel="Show Payment Due Date"
+                        />
+                        <LiquidToggleSwitch
+                          size="sm"
+                          checked={Boolean(mergedConfig.showPaymentTerms)}
+                          onChange={(next) =>
+                            updateOverride({ showPaymentTerms: next }, 'Toggle Invoice Payment Terms')
+                          }
+                          label="Show Payment Terms Block"
+                          ariaLabel="Show Payment Terms Block"
+                        />
+                        <LiquidToggleSwitch
+                          size="sm"
+                          checked={Boolean(mergedConfig.showBankDetails)}
+                          onChange={(next) => {
+                            if (next && !quotation.payload.bankDetails) {
+                              updatePayload({ bankDetails: { ...DEFAULT_BANK_DETAILS } });
+                            }
+                            updateOverride({ showBankDetails: next }, 'Toggle Invoice Bank Details');
+                          }}
+                          label="Show Bank & Wire Transfer Details"
+                          ariaLabel="Show Bank & Wire Transfer Details"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Inline Invoice Bank & Wire Transfer Editor */}
+                    {mergedConfig.showBankDetails && (
+                      <div
+                        data-testid="invoice-bank-editor"
+                        className="p-3 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/70 dark:border-sky-200/15 space-y-2"
+                      >
+                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          Bank &amp; Wire Transfer Details
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            placeholder="Bank Name"
+                            value={
+                              quotation.payload.bankDetails?.bankName ??
+                              DEFAULT_BANK_DETAILS.bankName
+                            }
+                            onChange={(e) =>
+                              updatePayload({
+                                bankDetails: {
+                                  ...DEFAULT_BANK_DETAILS,
+                                  ...(quotation.payload.bankDetails || {}),
+                                  bankName: e.target.value,
+                                },
+                              })
+                            }
+                            className="liquid-input px-2.5 py-1.5 rounded-xl text-xs"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Branch Name"
+                            value={
+                              quotation.payload.bankDetails?.branchName ??
+                              DEFAULT_BANK_DETAILS.branchName
+                            }
+                            onChange={(e) =>
+                              updatePayload({
+                                bankDetails: {
+                                  ...DEFAULT_BANK_DETAILS,
+                                  ...(quotation.payload.bankDetails || {}),
+                                  branchName: e.target.value,
+                                },
+                              })
+                            }
+                            className="liquid-input px-2.5 py-1.5 rounded-xl text-xs"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Account Name"
+                            value={
+                              quotation.payload.bankDetails?.accountName ??
+                              DEFAULT_BANK_DETAILS.accountName
+                            }
+                            onChange={(e) =>
+                              updatePayload({
+                                bankDetails: {
+                                  ...DEFAULT_BANK_DETAILS,
+                                  ...(quotation.payload.bankDetails || {}),
+                                  accountName: e.target.value,
+                                },
+                              })
+                            }
+                            className="liquid-input px-2.5 py-1.5 rounded-xl text-xs"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Account Number"
+                            value={quotation.payload.bankDetails?.accountNumber ?? ''}
+                            onChange={(e) =>
+                              updatePayload({
+                                bankDetails: {
+                                  ...DEFAULT_BANK_DETAILS,
+                                  ...(quotation.payload.bankDetails || {}),
+                                  accountNumber: e.target.value,
+                                },
+                              })
+                            }
+                            className="liquid-input px-2.5 py-1.5 rounded-xl text-xs font-mono-num"
+                          />
+                          <input
+                            type="text"
+                            placeholder="SWIFT / BIC Code"
+                            value={
+                              quotation.payload.bankDetails?.swiftCode ??
+                              DEFAULT_BANK_DETAILS.swiftCode ??
+                              ''
+                            }
+                            onChange={(e) =>
+                              updatePayload({
+                                bankDetails: {
+                                  ...DEFAULT_BANK_DETAILS,
+                                  ...(quotation.payload.bankDetails || {}),
+                                  swiftCode: e.target.value,
+                                },
+                              })
+                            }
+                            className="liquid-input px-2.5 py-1.5 rounded-xl text-xs font-mono-num col-span-2"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div data-testid="quotation-workspace-fields" className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          Document Title
+                        </label>
+                        <input
+                          type="text"
+                          value={quotation.payload.title}
+                          onChange={(e) => updatePayload({ title: e.target.value })}
+                          className="liquid-input w-full px-3 py-2 rounded-xl text-sm"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                            Quote Number
+                          </label>
+                          <button
+                            type="button"
+                            data-testid="quotation-regen-number-btn"
+                            title="Auto-generate next Quote Number (100001+)"
+                            onClick={() => {
+                              const nextNum = generateQuoteNumber(
+                                existingNumbersByMode.map.quotation.length,
+                                [...existingNumbersByMode.map.quotation, quotation.quoteNumber]
+                              );
+                              onChangeQuotation({
+                                ...quotation,
+                                quoteNumber: nextNum,
+                                payload: { ...quotation.payload, savedQuotationNumber: nextNum },
+                              });
+                            }}
+                            className="text-[10px] font-semibold text-sky-700 dark:text-sky-300 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                          >
+                            <Wand2 className="w-2.5 h-2.5" />
+                            <span>Auto</span>
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          data-testid="quotation-number-input"
+                          value={quotation.quoteNumber}
+                          onChange={(e) =>
+                            onChangeQuotation({ ...quotation, quoteNumber: e.target.value })
+                          }
+                          className="liquid-input w-full px-3 py-2 rounded-xl text-sm font-mono-num"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-1.5 mb-1">
+                          <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                            Issue Date
+                          </label>
+                          <InfoTooltip
+                            title="Quotation Issue Date"
+                            content="Sets the official issue date printed on the A4 quotation and highlights the validity span inside the Liquid Glass quick-glance calendar."
+                            isDark={isDarkTheme}
+                            testId="info-issue-date"
+                          />
+                        </div>
+                        <LiquidQuickGlanceDatePicker
+                          label="Issue Date"
+                          value={quotation.payload.issueDate}
+                          pairedRangeDate={quotation.payload.validUntil}
+                          onChange={(nextIso) => updatePayload({ issueDate: nextIso })}
+                          isDark={isDarkTheme}
+                          testId="date-picker-issue"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-1.5 mb-1">
+                          <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                            Valid Until
+                          </label>
+                          <InfoTooltip
+                            title="Quotation Validity Deadline"
+                            content="Controls the client validity countdown badge on the Live QR Portal and locks the validity range visually in the calendar."
+                            isDark={isDarkTheme}
+                            testId="info-valid-until"
+                          />
+                        </div>
+                        <LiquidQuickGlanceDatePicker
+                          label="Valid Until"
+                          value={quotation.payload.validUntil}
+                          pairedRangeDate={quotation.payload.issueDate}
+                          onChange={(nextIso) => updatePayload({ validUntil: nextIso })}
+                          isDark={isDarkTheme}
+                          testId="date-picker-valid-until"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Commercial Reference Strip (PO #, Lead Time, Warranty) */}
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          PO / Ref #
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="e.g. PO-2026-88"
+                          value={quotation.payload.referencePoNumber || ''}
+                          onChange={(e) => updatePayload({ referencePoNumber: e.target.value })}
+                          className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs font-mono-num"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          Delivery Lead Time
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="e.g. 7–10 Work Days"
+                          value={quotation.payload.deliveryLeadTime || ''}
+                          onChange={(e) => updatePayload({ deliveryLeadTime: e.target.value })}
+                          className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          Quality / Warranty
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="e.g. ISO / EN388 QA"
+                          value={quotation.payload.warrantyNote || ''}
+                          onChange={(e) => updatePayload({ warrantyNote: e.target.value })}
+                          className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Export / Trade Terms & Sales Representative */}
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          Incoterms / Delivery Basis
+                        </label>
+                        <LiquidSelect
+                          size="xs"
+                          ariaLabel="Select Incoterms"
+                          value={quotation.payload.incoterms || ''}
+                          onChange={(val) => updatePayload({ incoterms: val })}
+                          options={[
+                            { value: '', label: 'None / Not Specified' },
+                            { value: 'Ex-Works (EXW) Colombo', label: 'Ex-Works (EXW) Colombo' },
+                            { value: 'FOB Colombo Port', label: 'FOB Colombo Port' },
+                            { value: 'CIF Destination Port', label: 'CIF Destination Port' },
+                            { value: 'DDP Client Warehouse', label: 'DDP Client Warehouse' },
+                            { value: 'Island-wide Direct Delivery', label: 'Island-wide Direct Delivery' },
+                          ]}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          Packing Specification
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="e.g. 12 pairs/poly, 300/ctn"
+                          value={quotation.payload.packingSpec || ''}
+                          onChange={(e) => updatePayload({ packingSpec: e.target.value })}
+                          className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          Prepared By (Sales Rep)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="e.g. Kasun Perera — Export Sales"
+                          value={quotation.payload.preparedByName || ''}
+                          onChange={(e) => updatePayload({ preparedByName: e.target.value })}
+                          className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          Sales Rep Direct Phone
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="e.g. +94 77 248 9200"
+                          value={quotation.payload.preparedByPhone || ''}
+                          onChange={(e) => updatePayload({ preparedByPhone: e.target.value })}
+                          className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs font-mono-num"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Custom Commercial Spec Fields (HS Code, Origin, Sample Ref, etc.) */}
+                    <div className="p-3 rounded-2xl bg-white/40 dark:bg-slate-900/35 border border-white/65 dark:border-sky-200/15 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                          Custom Commercial Fields (HS Code, Origin, Certs)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updatePayload({
+                              customFields: [
+                                ...(quotation.payload.customFields || []),
+                                { label: '', value: '' },
+                              ],
+                            })
+                          }
+                          className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-semibold text-sky-700 dark:text-sky-300 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>Add Field</span>
+                        </button>
+                      </div>
+                      {(quotation.payload.customFields || []).length === 0 ? (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Add optional key-value specifications rendered neatly on the A4 quote &amp; QR portal.
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {(quotation.payload.customFields || []).map((cf, idx) => (
+                            <div key={`cf-${idx}`} className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                placeholder="Label (e.g. HS Code)"
+                                value={cf.label}
+                                onChange={(e) =>
+                                  updatePayload({
+                                    customFields: (quotation.payload.customFields || []).map((f, i) =>
+                                      i === idx ? { ...f, label: e.target.value } : f
+                                    ),
+                                  })
+                                }
+                                className="liquid-input w-2/5 px-2.5 py-1.5 rounded-xl text-xs"
+                              />
+                              <input
+                                type="text"
+                                placeholder="Value (e.g. 6116.92)"
+                                value={cf.value}
+                                onChange={(e) =>
+                                  updatePayload({
+                                    customFields: (quotation.payload.customFields || []).map((f, i) =>
+                                      i === idx ? { ...f, value: e.target.value } : f
+                                    ),
+                                  })
+                                }
+                                className="liquid-input flex-1 px-2.5 py-1.5 rounded-xl text-xs"
+                              />
+                              <button
+                                type="button"
+                                aria-label="Remove custom field"
+                                onClick={() =>
+                                  updatePayload({
+                                    customFields: (quotation.payload.customFields || []).filter(
+                                      (_, i) => i !== idx
+                                    ),
+                                  })
+                                }
+                                className="liquid-btn-ghost p-1.5 rounded-full text-rose-500 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
 
                 {/* Editable Client Details */}
                 <div className="pt-3 border-t border-slate-900/10 dark:border-sky-200/15 space-y-2.5">
@@ -1511,13 +2642,15 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       onChange={(e) => updatePayload({ customerPhone: e.target.value })}
                       className="liquid-input px-3 py-2 rounded-xl text-xs"
                     />
-                    <input
-                      type="text"
-                      placeholder="Client VAT / Tax Number"
-                      value={quotation.payload.customerTaxNumber}
-                      onChange={(e) => updatePayload({ customerTaxNumber: e.target.value })}
-                      className="liquid-input px-3 py-2 rounded-xl text-xs"
-                    />
+                    {!isNoticeWorkspace && (
+                      <input
+                        type="text"
+                        placeholder="Client VAT / Tax Number"
+                        value={quotation.payload.customerTaxNumber}
+                        onChange={(e) => updatePayload({ customerTaxNumber: e.target.value })}
+                        className="liquid-input px-3 py-2 rounded-xl text-xs"
+                      />
+                    )}
                     <input
                       type="text"
                       placeholder="Client Address"
@@ -1528,25 +2661,47 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   </div>
                 </div>
 
-                {/* Tax / VAT Toggle, Freight, Global Discount */}
+                {/* Tax / VAT Toggle, Freight, Global Discount (Quotation & Invoice Modes) */}
+                {!isNoticeWorkspace && (
                 <div className="pt-3 border-t border-slate-900/10 dark:border-sky-200/15 space-y-3">
-                  <div className="p-3 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/70 dark:border-sky-200/15">
-                    <LiquidToggleSwitch
-                      checked={quotation.payload.vatEnabled}
-                      ariaLabel="Toggle VAT and Tax number"
-                      label="Include VAT / Tax Number & Tax Calculation"
-                      description="Toggle off to hide VAT registration numbers and compute tax-exempt totals"
-                      onChange={(next) =>
-                        updatePayload(
-                          { vatEnabled: next },
-                          'VAT Toggled',
-                          next ? 'Enabled VAT/Tax' : 'Removed VAT/Tax'
-                        )
-                      }
+                  <div className="p-3 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/70 dark:border-sky-200/15 flex items-start gap-2">
+                    <div className="flex-1 min-w-0">
+                      <LiquidToggleSwitch
+                        checked={quotation.payload.vatEnabled}
+                        ariaLabel="Toggle VAT and Tax number"
+                        label="Include VAT / Tax Number & Tax Calculation"
+                        description={
+                          isInvoiceWorkspace
+                            ? 'Off by default for invoices — toggle on only when charging VAT/Tax'
+                            : 'Toggle off to hide VAT registration numbers and compute tax-exempt totals'
+                        }
+                        onChange={(next) => {
+                          updatePayload(
+                            {
+                              vatEnabled: next,
+                              ...(isInvoiceWorkspace
+                                ? { savedInvoiceVatEnabled: next }
+                                : { savedQuotationVatEnabled: next }),
+                              presetOverrides: {
+                                ...(quotation.payload.presetOverrides || {}),
+                                showVatNumber: next,
+                              },
+                            },
+                            'VAT Toggled',
+                            next ? 'Enabled VAT/Tax' : 'Removed VAT/Tax'
+                          );
+                        }}
+                      />
+                    </div>
+                    <InfoTooltip
+                      title="VAT & Tax Switch"
+                      content="When enabled, displays VAT registration numbers and calculates VAT % on the subtotal. Invoices keep VAT off by default so tax is never added unless requested."
+                      isDark={isDarkTheme}
+                      testId="info-vat-toggle"
                     />
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2.5">
+                  <div className={`grid ${isInvoiceWorkspace ? 'grid-cols-2' : 'grid-cols-3'} gap-2.5`}>
                     <div>
                       <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                         VAT / Tax (%)
@@ -1564,22 +2719,24 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         className="liquid-input w-full px-3 py-2 rounded-xl text-xs font-mono-num disabled:opacity-45"
                       />
                     </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                        Global Disc (%)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        step={0.5}
-                        value={quotation.payload.globalDiscountPercent}
-                        onChange={(e) =>
-                          updatePayload({ globalDiscountPercent: Number(e.target.value) || 0 })
-                        }
-                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs font-mono-num"
-                      />
-                    </div>
+                    {!isInvoiceWorkspace && (
+                      <div>
+                        <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                          Global Disc (%)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={0.5}
+                          value={quotation.payload.globalDiscountPercent}
+                          onChange={(e) =>
+                            updatePayload({ globalDiscountPercent: Number(e.target.value) || 0 })
+                          }
+                          className="liquid-input w-full px-3 py-2 rounded-xl text-xs font-mono-num"
+                        />
+                      </div>
+                    )}
                     <div>
                       <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                         Freight (LKR)
@@ -1610,28 +2767,81 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Notes &amp; Delivery Instructions
+                      {isInvoiceWorkspace
+                        ? 'Invoice Notes & Remittance Instructions'
+                        : 'Notes & Delivery Instructions'}
                     </label>
                     <textarea
                       rows={2}
                       value={quotation.payload.notes}
                       onChange={(e) => updatePayload({ notes: e.target.value })}
-                      placeholder="Lead time, delivery destination, special packaging…"
+                      placeholder={
+                        isInvoiceWorkspace
+                          ? 'Bank reference instructions, dispatch note, or billing remarks…'
+                          : 'Lead time, delivery destination, special packaging…'
+                      }
                       className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
                     />
                   </div>
                 </div>
+                )}
               </div>
             )}
 
-            {/* SUB-TAB 2: LINE ITEMS */}
+            {/* SUB-TAB 2: LINE ITEMS / NOTICE ITEMS */}
             {subTab === 'items' && (
               <div className="space-y-4">
+                {/* Photorealistic Industrial Glove Quick-Add Gallery (Invoice & Notice Workspaces) */}
+                {(isNoticeWorkspace || isInvoiceWorkspace) && (
+                  <div className="p-3 rounded-2xl bg-sky-500/8 border border-sky-400/25 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-sky-900 dark:text-sky-200">
+                          {isInvoiceWorkspace
+                            ? 'Photorealistic Industrial Gloves (1-Click Add)'
+                            : 'Photorealistic Notice Product Cards'}
+                        </span>
+                        <InfoTooltip
+                          title={isInvoiceWorkspace ? 'Invoice Product Gallery' : 'Notice Featured Items'}
+                          content="Add photorealistic industrial glove items with specifications, unit counts, and unit prices directly onto the A4 sheet."
+                          isDark={isDarkTheme}
+                          testId="info-notice-items"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {PHOTOREALISTIC_NOTICE_GLOVES.map((tpl) => (
+                        <button
+                          key={tpl.sku}
+                          type="button"
+                          data-testid={`${isInvoiceWorkspace ? 'invoice' : 'notice'}-quick-glove-${tpl.sku}`}
+                          onClick={() => addPhotorealisticGloveItem(tpl)}
+                          className="p-2 rounded-xl liquid-btn-ghost flex items-center gap-2 text-left cursor-pointer"
+                        >
+                          <img
+                            src={tpl.imageDataUrl}
+                            alt={tpl.name}
+                            className="w-9 h-9 rounded-lg object-cover border border-white/60 shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[11px] font-semibold truncate">{tpl.name}</p>
+                            <p className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
+                              Rs. {tpl.unitPriceLkr} / {tpl.unit}
+                            </p>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Catalog Quick Picker */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                      Add from Item Catalog
+                      {isNoticeWorkspace || isInvoiceWorkspace
+                        ? 'Or Add from Item Catalog'
+                        : 'Add from Item Catalog'}
                     </span>
                     <button
                       type="button"
@@ -1639,7 +2849,13 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       className="text-xs font-medium text-sky-700 dark:text-sky-300 hover:underline flex items-center gap-1 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Custom Row</span>
+                      <span>
+                        {isInvoiceWorkspace
+                          ? 'Custom Invoice Item'
+                          : isNoticeWorkspace
+                            ? 'Custom Notice Item'
+                            : 'Custom Row'}
+                      </span>
                     </button>
                   </div>
                   <input
@@ -1651,7 +2867,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   />
                   {activeCatalogItems.length === 0 ? (
                     <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
-                      No catalog items found. Add products in the Catalog tab or click “Custom Row”.
+                      No catalog items found. Add products in the Catalog tab or click “{isNoticeWorkspace ? 'Custom Notice Item' : 'Custom Row'}”.
                     </p>
                   ) : (
                     <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
@@ -1688,7 +2904,9 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 <div className="space-y-3 pt-3 border-t border-slate-900/10 dark:border-sky-200/15 max-h-[420px] overflow-y-auto pr-1">
                   {quotation.payload.lineItems.length === 0 ? (
                     <p className="text-xs text-center text-slate-500 dark:text-slate-400 py-6">
-                      Your quotation has no line items yet.
+                      {isNoticeWorkspace
+                        ? 'No product items attached to this notice yet.'
+                        : 'Your quotation has no line items yet.'}
                     </p>
                   ) : (
                     quotation.payload.lineItems.map((li, idx) => (
@@ -1697,17 +2915,37 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         className="p-3.5 rounded-2xl bg-white/55 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15 space-y-2.5"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-mono-num font-semibold text-sky-700 dark:text-sky-300">
-                            Item #{idx + 1}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => removeLineItem(li.id)}
-                            aria-label={`Remove ${li.name}`}
-                            className="text-slate-400 hover:text-red-600 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center gap-2">
+                            {li.imageDataUrl && (
+                              <img
+                                src={li.imageDataUrl}
+                                alt={li.name}
+                                className="w-7 h-7 rounded-lg object-cover border border-slate-200/80"
+                              />
+                            )}
+                            <span className="text-[11px] font-mono-num font-semibold text-sky-700 dark:text-sky-300">
+                              {isNoticeWorkspace ? `Notice Item #${idx + 1}` : `Item #${idx + 1}`}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <label className="text-[10px] font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer">
+                              Photo
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) => handleUploadLineItemImage(li.id, e)}
+                                className="hidden"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => removeLineItem(li.id)}
+                              aria-label={`Remove ${li.name}`}
+                              className="text-slate-400 hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
 
                         <div className="grid grid-cols-2 gap-2">
@@ -1717,6 +2955,13 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                             onChange={(e) => updateLineItem(li.id, { name: e.target.value })}
                             placeholder="Item Name"
                             className="liquid-input px-2.5 py-1.5 rounded-lg text-xs col-span-2 font-medium"
+                          />
+                          <input
+                            type="text"
+                            value={li.description || ''}
+                            onChange={(e) => updateLineItem(li.id, { description: e.target.value })}
+                            placeholder="Item Description / Material Specs"
+                            className="liquid-input px-2.5 py-1.5 rounded-lg text-xs col-span-2"
                           />
                           <input
                             type="text"
@@ -1830,45 +3075,76 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   />
                 </div>
 
-                {/* Visibility Toggles (Fluid Liquid Glass Toggle Switches) */}
+                {/* Visibility Toggles (Fluid Liquid Glass Toggle Switches with Contextual 'i' Info Icons) */}
                 <div className="space-y-2 pt-2 border-t border-slate-900/10 dark:border-sky-200/15">
-                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Document Sections &amp; Toggles
-                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Document Sections &amp; Toggles
+                    </p>
+                    <InfoTooltip
+                      title="Visibility Controls"
+                      content="Toggle individual document blocks on or off in real time. Changes sync immediately to the live A4 preview, PDF export, and QR portal."
+                      isDark={isDarkTheme}
+                      testId="info-visibility-toggles"
+                    />
+                  </div>
                   <div className="space-y-1.5">
                     {(
                       [
-                        ['showLogo', 'Header Logo'],
-                        ['showVatNumber', 'Show VAT / Tax Number'],
-                        ['showItemNumbers', 'Line Item # Column'],
-                        ['showSkuColumn', 'SKU Code Sub-Label'],
-                        ['showDiscountColumn', 'Itemized Discount Column'],
-                        ['showProductThumbnails', 'Product Image Thumbnails'],
-                        ['showTotalInWords', 'Grand Total in Words Box'],
-                        ['showPreparedBy', 'Sales Representative Block'],
-                        ['showWatermark', 'Watermark Layer'],
-                        ['showBottomBorder', 'Wings Glove / Custom Bottom Border'],
-                        ['showSignatureBlock', 'Signature Block'],
-                        ['showOfficialSeal', 'Official Company Stamp / Seal'],
-                        ['showBankDetails', 'Bank & Wire Transfer Details'],
-                        ['showStatusRibbon', 'Top-Right Status Stamp Ribbon'],
-                        ['showQrCodeFooter', 'Embed Live Verification QR Code'],
-                        ['emptyLetterheadMode', 'Empty Letterhead Overlay Mode'],
+                        ['showLogo', 'Header Logo', 'Displays your company logo at the top of the A4 letterhead.'],
+                        ['showVatNumber', 'Show VAT / Tax Number', 'Shows tax registration numbers in the header and client box.'],
+                        ['showItemNumbers', 'Line Item # Column', 'Adds sequential row numbers to each table item.'],
+                        ['showSkuColumn', 'SKU Code Sub-Label', 'Displays SKU codes beneath each product title.'],
+                        ['showDiscountColumn', 'Itemized Discount Column', 'Shows per-item discount percentages in the pricing table.'],
+                        ['showProductThumbnails', 'Product Image Thumbnails', 'Renders photorealistic product images beside every row.'],
+                        ['showTotalInWords', 'Grand Total in Words Box', 'Prints the net amount spelled out in formal legal words.'],
+                        ['showPreparedBy', 'Sales Representative Block', 'Includes the sales representative contact block in the footer.'],
+                        ['showWatermark', 'Watermark Layer', 'Overlays a subtle brand watermark across the center of the sheet.'],
+                        ['showBottomBorder', 'Wings Glove / Custom Bottom Border', 'Renders the edge-to-edge bottom border cleanly inside A4 limits.'],
+                        ['showSignatureBlock', 'Signature Block', 'Adds drawn or uploaded authorized signatory block.'],
+                        ['showOfficialSeal', 'Official Company Stamp / Seal', 'Overlays your company stamp near the signature area.'],
+                        ['showBankDetails', 'Bank & Wire Transfer Details', 'Displays corporate wire transfer and SWIFT instructions.'],
+                        ['showStatusRibbon', 'Top-Right Status Stamp Ribbon', 'Adds a formal status badge in the top-right corner of Page 1.'],
+                        ['showQrCodeFooter', isInvoiceWorkspace ? 'Embed Live Invoice QR Code' : isNoticeWorkspace ? 'Embed Live Notice QR Code' : 'Embed Live Verification QR Code', isInvoiceWorkspace ? 'Embeds a scannable QR code linking directly to this live ?invoice= verification page.' : isNoticeWorkspace ? 'Embeds a scannable QR code linking directly to this live ?notice= verification page.' : 'Embeds a scannable QR code linking directly to this live ?quote= verification page.'],
+                        ['emptyLetterheadMode', 'Empty Letterhead Overlay Mode', 'Places content cleanly over a scanned blank company letterhead image.'],
                       ] as const
-                    ).map(([field, label]) => (
+                    )
+                      .filter(([field]) => {
+                        // Dynamic UI hiding: strip invoice/financial-only fields cleanly in Notice Workspace
+                        if (isNoticeWorkspace) {
+                          return ![
+                            'showVatNumber',
+                            'showDiscountColumn',
+                            'showTotalInWords',
+                            'showBankDetails',
+                            'showPreparedBy',
+                          ].includes(field);
+                        }
+                        return true;
+                      })
+                      .map(([field, label, tip]) => (
                       <div
                         key={field}
-                        className="px-3 py-2 rounded-2xl bg-white/40 dark:bg-slate-900/35 border border-white/65 dark:border-sky-200/10"
+                        data-testid={`design-toggle-row-${field}`}
+                        className="px-3 py-2 rounded-2xl bg-white/40 dark:bg-slate-900/35 border border-white/65 dark:border-sky-200/10 flex items-center justify-between gap-2"
                       >
-                        <LiquidToggleSwitch
-                          checked={
-                            field === 'showItemNumbers' || field === 'showSkuColumn'
-                              ? mergedConfig[field] !== false
-                              : Boolean(mergedConfig[field])
-                          }
-                          onChange={(next) => updateOverride({ [field]: next }, label)}
-                          label={label}
-                          size="sm"
+                        <div className="flex-1 min-w-0">
+                          <LiquidToggleSwitch
+                            checked={
+                              field === 'showItemNumbers' || field === 'showSkuColumn'
+                                ? mergedConfig[field] !== false
+                                : Boolean(mergedConfig[field])
+                            }
+                            onChange={(next) => updateOverride({ [field]: next }, label)}
+                            label={label}
+                            size="sm"
+                          />
+                        </div>
+                        <InfoTooltip
+                          title={label}
+                          content={tip}
+                          isDark={isDarkTheme}
+                          testId={`info-toggle-${field}`}
                         />
                       </div>
                     ))}
@@ -1893,7 +3169,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   </div>
                 )}
 
-                {mergedConfig.showBankDetails && (
+                {!isNoticeWorkspace && mergedConfig.showBankDetails && (
                   <div className="p-3.5 rounded-2xl bg-white/45 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15 space-y-2">
                     <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                       Bank &amp; Wire Transfer Details
@@ -2194,6 +3470,40 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent"
                       />
                     </label>
+                    <div className="col-span-2 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
+                      <span className="text-slate-600 dark:text-slate-300 font-medium">
+                        Text Alignment
+                      </span>
+                      <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-white/60 dark:bg-slate-800/70">
+                        {(
+                          [
+                            ['left', AlignLeft, 'Left'],
+                            ['center', AlignCenter, 'Center'],
+                            ['right', AlignRight, 'Right'],
+                          ] as const
+                        ).map(([align, Icon, title]) => {
+                          const active = (mergedConfig.textAlignment || 'left') === align;
+                          return (
+                            <button
+                              key={align}
+                              type="button"
+                              aria-label={`Align text ${title}`}
+                              title={`Align ${title}`}
+                              onClick={() =>
+                                updateOverride({ textAlignment: align }, `Text alignment: ${title}`)
+                              }
+                              className={`p-1.5 rounded-full cursor-pointer transition-all ${
+                                active
+                                  ? 'liquid-seg-active text-sky-700 dark:text-white'
+                                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400'
+                              }`}
+                            >
+                              <Icon className="w-3.5 h-3.5" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
 
                   {/* Blending Liquid Glass Sliders for Typography Scale & Page Margin */}
@@ -2354,21 +3664,51 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 {/* Custom QR URL Override */}
                 {mergedConfig.showQrCodeFooter && (
                   <div className="p-3.5 rounded-2xl bg-sky-500/8 border border-sky-500/20 space-y-2">
-                    <p className="text-xs font-semibold text-sky-800 dark:text-sky-200">
-                      QR Code Settings
-                    </p>
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-semibold text-sky-800 dark:text-sky-200">
+                        {isInvoiceWorkspace
+                          ? 'Live Invoice QR Settings'
+                          : isNoticeWorkspace
+                            ? 'Live Notice QR Settings'
+                            : 'QR Code Settings'}
+                      </p>
+                      <InfoTooltip
+                        title="Dynamic QR Routing"
+                        content={
+                          isInvoiceWorkspace
+                            ? 'Automatically labels the QR footer "Scan for Live Invoice" and routes clients to an isolated ?invoice= verification link.'
+                            : isNoticeWorkspace
+                              ? 'Automatically labels the QR footer "Scan for Live Notice" and routes clients to an isolated ?notice= verification link.'
+                              : 'Automatically labels the QR footer "Scan for Live Quote" and routes clients to an isolated ?quote= verification link.'
+                        }
+                        isDark={isDarkTheme}
+                        testId="info-qr-settings"
+                      />
+                    </div>
                     <input
                       type="text"
-                      value={mergedConfig.qrLabel}
+                      value={resolveDynamicQrLabel(mergedConfig.qrLabel, activeDocumentMode)}
                       onChange={(e) => updateOverride({ qrLabel: e.target.value })}
-                      placeholder="QR Caption (e.g. Scan for Live Quote)"
+                      placeholder={
+                        isInvoiceWorkspace
+                          ? 'QR Caption (e.g. Scan for Live Invoice)'
+                          : isNoticeWorkspace
+                            ? 'QR Caption (e.g. Scan for Live Notice)'
+                            : 'QR Caption (e.g. Scan for Live Quote)'
+                      }
                       className="liquid-input w-full px-3 py-1.5 rounded-xl text-xs"
                     />
                     <input
                       type="url"
                       value={mergedConfig.customQrUrl}
                       onChange={(e) => updateOverride({ customQrUrl: e.target.value })}
-                      placeholder="Leave blank to link automatically to this Live Quote"
+                      placeholder={
+                        isInvoiceWorkspace
+                          ? 'Leave blank to link automatically to this Live Invoice (?invoice=)'
+                          : isNoticeWorkspace
+                            ? 'Leave blank to link automatically to this Live Notice (?notice=)'
+                            : 'Leave blank to link automatically to this Live Quote (?quote=)'
+                      }
                       className="liquid-input w-full px-3 py-1.5 rounded-xl text-xs"
                     />
                   </div>
@@ -2699,19 +4039,34 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               </SortableBuilderPanel>
             )}
 
-        {/* Live A4 Preview Panel */}
+        {/* Live A4 Preview Panel — Strictly Center-Aligned with Auto-Fit Anti-Cutoff Scaling */}
         {(() => {
+          const desiredScale = isPrintPreview ? 0.95 : zoom;
+          const fitScaleCap =
+            previewHostWidth > 140
+              ? Math.max(0.42, (previewHostWidth - 36) / 794)
+              : desiredScale;
+          const effectivePreviewScale = Math.min(desiredScale, fitScaleCap);
+          const scaledWidthPx = Math.round(794 * effectivePreviewScale);
+          const scaledMinHeightPx = Math.round(1123 * effectivePreviewScale);
+
           const previewCanvasCard = (
-            <div className="liquid-glass rounded-[28px] p-4 sm:p-6 overflow-x-auto flex justify-center">
+            <div
+              ref={previewHostRef}
+              data-testid="builder-preview-container"
+              className="w-full liquid-glass lg-squircle-card rounded-[28px] ws-density-container overflow-x-auto flex flex-col items-center"
+            >
               <div
+                className="mx-auto shrink-0"
                 style={{
-                  width: `${Math.round(794 * (isPrintPreview ? 0.95 : zoom))}px`,
-                  minHeight: `${Math.round(1123 * (isPrintPreview ? 0.95 : zoom))}px`,
+                  width: `${scaledWidthPx}px`,
+                  minHeight: `${scaledMinHeightPx}px`,
                 }}
               >
                 <div
                   style={{
-                    transform: `scale(${isPrintPreview ? 0.95 : zoom})`,
+                    width: '794px',
+                    transform: `scale(${effectivePreviewScale})`,
                     transformOrigin: 'top left',
                   }}
                 >
@@ -2726,7 +4081,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     interactiveDragMode={
                       canvasDragMode && !isPrintPreview && !exporting && !exportModalOpen
                     }
-                    previewScale={isPrintPreview ? 0.95 : zoom}
+                    previewScale={effectivePreviewScale}
                     snapGridSize={snapToGrid ? snapGridSize : 0}
                     onUpdateElementTransform={handleCanvasElementTransform}
                     onReorderSections={(nextOrder) =>
@@ -2739,7 +4094,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
           );
 
           if (isPrintPreview) {
-            return <div className="col-span-1 flex flex-col items-center">{previewCanvasCard}</div>;
+            return <div className="col-span-1 w-full flex flex-col items-center">{previewCanvasCard}</div>;
           }
 
           return (
@@ -2774,7 +4129,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               }
             >
               <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <div className="print-hide flex flex-wrap items-center justify-between gap-2 px-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -3107,10 +4462,19 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 </div>
                 <div>
                   <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">
-                    Live Quotation Portal
+                    {isInvoiceWorkspace
+                      ? 'Live Invoice Portal'
+                      : isNoticeWorkspace
+                        ? 'Live Notice Portal'
+                        : 'Live Quotation Portal'}
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">
-                    Quote #{quotation.quoteNumber} · Persistent QR Link
+                    {isInvoiceWorkspace
+                      ? `Invoice #${quotation.quoteNumber}`
+                      : isNoticeWorkspace
+                        ? `Notice #${quotation.payload.noteReference || quotation.quoteNumber}`
+                        : `Quote #${quotation.quoteNumber}`}{' '}
+                    · Persistent QR Link
                   </p>
                 </div>
               </div>
@@ -3572,16 +4936,22 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   disabled={!qrShareId}
                   onClick={() => {
                     setQrModalOpen(false);
-                    onOpenPublicPreview(qrShareId);
+                    onOpenPublicPreview(qrShareId, activeDocumentMode);
                   }}
                   className="text-xs font-semibold text-sky-700 dark:text-sky-300 hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-40"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Test Open Public View</span>
+                  <span>
+                    {isInvoiceWorkspace
+                      ? 'Test Open Live Invoice'
+                      : isNoticeWorkspace
+                        ? 'Test Open Live Notice'
+                        : 'Test Open Public View'}
+                  </span>
                 </button>
                 <a
                   href={`https://wa.me/?text=${encodeURIComponent(
-                    `Official Quotation #${quotation.quoteNumber} from ${quotation.payload.companyName}: ${qrShareUrl}`
+                    `Official ${isInvoiceWorkspace ? 'Invoice' : isNoticeWorkspace ? 'Notice' : 'Quotation'} #${quotation.quoteNumber} from ${quotation.payload.companyName}: ${qrShareUrl}`
                   )}`}
                   target="_blank"
                   rel="noreferrer"
@@ -3780,6 +5150,49 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
           setGmailBody(body);
         }}
       />
+
+      {/* Floating Liquid Glass Quick A4 Export PDF Action Button (Bottom-Right Corner) */}
+      {typeof document !== 'undefined' &&
+        !isPrintPreview &&
+        createPortal(
+          <motion.button
+            type="button"
+            data-testid="floating-export-pdf-btn"
+            aria-label="Export PDF"
+            title="Quick A4 PDF Export"
+            disabled={exporting}
+            whileHover={{ scale: 1.05, y: -2 }}
+            whileTap={{ scale: 0.94 }}
+            transition={{ type: 'spring', stiffness: 460, damping: 20 }}
+            onClick={() => void handleQuickExportA4Pdf()}
+            style={{ position: 'fixed', bottom: 92, right: 24, zIndex: 48 }}
+            className="print-hide liquid-fab-pdf rounded-full pl-3.5 pr-4.5 py-2.5 flex items-center gap-2.5 text-slate-900 dark:text-white cursor-pointer disabled:opacity-65 select-none"
+          >
+            <span className="w-8 h-8 rounded-full bg-gradient-to-br from-sky-500 to-cyan-700 text-white flex items-center justify-center shadow-md shadow-sky-500/35 shrink-0">
+              {exporting ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <FileDown className="w-4 h-4" />
+              )}
+            </span>
+            <span className="flex flex-col items-start leading-tight">
+              <span className="text-xs font-display font-bold tracking-tight whitespace-nowrap">
+                {exporting ? 'Exporting A4…' : 'Export PDF'}
+              </span>
+              <span className="text-[10px] font-medium text-slate-600 dark:text-sky-200/85 whitespace-nowrap">
+                {isInvoiceWorkspace
+                  ? 'Quick A4 Invoice'
+                  : isNoticeWorkspace
+                    ? 'Quick A4 Notice'
+                    : 'Quick A4 Document'}
+              </span>
+            </span>
+          </motion.button>,
+          document.body
+        )}
+
+      {/* Liquid-Glass Ring PDF Export Progress Overlay */}
+      <PdfExportProgressOverlay state={exportProgress} isDark={isDarkTheme} />
     </div>
   );
 };

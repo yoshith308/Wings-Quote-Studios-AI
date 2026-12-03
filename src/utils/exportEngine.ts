@@ -1,109 +1,88 @@
-import html2canvas from 'html2canvas-pro';
+import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
-import type { ExportOptions } from '../types';
+import type { ExportOptions, Quotation } from '../types';
 
-async function waitForImagesAndFonts(element: HTMLElement): Promise<void> {
-  if (typeof document !== 'undefined' && document.fonts?.ready) {
-    try {
-      await Promise.race([
-        document.fonts.ready,
-        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-      ]);
-    } catch {
-      // Ignore font loading timeout
-    }
-  }
+const A4_WIDTH_PX = 794;
+const A4_HEIGHT_PX = 1123;
 
-  const imgs = Array.from(element.querySelectorAll('img'));
+/**
+ * Ensures all <img> elements inside a DOM subtree are fully decoded before raster capture.
+ */
+async function waitForImages(root: HTMLElement): Promise<void> {
+  const imgs = Array.from(root.querySelectorAll('img'));
   await Promise.all(
     imgs.map((img) => {
       if (img.complete && img.naturalWidth > 0) return Promise.resolve();
       return new Promise<void>((resolve) => {
-        const done = () => resolve();
-        img.addEventListener('load', done, { once: true });
-        img.addEventListener('error', done, { once: true });
-        setTimeout(done, 2500);
+        const finish = () => resolve();
+        img.addEventListener('load', finish, { once: true });
+        img.addEventListener('error', finish, { once: true });
+        setTimeout(finish, 2600);
       });
     })
   );
 }
 
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  link.style.display = 'none';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
-
-function dataUrlToBlob(dataUrl: string): Blob {
-  const parts = dataUrl.split(',');
-  const mimeMatch = parts[0]?.match(/:(.*?);/);
-  const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
-  const binary = atob(parts[1] || '');
-  const len = binary.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new Blob([bytes], { type: mime });
-}
-
-export async function capturePreviewCanvas(
-  element: HTMLElement,
-  scale: number = 2
+/**
+ * Captures a single DOM sheet cleanly into an isolated off-screen 794px A4 stage
+ * so CSS preview transforms/scaling never distort exported pixels.
+ */
+async function captureSheetCanvas(
+  sheetElement: HTMLElement,
+  scale = 2
 ): Promise<HTMLCanvasElement> {
-  await waitForImagesAndFonts(element);
+  if (typeof document !== 'undefined' && 'fonts' in document) {
+    try {
+      await (document as Document & { fonts: { ready: Promise<unknown> } }).fonts.ready;
+    } catch {
+      // ignore font loading timeout
+    }
+  }
 
-  // Clone into an isolated pure-white A4 stage so parent CSS zoom/glass transforms never distort captures
-  const clone = element.cloneNode(true) as HTMLElement;
   const stage = document.createElement('div');
   stage.style.position = 'fixed';
-  stage.style.left = '-10000px';
+  stage.style.left = '-14000px';
   stage.style.top = '0';
-  stage.style.width = '794px';
+  stage.style.width = `${A4_WIDTH_PX}px`;
   stage.style.background = '#ffffff';
-  stage.style.color = '#0f172a';
   stage.style.zIndex = '-1';
   stage.style.pointerEvents = 'none';
 
+  const clone = sheetElement.cloneNode(true) as HTMLElement;
   clone.style.transform = 'none';
-  clone.style.width = '794px';
-  clone.style.minHeight = '1123px';
-  clone.style.boxShadow = 'none';
   clone.style.margin = '0';
-  clone.style.backgroundColor = '#ffffff';
-
-  // Ensure SVG filters / backdrop-filter inside the printable sheet cannot crash or blank the capture
-  clone.querySelectorAll<HTMLElement>('*').forEach((node) => {
-    if (node.style.backdropFilter) node.style.backdropFilter = 'none';
-  });
+  clone.style.width = `${A4_WIDTH_PX}px`;
+  clone.style.minHeight = `${A4_HEIGHT_PX}px`;
+  clone.style.boxShadow = 'none';
+  clone.style.borderRadius = '0';
+  // Remove interactive edit guides/handles if captured while drag mode is open
+  clone.querySelectorAll('[data-export-ignore="true"]').forEach((node) => node.remove());
 
   stage.appendChild(clone);
   document.body.appendChild(stage);
 
   try {
-    await waitForImagesAndFonts(clone);
+    await waitForImages(clone);
+    const captureWidth = A4_WIDTH_PX;
+    const captureHeight = Math.max(A4_HEIGHT_PX, Math.ceil(clone.scrollHeight));
 
     const canvas = await html2canvas(clone, {
       scale: Math.max(1, Math.min(3, scale)),
       useCORS: true,
-      allowTaint: false,
+      allowTaint: true,
       backgroundColor: '#ffffff',
       logging: false,
-      windowWidth: 794,
-      imageTimeout: 8000,
-      onclone: (clonedDoc) => {
-        // Guarantee html/body in the cloned capture context have pure RGB backgrounds
-        clonedDoc.documentElement.classList.remove('dark');
-        clonedDoc.body.style.background = '#ffffff';
-        clonedDoc.body.style.backgroundImage = 'none';
-      },
+      width: captureWidth,
+      height: captureHeight,
+      windowWidth: captureWidth,
+      windowHeight: captureHeight,
+      scrollX: 0,
+      scrollY: 0,
     });
+
+    if (!canvas || canvas.width === 0 || canvas.height === 0) {
+      throw new Error('Rendered canvas was empty');
+    }
     return canvas;
   } finally {
     if (stage.parentNode) {
@@ -112,127 +91,345 @@ export async function capturePreviewCanvas(
   }
 }
 
-export async function exportQuotationPreview(
-  element: HTMLElement,
-  fileNameBase: string,
-  options: ExportOptions
-): Promise<{ pdfBase64?: string; dataUrl: string }> {
-  const safeScale = options.highResScale || 2;
-  const canvas = await capturePreviewCanvas(element, safeScale);
-  const safeName = (fileNameBase || 'Wings_Quotation').replace(/[^a-zA-Z0-9_-]/g, '_');
+/**
+ * Finds discrete A4 pages ([data-a4-page="true"]) inside the preview element,
+ * falling back to the preview element itself for legacy single-sheet mounts.
+ */
+function resolvePreviewPageElements(previewElement: HTMLElement): HTMLElement[] {
+  const directPages = Array.from(
+    previewElement.querySelectorAll<HTMLElement>('[data-a4-page="true"]')
+  );
+  if (directPages.length > 0) return directPages;
+  return [previewElement];
+}
 
-  if (options.format === 'png' || options.format === 'jpg') {
-    const mimeType = options.format === 'jpg' ? 'image/jpeg' : 'image/png';
-    const ext = options.format === 'jpg' ? 'jpg' : 'png';
-    const dataUrl = canvas.toDataURL(mimeType, options.format === 'jpg' ? 0.94 : 1.0);
-    const blob = dataUrlToBlob(dataUrl);
-    triggerBlobDownload(blob, `${safeName}.${ext}`);
-    return { dataUrl };
-  }
+/**
+ * Triggers a reliable browser file download via Blob URL (works across iFrames & desktop/mobile).
+ */
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = 'noopener';
+  document.body.appendChild(anchor);
+  anchor.click();
+  setTimeout(() => {
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }, 1500);
+}
 
-  const imgData = canvas.toDataURL('image/png', 1.0);
+export interface ExportProgressCallbacks {
+  onProgress?: (percent: number, stage: string) => void;
+  /** When true, enforces strict single-page A4 containment per sheet (no orphan overflow pages or bottom-border clipping). */
+  strictSinglePage?: boolean;
+}
+
+/**
+ * Renders one or more discrete A4 page canvases onto an exact A4 (or explicit Letter) jsPDF document.
+ * Strictly defaults to A4 (210x297mm) and applies exact aspect-fit per sheet so documents never clip
+ * at the bottom border or spill an awkward sliver onto a blank extra page.
+ */
+function buildPdfFromPageCanvases(
+  canvases: HTMLCanvasElement[],
+  options: ExportOptions,
+  strictSinglePage = true
+): jsPDF {
+  // Strictly default to A4 unless explicitly overridden to 'letter'
   const format = options.paperSize === 'letter' ? 'letter' : 'a4';
-  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format, compress: true });
-
-  pdf.setProperties({
-    title: options.metadata?.title || `Quotation ${safeName}`,
-    author: options.metadata?.author || 'Wings Enterprises',
-    subject: options.metadata?.subject || 'Official Industrial Quotation',
-    keywords: options.metadata?.keywords || 'quotation, wings enterprises, industrial, manufacturing',
-    creator: 'Wings Quote Studio',
+  const pdf = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format,
+    compress: true,
   });
 
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
-  const imgWidthMm = pageWidth;
-  const imgHeightMm = (canvas.height * imgWidthMm) / canvas.width;
+  const pageSlices: Array<{ imgData: string; w: number; h: number; x: number; y: number }> = [];
 
-  let remainingHeight = imgHeightMm;
-  let positionY = 0;
+  for (const canvas of canvases) {
+    const aspectRatio = canvas.height / canvas.width;
+    const naturalHeightMm = pageWidth * aspectRatio;
 
-  pdf.addImage(imgData, 'PNG', 0, positionY, imgWidthMm, imgHeightMm, undefined, 'FAST');
-  remainingHeight -= pageHeight;
-
-  while (remainingHeight > 2) {
-    positionY -= pageHeight;
-    pdf.addPage();
-    pdf.addImage(imgData, 'PNG', 0, positionY, imgWidthMm, imgHeightMm, undefined, 'FAST');
-    remainingHeight -= pageHeight;
-  }
-
-  if (options.showPageNumbers) {
-    const totalPages = pdf.getNumberOfPages();
-    for (let pageNum = 1; pageNum <= totalPages; pageNum += 1) {
-      pdf.setPage(pageNum);
-      pdf.setFont('helvetica', 'normal');
-      pdf.setFontSize(8);
-      pdf.setTextColor(100, 116, 139);
-      pdf.text(`Page ${pageNum} of ${totalPages}`, pageWidth - 14, pageHeight - 5, {
-        align: 'right',
+    // Enforce strict A4 page bounds per discrete sheet (or whenever natural height is within 1.45x)
+    // so bottom borders and signatures are NEVER clipped or pushed onto a partial extra page.
+    if (strictSinglePage || canvases.length > 1 || naturalHeightMm <= pageHeight * 1.45) {
+      const fitScale = naturalHeightMm > pageHeight ? pageHeight / naturalHeightMm : 1;
+      const drawW = pageWidth * fitScale;
+      const drawH = naturalHeightMm * fitScale;
+      const drawX = (pageWidth - drawW) / 2;
+      const drawY = 0;
+      pageSlices.push({
+        imgData: canvas.toDataURL('image/jpeg', 0.96),
+        w: drawW,
+        h: drawH,
+        x: drawX,
+        y: drawY,
       });
+    } else {
+      // Genuine long un-paginated sheet when explicitly non-strict: slice cleanly into exact pageHeight increments
+      const pxPerMm = canvas.width / pageWidth;
+      const slicePxHeight = Math.floor(pageHeight * pxPerMm);
+      let offsetY = 0;
+      while (offsetY < canvas.height) {
+        const remaining = canvas.height - offsetY;
+        if (offsetY > 0 && remaining < slicePxHeight * 0.04) break;
+        const currentSliceHeight = Math.min(slicePxHeight, remaining);
+        const sliceCanvas = document.createElement('canvas');
+        sliceCanvas.width = canvas.width;
+        sliceCanvas.height = currentSliceHeight;
+        const ctx = sliceCanvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+          ctx.drawImage(
+            canvas,
+            0,
+            offsetY,
+            canvas.width,
+            currentSliceHeight,
+            0,
+            0,
+            canvas.width,
+            currentSliceHeight
+          );
+        }
+        const sliceHeightMm = currentSliceHeight / pxPerMm;
+        pageSlices.push({
+          imgData: sliceCanvas.toDataURL('image/jpeg', 0.96),
+          w: pageWidth,
+          h: sliceHeightMm,
+          x: 0,
+          y: 0,
+        });
+        offsetY += currentSliceHeight;
+      }
     }
   }
 
-  const pdfBlob = pdf.output('blob');
-  triggerBlobDownload(pdfBlob, `${safeName}.pdf`);
-  return { dataUrl: imgData };
-}
-
-export async function generatePdfBase64Only(
-  element: HTMLElement,
-  paperSize: 'a4' | 'letter' = 'a4'
-): Promise<string> {
-  const canvas = await capturePreviewCanvas(element, 2);
-  const imgData = canvas.toDataURL('image/png', 1.0);
-  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: paperSize, compress: true });
-  const pageWidth = pdf.internal.pageSize.getWidth();
-  const pageHeight = pdf.internal.pageSize.getHeight();
-  const imgHeightMm = (canvas.height * pageWidth) / canvas.width;
-
-  let remainingHeight = imgHeightMm;
-  let positionY = 0;
-  pdf.addImage(imgData, 'PNG', 0, positionY, pageWidth, imgHeightMm, undefined, 'FAST');
-  remainingHeight -= pageHeight;
-  while (remainingHeight > 2) {
-    positionY -= pageHeight;
-    pdf.addPage();
-    pdf.addImage(imgData, 'PNG', 0, positionY, pageWidth, imgHeightMm, undefined, 'FAST');
-    remainingHeight -= pageHeight;
-  }
-  const pdfDataUri = pdf.output('datauristring');
-  return pdfDataUri.includes(',') ? pdfDataUri.split(',')[1] : pdfDataUri;
-}
-
-export async function exportBulkQuotationsPdf(
-  pageElements: HTMLElement[],
-  fileName: string = 'Wings_Bulk_Quotations'
-): Promise<void> {
-  if (pageElements.length === 0) return;
-  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
-  pdf.setProperties({
-    title: fileName,
-    author: 'Wings Enterprises',
-    subject: 'Bulk Industrial Quotations Export',
-    creator: 'Wings Quote Studio',
+  const totalPages = pageSlices.length;
+  pageSlices.forEach((slice, idx) => {
+    if (idx > 0) pdf.addPage(format, 'portrait');
+    pdf.addImage(slice.imgData, 'JPEG', slice.x, slice.y, slice.w, slice.h, undefined, 'FAST');
+    if (options.showPageNumbers || totalPages > 1) {
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(8.5);
+      pdf.setTextColor(100, 116, 139);
+      pdf.text(
+        `Page ${idx + 1} of ${totalPages}`,
+        pageWidth - 12,
+        pageHeight - 5,
+        { align: 'right' }
+      );
+    }
   });
 
-  const pageWidth = pdf.internal.pageSize.getWidth();
-  const pageHeight = pdf.internal.pageSize.getHeight();
+  return pdf;
+}
 
+/**
+ * Stitches multi-page A4 canvases into a single clean vertical PNG/JPG canvas
+ * or normalizes a single A4 page to exact crisp A4 proportions with zero clipping.
+ */
+function stitchCanvasesForImage(
+  canvases: HTMLCanvasElement[],
+  strictA4Frame = false
+): HTMLCanvasElement {
+  if (canvases.length === 1) {
+    const single = canvases[0];
+    if (!strictA4Frame) return single;
+    // Normalize single-sheet PNG/JPG onto exact A4 aspect ratio (794:1123) without clipping bottom border
+    const targetWidth = single.width;
+    const targetHeight = Math.round((targetWidth * A4_HEIGHT_PX) / A4_WIDTH_PX);
+    if (single.height <= targetHeight) {
+      return single;
+    }
+    const fitScale = targetHeight / single.height;
+    const drawW = Math.round(single.width * fitScale);
+    const drawH = targetHeight;
+    const drawX = Math.round((targetWidth - drawW) / 2);
+    const framed = document.createElement('canvas');
+    framed.width = targetWidth;
+    framed.height = targetHeight;
+    const ctx = framed.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetWidth, targetHeight);
+      ctx.drawImage(single, 0, 0, single.width, single.height, drawX, 0, drawW, drawH);
+    }
+    return framed;
+  }
+  const gap = Math.round((canvases[0]?.width || A4_WIDTH_PX) * 0.025);
+  const width = Math.max(...canvases.map((c) => c.width));
+  const totalHeight =
+    canvases.reduce((sum, c) => sum + c.height, 0) + gap * (canvases.length - 1);
+
+  const stitched = document.createElement('canvas');
+  stitched.width = width;
+  stitched.height = totalHeight;
+  const ctx = stitched.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(0, 0, width, totalHeight);
+    let y = 0;
+    for (const c of canvases) {
+      const x = Math.round((width - c.width) / 2);
+      ctx.drawImage(c, x, y);
+      y += c.height + gap;
+    }
+  }
+  return stitched;
+}
+
+const pauseFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+/**
+ * Exports ONLY the live rendered Quotation/Note Preview DOM element to crisp A4 PDF, HD PNG, or JPG,
+ * reporting smooth progress updates for the Liquid Glass Ring progress overlay.
+ */
+export async function exportQuotationPreview(
+  previewElement: HTMLElement,
+  quoteNumber: string,
+  options: ExportOptions,
+  callbacks?: ExportProgressCallbacks
+): Promise<{ blob: Blob; filename: string; dataUrl?: string }> {
+  const report = (pct: number, stage: string) => {
+    callbacks?.onProgress?.(pct, stage);
+  };
+
+  report(12, 'Preparing A4 layout & typography…');
+  await pauseFrame();
+
+  const safeName = (quoteNumber || 'Wings-Document').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const scale = options.highResScale || 2;
+  const pageElements = resolvePreviewPageElements(previewElement);
+
+  report(26, `Capturing ${pageElements.length} A4 sheet${pageElements.length > 1 ? 's' : ''} at ${scale}× HD…`);
+  await pauseFrame();
+
+  const canvases: HTMLCanvasElement[] = [];
   for (let i = 0; i < pageElements.length; i += 1) {
-    if (i > 0) pdf.addPage();
-    const canvas = await capturePreviewCanvas(pageElements[i], 2);
-    const imgData = canvas.toDataURL('image/png', 1.0);
-    const imgHeightMm = Math.min(pageHeight, (canvas.height * pageWidth) / canvas.width);
-    pdf.addImage(imgData, 'PNG', 0, 0, pageWidth, imgHeightMm, undefined, 'FAST');
-    pdf.setFont('helvetica', 'normal');
-    pdf.setFontSize(8);
-    pdf.setTextColor(100, 116, 139);
-    pdf.text(`Page ${i + 1} of ${pageElements.length}`, pageWidth - 14, pageHeight - 5, {
-      align: 'right',
-    });
+    const canvas = await captureSheetCanvas(pageElements[i], scale);
+    canvases.push(canvas);
+    const capturePct = 28 + Math.round(((i + 1) / pageElements.length) * 46);
+    report(
+      capturePct,
+      pageElements.length > 1
+        ? `Rendered A4 sheet ${i + 1} of ${pageElements.length}…`
+        : 'Rendered crisp A4 canvas…'
+    );
+    await pauseFrame();
   }
 
+  const strictSinglePage = callbacks?.strictSinglePage ?? pageElements.length === 1;
+
+  if (options.format === 'png' || options.format === 'jpg') {
+    report(86, 'Fitting exact A4 image frame…');
+    await pauseFrame();
+    const mime = options.format === 'png' ? 'image/png' : 'image/jpeg';
+    const quality = options.format === 'png' ? 1 : 0.95;
+    const outputCanvas = stitchCanvasesForImage(canvases, strictSinglePage);
+    const dataUrl = outputCanvas.toDataURL(mime, quality);
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      outputCanvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('Failed to encode preview image'))),
+        mime,
+        quality
+      );
+    });
+    report(100, 'Image ready for download');
+    const filename = `${safeName}.${options.format}`;
+    downloadBlob(blob, filename);
+    return { blob, filename, dataUrl };
+  }
+
+  report(84, 'Fitting exact A4 page bounds…');
+  await pauseFrame();
+
+  const normalizedOptions: ExportOptions = {
+    ...options,
+    paperSize: options.paperSize || 'a4',
+  };
+  const pdf = buildPdfFromPageCanvases(canvases, normalizedOptions, strictSinglePage);
+  report(96, 'Packaging PDF file…');
+  await pauseFrame();
+
   const blob = pdf.output('blob');
-  triggerBlobDownload(blob, `${fileName.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
+  const filename = `${safeName}.pdf`;
+  report(100, 'A4 PDF downloaded');
+  downloadBlob(blob, filename);
+  return { blob, filename };
+}
+
+
+/**
+ * Captures the live preview as a base64 A4 PDF string for real Gmail API attachment.
+ */
+export async function exportQuotationPreviewToBase64Pdf(
+  previewElement: HTMLElement,
+  paperSize: 'a4' | 'letter' = 'a4'
+): Promise<string> {
+  const pageElements = resolvePreviewPageElements(previewElement);
+  const canvases: HTMLCanvasElement[] = [];
+  for (const pageEl of pageElements) {
+    canvases.push(await captureSheetCanvas(pageEl, 2));
+  }
+  const pdf = buildPdfFromPageCanvases(canvases, {
+    format: 'pdf',
+    paperSize,
+    includeProductThumbnails: true,
+    highResScale: 2,
+  });
+  const dataUri = pdf.output('datauristring');
+  const commaIdx = dataUri.indexOf(',');
+  return commaIdx >= 0 ? dataUri.slice(commaIdx + 1) : dataUri;
+}
+
+export const generatePdfBase64Only = exportQuotationPreviewToBase64Pdf;
+
+/**
+ * Bulk PDF exporter that compiles multiple rendered quotation previews into a single clean A4 PDF document.
+ */
+export async function exportBulkQuotationsPdf(
+  previewElements: HTMLElement[],
+  filenamePrefix = `Wings-Bulk-Quotations-${new Date().toISOString().slice(0, 10)}`
+): Promise<void> {
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const pageHeight = pdf.internal.pageSize.getHeight();
+  let pageCount = 0;
+
+  for (const el of previewElements) {
+    if (!el) continue;
+    const pageEls = resolvePreviewPageElements(el);
+    for (const sheetEl of pageEls) {
+      const canvas = await captureSheetCanvas(sheetEl, 2);
+      const naturalHeightMm = (canvas.height * pageWidth) / canvas.width;
+      const fitScale = naturalHeightMm > pageHeight ? pageHeight / naturalHeightMm : 1;
+      const drawW = pageWidth * fitScale;
+      const drawH = naturalHeightMm * fitScale;
+      const drawX = (pageWidth - drawW) / 2;
+      if (pageCount > 0) pdf.addPage('a4', 'portrait');
+      pdf.addImage(
+        canvas.toDataURL('image/jpeg', 0.94),
+        'JPEG',
+        drawX,
+        0,
+        drawW,
+        drawH,
+        undefined,
+        'FAST'
+      );
+      pageCount++;
+    }
+  }
+
+  if (pageCount === 0) {
+    throw new Error('No quotations could be rendered for bulk PDF export.');
+  }
+  const blob = pdf.output('blob');
+  const safePrefix = filenamePrefix.replace(/[^a-zA-Z0-9_-]/g, '_');
+  downloadBlob(blob, `${safePrefix}.pdf`);
 }

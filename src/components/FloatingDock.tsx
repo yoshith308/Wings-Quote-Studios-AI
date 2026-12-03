@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, useSpring } from 'motion/react';
 import {
   FileText,
@@ -14,8 +15,10 @@ import {
   Moon,
   Droplets,
   ShieldCheck,
+  ArrowUpRight,
 } from 'lucide-react';
 import { NavTab, UserProfile } from '../types';
+import { classifyDockPointerGesture } from '../utils/tabDockEngine';
 
 export interface DockNavItem {
   id: NavTab;
@@ -64,7 +67,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   }, []);
 
   return (
-    <header className="sticky top-0 z-40 px-3 sm:px-6 pt-3 pb-2 pointer-events-none">
+    <>
+      <div
+        aria-hidden="true"
+        data-testid="liquid-scroll-edge-top"
+        className={`liquid-scroll-edge-top ${scrolled ? 'is-scrolled' : ''}`}
+      />
+      <header className="sticky top-0 z-40 px-3 sm:px-6 pt-3 pb-2 pointer-events-none">
       <div
         className={`max-w-[1600px] mx-auto liquid-dock-shell rounded-full px-3 sm:px-5 py-2 flex items-center justify-between gap-2 sm:gap-3 pointer-events-auto relative isolate transition-shadow duration-300 ${
           scrolled ? 'liquid-dock-scrolled' : ''
@@ -98,8 +107,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               <span className="font-display font-bold text-sm sm:text-base tracking-tight text-slate-900 dark:text-white truncate">
                 {profile?.companyName || 'Wings Enterprises'}
               </span>
-              <span className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white/75 dark:bg-sky-500/20 text-sky-800 dark:text-sky-200 border border-white/80 dark:border-sky-300/25">
-                <Droplets className="w-2.5 h-2.5" /> Liquid Glass
+              <span className="hidden lg:inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-sky-200/80 whitespace-nowrap">
+                <Droplets className="w-3 h-3 text-sky-600 dark:text-sky-300" /> Liquid Glass
               </span>
             </div>
             <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate hidden sm:block">
@@ -204,6 +213,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         </div>
       </div>
     </header>
+    </>
   );
 };
 
@@ -211,37 +221,84 @@ interface FloatingDockProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   badges?: Partial<Record<NavTab, number>>;
+  detachedTabs?: NavTab[];
+  onDetachTab?: (tab: NavTab, dropX: number, dropY: number) => void;
+  magneticReattachActive?: boolean;
 }
 
 export const FloatingDock: React.FC<FloatingDockProps> = ({
   activeTab,
   onSelectTab,
   badges = {},
+  detachedTabs = [],
+  onDetachTab,
+  magneticReattachActive = false,
 }) => {
   const dockRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Partial<Record<NavTab, HTMLButtonElement | null>>>({});
 
   const [bouncingTab, setBouncingTab] = useState<NavTab | null>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [compactOnScroll, setCompactOnScroll] = useState(false);
+  const lastScrollYRef = useRef(0);
+
+  // iOS 27 scroll-down compact floating tab bar (expands cleanly on scroll up)
+  useEffect(() => {
+    const onScroll = () => {
+      const y = window.scrollY;
+      const delta = y - lastScrollYRef.current;
+      if (y < 64) {
+        setCompactOnScroll(false);
+      } else if (delta > 14) {
+        setCompactOnScroll(true);
+      } else if (delta < -10) {
+        setCompactOnScroll(false);
+      }
+      lastScrollYRef.current = y;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
   const [draggingLens, setDraggingLens] = useState<{
     active: boolean;
     x: number;
     width: number;
     targetTab: NavTab;
+    scaleX: number;
+    scaleY: number;
+    skewX: number;
   } | null>(null);
 
-  const dragOriginRef = useRef<{ startX: number; moved: boolean } | null>(null);
+  const [detachGhost, setDetachGhost] = useState<{
+    tab: NavTab;
+    clientX: number;
+    clientY: number;
+    originX: number;
+    originY: number;
+    ready: boolean;
+    progress: number;
+  } | null>(null);
 
-  // Spring physics for the detached refractive glass lens when dragging across tabs
-  const lensX = useSpring(0, { stiffness: 460, damping: 28, mass: 0.55 });
-  const lensW = useSpring(74, { stiffness: 420, damping: 28, mass: 0.6 });
+  const dragOriginRef = useRef<{
+    pointerId: number;
+    sourceTab: NavTab;
+    startX: number;
+    startY: number;
+    lastX: number;
+    moved: boolean;
+    detached: boolean;
+  } | null>(null);
+
+  // Spring physics for the clear crystal lens gliding smoothly across the fixed bottom dock
+  const lensX = useSpring(0, { stiffness: 460, damping: 24, mass: 0.52 });
+  const lensW = useSpring(76, { stiffness: 420, damping: 24, mass: 0.56 });
 
   const handleSelect = (tab: NavTab) => {
     setBouncingTab(tab);
     onSelectTab(tab);
     window.setTimeout(() => {
       setBouncingTab((prev) => (prev === tab ? null : prev));
-    }, 340);
+    }, 380);
   };
 
   const findTabAtClientX = (clientX: number): { tab: NavTab; left: number; width: number } | null => {
@@ -269,177 +326,332 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    dragOriginRef.current = { startX: e.clientX, moved: false };
+    const hit = findTabAtClientX(e.clientX);
+    if (!hit) return;
+    dragOriginRef.current = {
+      pointerId: e.pointerId,
+      sourceTab: hit.tab,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      moved: false,
+      detached: false,
+    };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const dock = dockRef.current;
-    if (!dock) return;
-    const rect = dock.getBoundingClientRect();
+    const origin = dragOriginRef.current;
+    if (!dock || !origin || origin.pointerId !== e.pointerId) return;
+    if (e.buttons !== 1 && e.pointerType === 'mouse') return;
 
-    if (dragOriginRef.current && (e.buttons === 1 || e.pointerType === 'touch')) {
-      const dx = Math.abs(e.clientX - dragOriginRef.current.startX);
-      if (dx > 8 || dragOriginRef.current.moved) {
-        dragOriginRef.current.moved = true;
-        const hit = findTabAtClientX(e.clientX);
-        if (hit) {
-          const clampedX = Math.max(
-            4,
-            Math.min(rect.width - hit.width - 4, e.clientX - rect.left - hit.width / 2)
-          );
-          lensX.set(clampedX);
-          lensW.set(hit.width + 10);
-          setDraggingLens({
-            active: true,
-            x: clampedX,
-            width: hit.width + 10,
-            targetTab: hit.tab,
-          });
-        }
+    const dx = e.clientX - origin.startX;
+    const dy = e.clientY - origin.startY;
+    const vx = e.clientX - origin.lastX;
+    origin.lastX = e.clientX;
+
+    const metrics = classifyDockPointerGesture(dx, dy, vx);
+    if (metrics.phase === 'idle' && !origin.moved) return;
+
+    if (!origin.moved) {
+      origin.moved = true;
+      try {
+        dock.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore pointer capture fallback
       }
     }
+
+    if (metrics.phase === 'detach' && onDetachTab) {
+      origin.detached = true;
+      setDraggingLens(null);
+      setDetachGhost({
+        tab: origin.sourceTab,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        originX: origin.startX,
+        originY: origin.startY,
+        ready: true,
+        progress: 1,
+      });
+      return;
+    }
+
+    origin.detached = false;
+    setDetachGhost(
+      metrics.detachProgress > 0.35 && onDetachTab
+        ? {
+            tab: origin.sourceTab,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            originX: origin.startX,
+            originY: origin.startY,
+            ready: false,
+            progress: metrics.detachProgress,
+          }
+        : null
+    );
+
+    const rect = dock.getBoundingClientRect();
+    const hit = findTabAtClientX(e.clientX);
+    if (hit) {
+      const clampedX = Math.max(
+        4,
+        Math.min(rect.width - hit.width - 4, e.clientX - rect.left - hit.width / 2)
+      );
+      lensX.set(clampedX);
+      lensW.set(hit.width + 10);
+      setDraggingLens({
+        active: true,
+        x: clampedX,
+        width: hit.width + 10,
+        targetTab: hit.tab,
+        scaleX: metrics.scaleX,
+        scaleY: metrics.scaleY,
+        skewX: metrics.skewXDeg,
+      });
+    }
   };
 
-  const finishDrag = () => {
-    if (draggingLens?.active) {
+  const finishDrag = (e?: React.PointerEvent<HTMLDivElement>) => {
+    const dock = dockRef.current;
+    const origin = dragOriginRef.current;
+    if (dock && origin && e && dock.hasPointerCapture(origin.pointerId)) {
+      try {
+        dock.releasePointerCapture(origin.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+
+    if (origin?.detached && onDetachTab && e) {
+      onDetachTab(origin.sourceTab, e.clientX, e.clientY);
+    } else if (draggingLens?.active) {
       handleSelect(draggingLens.targetTab);
     }
+
+    // Brief micro-delay before clearing moved so onClick ignores drag release
+    const wasMoved = Boolean(origin?.moved);
     dragOriginRef.current = null;
     setDraggingLens(null);
+    setDetachGhost(null);
+    if (wasMoved) {
+      window.setTimeout(() => {
+        dragOriginRef.current = null;
+      }, 0);
+    }
   };
 
+  const ghostSpec = detachGhost ? NAV_ITEMS.find((i) => i.id === detachGhost.tab) : null;
+
   return (
-    <nav
-      aria-label="Primary Workspace Navigation"
-      className="fixed bottom-3.5 inset-x-0 z-40 flex justify-center pointer-events-none px-2"
-    >
-      <div
-        ref={dockRef}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={finishDrag}
-        onPointerCancel={finishDrag}
-        onPointerLeave={() => {
-          setHoverIndex(null);
-          if (draggingLens?.active) finishDrag();
-        }}
-        className="liquid-dock-shell pointer-events-auto max-w-[96vw] rounded-full px-2 py-2 flex items-center gap-0.5 sm:gap-1 overflow-x-auto sm:overflow-visible no-scrollbar relative isolate touch-none select-none"
+    <>
+      <nav
+        aria-label="Primary Workspace Navigation"
+        data-testid="liquid-floating-dock"
+        className="fixed bottom-3.5 inset-x-0 z-[80] flex justify-center pointer-events-none px-2"
       >
-        {/* Isolated full-pill refractive frost layer — NEVER wrapped in ancestor transform or nested above child backdrop-filter */}
         <div
-          aria-hidden="true"
-          className="liquid-dock-backdrop pointer-events-none absolute inset-0 rounded-full -z-10"
-        />
-
-        {/* -45deg directional top optical specular refraction edge */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-8 top-[1px] h-[2px] rounded-full bg-gradient-to-r from-white/95 via-white/90 to-sky-200/40 dark:from-white/50 dark:via-white/35 dark:to-sky-300/20"
-        />
-
-        {/* Detached Interactive Crystal Lens during drag-scrubbing across dock tabs */}
-        {draggingLens?.active && (
-          <motion.div
+          ref={dockRef}
+          data-compact={compactOnScroll ? 'true' : 'false'}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={finishDrag}
+          onPointerCancel={finishDrag}
+          onPointerLeave={() => {
+            setHoverIndex(null);
+          }}
+          className={`liquid-dock-shell lg-group pointer-events-auto max-w-[96vw] rounded-full flex items-center overflow-x-auto sm:overflow-visible no-scrollbar relative isolate touch-none select-none transition-all duration-300 ${
+            compactOnScroll ? 'px-1.5 py-1.5 gap-0.5 scale-[0.94]' : 'px-2 py-2 gap-0.5 sm:gap-1'
+          } ${
+            magneticReattachActive ? 'liquid-dock-reattach-active scale-[1.03]' : ''
+          }`}
+        >
+          {/* Layer 1: Isolated full-pill refractive frost & two-layer gooey shape backdrop (never filters text!) */}
+          <div
             aria-hidden="true"
-            style={{ x: lensX, width: lensW }}
-            initial={{ scaleY: 0.94, opacity: 0.7 }}
-            animate={{ scaleY: 1.14, opacity: 1 }}
-            transition={{ type: 'spring', stiffness: 460, damping: 20 }}
-            className="liquid-drag-lens pointer-events-none absolute -top-2 -bottom-2 left-0 rounded-full z-20"
+            className="liquid-dock-backdrop lg-goo-layer pointer-events-none absolute inset-0 rounded-full -z-10"
           />
-        )}
 
-        {NAV_ITEMS.map((item, idx) => {
-          const Icon = item.icon;
-          const isActive = draggingLens?.active
-            ? draggingLens.targetTab === item.id
-            : activeTab === item.id;
-          const isBouncing = bouncingTab === item.id;
-          const badge = badges[item.id];
+          {/* -45deg directional top optical specular refraction edge */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-8 top-[1px] h-[2px] rounded-full bg-gradient-to-r from-white/95 via-white/90 to-sky-200/40 dark:from-white/50 dark:via-white/35 dark:to-sky-300/20"
+          />
 
-          // Smooth macOS/iOS optical magnification curve on hover (no blue glow!)
-          const distance = hoverIndex === null ? 99 : Math.abs(hoverIndex - idx);
-          const hoverScale =
-            hoverIndex === null
-              ? 1
-              : distance === 0
-              ? 1.1
-              : distance === 1
-              ? 1.035
-              : 1;
-
-          return (
-            <motion.button
-              key={item.id}
-              ref={(el) => {
-                itemRefs.current[item.id] = el;
-              }}
-              type="button"
-              data-cursor-id={`dock-tab-${item.id}`}
-              onMouseEnter={() => setHoverIndex(idx)}
-              onClick={() => {
-                if (dragOriginRef.current?.moved) return;
-                handleSelect(item.id);
-              }}
+          {/* Detached Interactive Clear Crystal Lens during horizontal scrub across fixed bottom tabs */}
+          {draggingLens?.active && (
+            <motion.div
+              aria-hidden="true"
+              style={{ x: lensX, width: lensW }}
+              initial={{ scaleY: 0.94, opacity: 0.7 }}
               animate={{
-                scale: isBouncing ? 1.12 : hoverScale,
-                y: distance === 0 ? -2 : 0,
+                scaleX: draggingLens.scaleX,
+                scaleY: draggingLens.scaleY * 1.1,
+                skewX: draggingLens.skewX,
+                opacity: 1,
               }}
-              whileTap={{ scale: 0.91 }}
-              transition={{ type: 'spring', stiffness: 480, damping: 20, mass: 0.6 }}
-              className={`relative z-10 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 px-3 sm:px-4 py-2 sm:py-2.5 rounded-full text-[11px] sm:text-xs font-semibold shrink-0 cursor-pointer ${
-                isActive
-                  ? 'text-sky-900 dark:text-white'
-                  : 'text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white'
-              }`}
-            >
-              {/* Protruding Crystal Liquid Glass Squircle Lens Indicator */}
-              {isActive && !draggingLens?.active && (
-                <motion.div
-                  layoutId="liquid-dock-jelly-pill"
-                  animate={
-                    isBouncing
-                      ? { scaleX: [1, 1.18, 0.94, 1.04, 1], scaleY: [1, 0.86, 1.12, 0.98, 1] }
-                      : { scaleX: 1, scaleY: 1 }
-                  }
-                  transition={{
-                    layout: { type: 'spring', stiffness: 420, damping: 24, mass: 0.7 },
-                    duration: 0.34,
-                  }}
-                  className="absolute -inset-y-1 inset-x-0 rounded-full liquid-jelly-pill pointer-events-none"
-                >
-                  {/* Specular top glint inside protruding refractive lens */}
-                  <span className="absolute inset-x-3 top-[1.5px] h-[2px] rounded-full bg-gradient-to-r from-transparent via-white to-transparent opacity-95" />
-                </motion.div>
-              )}
+              transition={{ type: 'spring', stiffness: 460, damping: 18 }}
+              className="liquid-drag-lens pointer-events-none absolute -top-2 -bottom-2 left-0 rounded-full z-20"
+            />
+          )}
 
-              <motion.span
-                className="relative z-10 flex items-center"
-                animate={{
-                  scale: isActive ? 1.12 : 1,
+          {NAV_ITEMS.map((item, idx) => {
+            const Icon = item.icon;
+            const isActive = draggingLens?.active
+              ? draggingLens.targetTab === item.id
+              : activeTab === item.id;
+            const isBouncing = bouncingTab === item.id;
+            const isDetached = detachedTabs.includes(item.id);
+            const badge = badges[item.id];
+
+            // Smooth optical magnification curve on hover (no blue glow!)
+            const distance = hoverIndex === null ? 99 : Math.abs(hoverIndex - idx);
+            const hoverScale =
+              hoverIndex === null
+                ? 1
+                : distance === 0
+                ? 1.09
+                : distance === 1
+                ? 1.035
+                : 1;
+
+            return (
+              <motion.button
+                key={item.id}
+                ref={(el) => {
+                  itemRefs.current[item.id] = el;
                 }}
-                transition={{ type: 'spring', stiffness: 460, damping: 22 }}
+                type="button"
+                data-testid={`dock-tab-${item.id}`}
+                data-cursor-id={`dock-tab-${item.id}`}
+                title={`${item.label} — Click to switch or drag up to detach floating view`}
+                onMouseEnter={() => setHoverIndex(idx)}
+                onClick={() => {
+                  if (dragOriginRef.current?.moved) return;
+                  handleSelect(item.id);
+                }}
+                animate={{
+                  scale: isBouncing ? 1.12 : hoverScale,
+                  y: distance === 0 ? -2 : 0,
+                }}
+                whileTap={{ scale: 1.08 }}
+                transition={{ type: 'spring', stiffness: 480, damping: 18, mass: 0.58 }}
+                className={`lg-pressable relative z-10 flex flex-col sm:flex-row items-center justify-center rounded-full text-[11px] sm:text-xs font-semibold shrink-0 cursor-pointer transition-all duration-200 ${
+                  compactOnScroll
+                    ? isActive
+                      ? 'px-3 sm:px-3.5 py-2 gap-1.5'
+                      : 'px-2.5 sm:px-3 py-2 gap-0'
+                    : 'gap-1 sm:gap-1.5 px-3 sm:px-4 py-2 sm:py-2.5'
+                } ${
+                  isActive
+                    ? 'text-slate-950 dark:text-white'
+                    : 'text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white'
+                }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
-              </motion.span>
-              <span className="relative z-10 whitespace-nowrap leading-none">
-                {item.shortLabel}
-              </span>
-              {typeof badge === 'number' && badge > 0 && (
-                <span
-                  className={`relative z-10 px-1.5 py-0.5 rounded-full text-[9px] font-mono-num leading-none ${
-                    isActive
-                      ? 'bg-sky-600 text-white dark:bg-sky-400/35 dark:text-white shadow-sm'
-                      : 'bg-sky-500/18 text-sky-900 dark:bg-sky-400/20 dark:text-sky-200'
-                  }`}
+                {/* Crisp White/Clear iOS 27 Liquid Glass Active Pill with Spring Stretch (scaleX 1.15 midpoint) */}
+                {isActive && !draggingLens?.active && (
+                  <motion.div
+                    layoutId="liquid-dock-jelly-pill"
+                    data-testid="liquid-dock-active-indicator"
+                    animate={
+                      isBouncing
+                        ? {
+                            scaleX: [1, 1.15, 0.94, 1.05, 0.99, 1],
+                            scaleY: [1, 0.88, 1.08, 0.97, 1.01, 1],
+                          }
+                        : { scaleX: 1, scaleY: 1 }
+                    }
+                    transition={{
+                      layout: { type: 'spring', stiffness: 360, damping: 20, mass: 0.72 },
+                      duration: 0.52,
+                    }}
+                    className="absolute -inset-y-1 inset-x-0 rounded-full liquid-jelly-pill pointer-events-none"
+                  >
+                    {/* Crisp white specular top glint inside clear glass pill */}
+                    <span className="absolute inset-x-3 top-[1.5px] h-[2px] rounded-full bg-gradient-to-r from-transparent via-white to-transparent opacity-95" />
+                  </motion.div>
+                )}
+
+                <motion.span
+                  className="relative z-10 flex items-center"
+                  animate={{
+                    scale: isActive ? 1.12 : 1,
+                  }}
+                  transition={{ type: 'spring', stiffness: 460, damping: 20 }}
                 >
-                  {badge}
-                </span>
-              )}
-            </motion.button>
-          );
-        })}
-      </div>
-    </nav>
+                  <Icon className="w-4 h-4 shrink-0" />
+                </motion.span>
+                {(!compactOnScroll || isActive) && (
+                  <span className="relative z-10 whitespace-nowrap leading-none">
+                    {item.shortLabel}
+                  </span>
+                )}
+                {isDetached && (
+                  <span
+                    aria-label="Open in floating window"
+                    className="relative z-10 w-2 h-2 rounded-full border border-sky-600 dark:border-sky-300 bg-white/80 dark:bg-sky-400/30"
+                  />
+                )}
+                {typeof badge === 'number' && badge > 0 && (
+                  <span
+                    className={`relative z-10 text-[10px] font-mono-num leading-none ${
+                      isActive
+                        ? 'text-sky-700 dark:text-sky-200 font-bold'
+                        : 'text-slate-500 dark:text-slate-400 font-semibold'
+                    }`}
+                  >
+                    {badge}
+                  </span>
+                )}
+              </motion.button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Real-time Detach Trigger Portal Ghost & Optical Tether */}
+      {detachGhost &&
+        ghostSpec &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-[95] pointer-events-none">
+            <svg className="absolute inset-0 w-full h-full overflow-visible">
+              <line
+                x1={detachGhost.originX}
+                y1={detachGhost.originY}
+                x2={detachGhost.clientX}
+                y2={detachGhost.clientY}
+                stroke={detachGhost.ready ? 'rgba(56,189,248,0.68)' : 'rgba(255,255,255,0.55)'}
+                strokeWidth={detachGhost.ready ? 2.5 : 1.5}
+                strokeDasharray="6 5"
+              />
+            </svg>
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0.75 }}
+              animate={{
+                scale: detachGhost.ready ? 1.08 : 0.98,
+                opacity: 1,
+              }}
+              transition={{ type: 'spring', stiffness: 480, damping: 20 }}
+              style={{
+                position: 'fixed',
+                left: detachGhost.clientX,
+                top: detachGhost.clientY,
+                transform: 'translate(-50%, -50%)',
+              }}
+              className="liquid-drag-lens rounded-full px-4 py-2.5 flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white shadow-2xl"
+            >
+              <ghostSpec.icon className="w-4 h-4 text-sky-600 dark:text-sky-300" />
+              <span className="whitespace-nowrap">{ghostSpec.label}</span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                <ArrowUpRight className="w-3.5 h-3.5" />
+                {detachGhost.ready ? 'Release to Detach' : 'Pull Up'}
+              </span>
+            </motion.div>
+          </div>,
+          document.body
+        )}
+    </>
   );
 };

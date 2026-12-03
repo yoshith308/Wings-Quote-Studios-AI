@@ -197,3 +197,58 @@ test('amountToWords converts currency totals into readable commercial text', () 
   assert.equal(amountToWords(42.5, 'USD'), 'USD Forty-Two and 50/100 Only');
   assert.equal(amountToWords(0, 'LKR'), 'LKR Zero Only');
 });
+
+test('normalizePublicQuoteSnapshot preserves invoice documentMode, invoice metadata, and textAlignment', () => {
+  const inv = normalizePublicQuoteSnapshot({
+    shareId: 'inv_live_01',
+    quoteNumber: 'WE-INV-2612-0008',
+    quoteData: {
+      id: 'inv_8',
+      ownerId: 'u_1',
+      quoteNumber: 'WE-INV-2612-0008',
+      status: 'Sent',
+      currency: 'LKR',
+      exchangeRate: 1,
+      customerId: 'c_1',
+      presetId: 'preset_wings_official_invoice',
+      publicShareId: 'inv_live_01',
+      grandTotal: 14500,
+      grandTotalLkr: 14500,
+      createdAt: '2026-12-03T00:00:00.000Z',
+      updatedAt: '2026-12-03T00:00:00.000Z',
+      payload: {
+        title: 'INVOICE',
+        documentMode: 'invoice',
+        invoiceNumber: 'WE-INV-2612-0008',
+        invoiceDueDate: '2026-12-17',
+        invoicePoNumber: 'PO-INV-2612-0008',
+        showPoNumberOnInvoice: true,
+        showDueDateOnInvoice: true,
+        vatEnabled: false,
+        customerName: 'Apex Industrial Buyers',
+        lineItems: [],
+      } as unknown as PublicQuoteSnapshot['quoteData']['payload'],
+    },
+    presetData: {
+      id: 'preset_wings_official_invoice',
+      name: 'Wings Official Commercial Invoice',
+      config: {
+        documentMode: 'invoice',
+        textAlignment: 'center',
+        showBankDetails: true,
+        showVatNumber: false,
+      },
+    } as unknown as PublicQuoteSnapshot['presetData'],
+  });
+
+  assert.ok(inv);
+  assert.equal(inv.quoteData.payload.documentMode, 'invoice');
+  assert.equal(inv.quoteData.payload.invoiceNumber, 'WE-INV-2612-0008');
+  assert.equal(inv.quoteData.payload.invoiceDueDate, '2026-12-17');
+  assert.equal(inv.quoteData.payload.invoicePoNumber, 'PO-INV-2612-0008');
+  assert.equal(inv.quoteData.payload.showPoNumberOnInvoice, true);
+  assert.equal(inv.quoteData.payload.showDueDateOnInvoice, true);
+  assert.equal(inv.presetData.config.documentMode, 'invoice');
+  assert.equal(inv.presetData.config.textAlignment, 'center');
+});
+
