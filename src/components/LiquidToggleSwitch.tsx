@@ -37,20 +37,20 @@ export const LiquidToggleSwitch: React.FC<LiquidToggleSwitchProps> = ({
   const dims =
     size === 'sm'
       ? {
-          trackW: 44,
-          trackH: 22,
-          thumbW: 30,
-          thumbH: 25,
+          trackW: 46,
+          trackH: 20,
+          thumbW: 32,
+          thumbH: 27,
           travelX: 16,
           offX: -2,
         }
       : {
-          trackW: 52,
-          trackH: 26,
-          thumbW: 35,
-          thumbH: 30,
+          trackW: 54,
+          trackH: 24,
+          thumbW: 38,
+          thumbH: 32,
           travelX: 19,
-          offX: -2,
+          offX: -3,
         };
 
   const trackActiveClass =

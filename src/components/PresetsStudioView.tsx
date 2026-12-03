@@ -21,6 +21,7 @@ import type {
   ElementTransform,
   PdfBrandingConfig,
   PresetLayoutConfig,
+  QrPortalSectionId,
   QrVerificationConfig,
   Quotation,
   TemplatePreset,
@@ -32,9 +33,15 @@ import {
   DEFAULT_WATERMARK_TRANSFORM,
   OFFICIAL_WINGS_LOGO_PATH,
 } from '../utils/defaultPresets';
+import {
+  DEFAULT_QR_SECTION_ORDER,
+  QR_SECTION_META,
+  normalizeSectionOrder,
+} from '../utils/layoutEngine';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidToggleSwitch } from './LiquidToggleSwitch';
 import { LiquidSelect } from './LiquidSelect';
+import { SortableSectionList } from './SortableSectionList';
 
 interface PresetsStudioViewProps {
   presets: TemplatePreset[];
@@ -1297,6 +1304,52 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               />
             </div>
 
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Portal Glass Frost Intensity
+              </label>
+              <LiquidSelect
+                ariaLabel="Portal Glass Frost Intensity"
+                size="sm"
+                className="w-full"
+                value={qrDraft.portalGlassIntensity || 'crystal'}
+                onChange={(val) =>
+                  setQrDraft((p) => ({
+                    ...p,
+                    portalGlassIntensity: val as QrVerificationConfig['portalGlassIntensity'],
+                  }))
+                }
+                options={[
+                  { value: 'subtle', label: 'Ultra Clear Glass' },
+                  { value: 'crystal', label: 'Crystal Balanced' },
+                  { value: 'deep', label: 'Deep Frosted Glass' },
+                ]}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Portal Button Corner Shape
+              </label>
+              <LiquidSelect
+                ariaLabel="Portal Button Corner Shape"
+                size="sm"
+                className="w-full"
+                value={qrDraft.portalButtonRadius || 'pill'}
+                onChange={(val) =>
+                  setQrDraft((p) => ({
+                    ...p,
+                    portalButtonRadius: val as QrVerificationConfig['portalButtonRadius'],
+                  }))
+                }
+                options={[
+                  { value: 'pill', label: 'Full Pill (Liquid Glass)' },
+                  { value: 'rounded', label: 'Smooth Rounded' },
+                  { value: 'soft', label: 'Soft Architectural' },
+                ]}
+              />
+            </div>
+
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
                 Hero Quality Badge
@@ -1440,6 +1493,48 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 label="Public AI Q&A Concierge Agent"
               />
             </div>
+          </div>
+
+          {/* Drag & Drop QR Website Section Order */}
+          <div className="rounded-3xl p-4 bg-white/45 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  QR Website Section Order (Drag &amp; Drop)
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Drag handles or use arrow buttons to arrange how sections appear on the live client QR page.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setQrDraft((p) => ({
+                    ...p,
+                    qrSectionOrder: [...DEFAULT_QR_SECTION_ORDER],
+                  }))
+                }
+                className="liquid-btn-ghost px-3 py-1.5 rounded-full text-[11px] font-semibold cursor-pointer shrink-0"
+              >
+                Reset Order
+              </button>
+            </div>
+            <SortableSectionList<QrPortalSectionId>
+              items={normalizeSectionOrder<QrPortalSectionId>(
+                qrDraft.qrSectionOrder,
+                DEFAULT_QR_SECTION_ORDER
+              ).map((id) => ({
+                id,
+                label: QR_SECTION_META[id].label,
+                description: QR_SECTION_META[id].description,
+              }))}
+              onReorder={(nextOrder) =>
+                setQrDraft((p) => ({
+                  ...p,
+                  qrSectionOrder: nextOrder,
+                }))
+              }
+            />
           </div>
 
           <div className="flex items-center justify-between pt-2">

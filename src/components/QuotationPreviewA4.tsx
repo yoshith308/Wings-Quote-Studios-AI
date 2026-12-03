@@ -1,6 +1,23 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
+import {
+  DndContext,
+  closestCenter,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import { GripVertical, Move, ArrowUp, ArrowDown, Maximize2 } from 'lucide-react';
 import type {
+  A4SectionId,
+  ElementTransform,
   PdfBrandingConfig,
   PresetLayoutConfig,
   Quotation,
@@ -16,6 +33,19 @@ import {
   OFFICIAL_WINGS_LOGO_PATH,
 } from '../utils/defaultPresets';
 import { amountToWords } from '../utils/publicQuoteNormalizer';
+import {
+  A4_SECTION_META,
+  DEFAULT_A4_SECTION_ORDER,
+  DEFAULT_SECTION_LABELS,
+  applyCanvasDragDelta,
+  applyCanvasScaleDelta,
+  createSnapToGridModifier,
+  moveSectionByDelta,
+  normalizeSectionOrder,
+  reorderSectionList,
+} from '../utils/layoutEngine';
+
+export type DraggableCanvasElement = 'logo' | 'watermark' | 'signature' | 'seal' | 'bottomBorder';
 
 interface QuotationPreviewA4Props {
   quotation: Quotation;
@@ -24,7 +54,212 @@ interface QuotationPreviewA4Props {
   publicShareUrl?: string;
   forceShowThumbnails?: boolean;
   elementId?: string;
+  interactiveDragMode?: boolean;
+  previewScale?: number;
+  snapGridSize?: number;
+  onUpdateElementTransform?: (element: DraggableCanvasElement, next: ElementTransform) => void;
+  onReorderSections?: (nextOrder: A4SectionId[]) => void;
 }
+
+interface DraggableOverlayBoxProps {
+  label: string;
+  transform: ElementTransform;
+  enabled: boolean;
+  previewScale: number;
+  snapGridSize?: number;
+  maxOffset?: number;
+  onChange?: (next: ElementTransform) => void;
+  className?: string;
+  origin?: string;
+  children: React.ReactNode;
+}
+
+const DraggableOverlayBox: React.FC<DraggableOverlayBoxProps> = ({
+  label,
+  transform,
+  enabled,
+  previewScale,
+  snapGridSize = 0,
+  maxOffset = 260,
+  onChange,
+  className = '',
+  origin = 'center center',
+  children,
+}) => {
+  const [dragging, setDragging] = useState<'move' | 'resize' | null>(null);
+  const startRef = useRef<{ clientX: number; clientY: number; initial: ElementTransform } | null>(
+    null
+  );
+
+  const handleMoveDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!enabled || !onChange) return;
+    e.stopPropagation();
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    startRef.current = { clientX: e.clientX, clientY: e.clientY, initial: { ...transform } };
+    setDragging('move');
+  };
+
+  const handleResizeDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!enabled || !onChange) return;
+    e.stopPropagation();
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    startRef.current = { clientX: e.clientX, clientY: e.clientY, initial: { ...transform } };
+    setDragging('resize');
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (!dragging || !startRef.current || !onChange) return;
+    e.stopPropagation();
+    const dx = e.clientX - startRef.current.clientX;
+    const dy = e.clientY - startRef.current.clientY;
+    if (dragging === 'move') {
+      const next = applyCanvasDragDelta(startRef.current.initial, dx, dy, previewScale, {
+        minX: -maxOffset,
+        maxX: maxOffset,
+        minY: -maxOffset,
+        maxY: maxOffset,
+        snapThreshold: 6,
+        gridSize: snapGridSize,
+      });
+      onChange(next.transform);
+    } else {
+      const next = applyCanvasScaleDelta(startRef.current.initial, dx + dy * 0.5, previewScale);
+      onChange(next);
+    }
+  };
+
+  const handlePointerUp = () => {
+    setDragging(null);
+    startRef.current = null;
+  };
+
+  return (
+    <div
+      onPointerDown={enabled ? handleMoveDown : undefined}
+      onPointerMove={enabled ? handlePointerMove : undefined}
+      onPointerUp={enabled ? handlePointerUp : undefined}
+      onPointerCancel={enabled ? handlePointerUp : undefined}
+      className={`${className} ${
+        enabled
+          ? 'relative pointer-events-auto cursor-move touch-none rounded-lg outline-2 outline-dashed outline-sky-500/80 bg-sky-500/5 hover:bg-sky-500/10'
+          : ''
+      }`}
+      style={{
+        opacity: transform.opacity,
+        transform: `translate(${transform.x}px, ${transform.y}px) rotate(${transform.rotation}deg) scale(${transform.scale})`,
+        transformOrigin: origin,
+      }}
+    >
+      {enabled && (
+        <div
+          className="pointer-events-none absolute -bottom-5 left-0 z-30 flex items-center gap-1 rounded-full bg-sky-600/95 text-white px-2 py-0.5 text-[9px] font-mono-num font-semibold whitespace-nowrap shadow-md"
+        >
+          <Move className="w-2.5 h-2.5" />
+          <span>
+            {label} · {Math.round(transform.x)},{Math.round(transform.y)} ·{' '}
+            {transform.scale.toFixed(2)}x{snapGridSize > 0 ? ` · ${snapGridSize}px` : ''}
+          </span>
+        </div>
+      )}
+
+      {children}
+
+      {enabled && (
+        <button
+          type="button"
+          onPointerDown={handleResizeDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          aria-label={`Resize ${label}`}
+          title={`Drag to resize ${label}`}
+          className="absolute -bottom-2.5 -right-2.5 z-30 w-5 h-5 rounded-full bg-sky-600 text-white border-2 border-white shadow-md flex items-center justify-center cursor-nwse-resize"
+        >
+          <Maximize2 className="w-2.5 h-2.5" />
+        </button>
+      )}
+    </div>
+  );
+};
+
+interface SortableA4SectionWrapperProps {
+  id: A4SectionId;
+  enabled: boolean;
+  index: number;
+  total: number;
+  onMove: (delta: -1 | 1) => void;
+  children: React.ReactNode;
+}
+
+const SortableA4SectionWrapper: React.FC<SortableA4SectionWrapperProps> = ({
+  id,
+  enabled,
+  index,
+  total,
+  onMove,
+  children,
+}) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id,
+    disabled: !enabled,
+  });
+
+  if (!enabled) {
+    return <>{children}</>;
+  }
+
+  const style: React.CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    zIndex: isDragging ? 25 : undefined,
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={`relative group/section rounded-xl pt-3.5 mt-1 transition-all ${
+        isDragging
+          ? 'ring-2 ring-sky-500 bg-sky-50/40 shadow-lg'
+          : 'ring-1 ring-sky-300/45 hover:ring-sky-500/80'
+      }`}
+    >
+      <div className="absolute -top-2.5 right-2 z-20 flex items-center gap-1 rounded-full bg-white/95 border border-sky-400/60 shadow-sm px-2 py-0.5 text-[9px] font-semibold text-sky-800">
+        <button
+          type="button"
+          {...attributes}
+          {...listeners}
+          aria-label={`Drag section ${A4_SECTION_META[id].label}`}
+          className="flex items-center gap-1 cursor-grab active:cursor-grabbing touch-none"
+        >
+          <GripVertical className="w-2.5 h-2.5 text-sky-600" />
+          <span>{A4_SECTION_META[id].label}</span>
+        </button>
+        <button
+          type="button"
+          disabled={index === 0}
+          onClick={() => onMove(-1)}
+          aria-label={`Move ${A4_SECTION_META[id].label} up`}
+          className="p-0.5 hover:text-sky-600 disabled:opacity-30 cursor-pointer"
+        >
+          <ArrowUp className="w-2.5 h-2.5" />
+        </button>
+        <button
+          type="button"
+          disabled={index === total - 1}
+          onClick={() => onMove(1)}
+          aria-label={`Move ${A4_SECTION_META[id].label} down`}
+          className="p-0.5 hover:text-sky-600 disabled:opacity-30 cursor-pointer"
+        >
+          <ArrowDown className="w-2.5 h-2.5" />
+        </button>
+      </div>
+      {children}
+    </div>
+  );
+};
 
 export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
   quotation,
@@ -33,13 +268,28 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
   publicShareUrl,
   forceShowThumbnails,
   elementId = 'quotation-a4-preview',
+  interactiveDragMode = false,
+  previewScale = 1,
+  snapGridSize = 0,
+  onUpdateElementTransform,
+  onReorderSections,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } })
+  );
+
+  const sectionSnapModifiers = useMemo(
+    () => (snapGridSize > 0 ? [createSnapToGridModifier(snapGridSize, true)] : []),
+    [snapGridSize]
+  );
 
   const mergedConfig: PresetLayoutConfig = useMemo(() => {
     const baseLogo = preset.config?.logoTransform || { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
     const baseWatermark = preset.config?.watermarkTransform || { x: 0, y: 0, scale: 1, rotation: -24, opacity: 0.08 };
     const baseBorder = preset.config?.bottomBorderTransform || { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
+    const baseSeal = preset.config?.sealTransform || { x: 0, y: 0, scale: 1, rotation: 0, opacity: 0.92 };
     return {
       ...preset.config,
       ...(quotation.payload.presetOverrides || {}),
@@ -55,8 +305,27 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
         ...baseBorder,
         ...(quotation.payload.presetOverrides?.bottomBorderTransform || {}),
       },
+      sealTransform: {
+        ...baseSeal,
+        ...(quotation.payload.presetOverrides?.sealTransform || {}),
+      },
+      sectionLabels: {
+        ...DEFAULT_SECTION_LABELS,
+        ...(preset.config?.sectionLabels || {}),
+        ...(quotation.payload.presetOverrides?.sectionLabels || {}),
+      },
     };
   }, [preset.config, quotation.payload.presetOverrides]);
+
+  const sectionOrder = useMemo(
+    () => normalizeSectionOrder(mergedConfig.sectionOrder, DEFAULT_A4_SECTION_ORDER),
+    [mergedConfig.sectionOrder]
+  );
+
+  const labels = useMemo(
+    () => ({ ...DEFAULT_SECTION_LABELS, ...(mergedConfig.sectionLabels || {}) }),
+    [mergedConfig.sectionLabels]
+  );
 
   const totals = useMemo(
     () => calculateQuotationTotals(quotation.payload, quotation.exchangeRate),
@@ -104,6 +373,12 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
 
   const accent = mergedConfig.accentColorOverride || preset.accentColor || '#0284c7';
   const secondary = mergedConfig.secondaryColorOverride || preset.secondaryColor || '#0c4a6e';
+  const tableHeaderBg = mergedConfig.tableHeaderBgOverride || secondary;
+  const paperBg = mergedConfig.paperBgColor || '#ffffff';
+  const inkColor = mergedConfig.textColorOverride || '#0f172a';
+  const tScale = Math.min(1.2, Math.max(0.85, mergedConfig.typographyScale || 1));
+  const horizontalPadPx = Math.min(56, Math.max(16, mergedConfig.paperPaddingPx ?? 40));
+
   const companyName =
     quotation.payload.companyName ||
     mergedConfig.companyNameOverride ||
@@ -160,6 +435,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
     transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 },
   };
   const sigTransform = sig.transform || { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
+  const sealTransform = mergedConfig.sealTransform || { x: 0, y: 0, scale: 1, rotation: 0, opacity: 0.92 };
   const showDrawn = (sig.mode === 'drawn' || sig.mode === 'both') && Boolean(sig.drawnDataUrl);
   const showUploaded =
     (sig.mode === 'uploaded' || sig.mode === 'both') && Boolean(sig.uploadedDataUrl);
@@ -198,14 +474,722 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
       .map((cf) => ({ label: cf.label.trim(), value: cf.value.trim() })),
   ];
 
+  const handleSectionDragEnd = (event: DragEndEvent) => {
+    if (!onReorderSections) return;
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    onReorderSections(
+      reorderSectionList(sectionOrder, active.id as A4SectionId, over.id as A4SectionId)
+    );
+  };
+
+  const renderSection = (sectionId: A4SectionId): React.ReactNode => {
+    switch (sectionId) {
+      case 'header':
+        if (mergedConfig.emptyLetterheadMode) {
+          return (
+            <div className="flex items-end justify-between pb-4 mb-5 border-b border-slate-200">
+              <div>
+                <h1
+                  className="font-display font-bold"
+                  style={{ color: accent, fontSize: `${24 * tScale}px` }}
+                >
+                  {quotation.payload.title || mergedConfig.documentTitle || 'QUOTATION'}
+                </h1>
+                {mergedConfig.showVatNumber && quotation.payload.vatEnabled && companyTax && (
+                  <p
+                    className="font-mono-num text-slate-600 mt-0.5"
+                    style={{ fontSize: `${11 * tScale}px` }}
+                  >
+                    VAT / Tax Reg: {companyTax}
+                  </p>
+                )}
+              </div>
+              <div
+                className="text-right font-mono-num text-slate-700 space-y-0.5"
+                style={{ fontSize: `${12 * tScale}px` }}
+              >
+                <p className="font-semibold">Quote #: {quotation.quoteNumber}</p>
+                <p>Date: {quotation.payload.issueDate}</p>
+                <p>Valid Until: {quotation.payload.validUntil}</p>
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div
+            className={`pb-6 mb-6 ${
+              mergedConfig.headerBannerStyle === 'top-band'
+                ? 'rounded-2xl p-6 text-white'
+                : mergedConfig.headerBannerStyle === 'frosted-card'
+                  ? 'rounded-2xl p-5 border border-sky-200/80 bg-sky-50/55'
+                  : 'border-b-2'
+            }`}
+            style={{
+              backgroundColor:
+                mergedConfig.headerBannerStyle === 'top-band' ? secondary : undefined,
+              borderColor:
+                mergedConfig.headerBannerStyle === 'split' ||
+                mergedConfig.headerBannerStyle === 'minimal-line'
+                  ? accent
+                  : undefined,
+            }}
+          >
+            {pdfBranding.customHeaderText && (
+              <p
+                className={`font-medium tracking-wider mb-3 ${
+                  mergedConfig.headerBannerStyle === 'top-band' ? 'text-sky-200' : 'text-slate-500'
+                }`}
+                style={{ fontSize: `${10 * tScale}px` }}
+              >
+                {pdfBranding.customHeaderText}
+              </p>
+            )}
+
+            <div className="flex items-start justify-between gap-6">
+              <div className="flex items-start gap-4 max-w-[62%]">
+                {mergedConfig.showLogo && logoSrc && (
+                  <DraggableOverlayBox
+                    label="Logo"
+                    transform={mergedConfig.logoTransform}
+                    enabled={interactiveDragMode}
+                    previewScale={previewScale}
+                    snapGridSize={snapGridSize}
+                    origin="left center"
+                    onChange={(next) => onUpdateElementTransform?.('logo', next)}
+                    className="shrink-0"
+                  >
+                    <img
+                      src={logoSrc}
+                      alt={companyName}
+                      referrerPolicy="no-referrer"
+                      draggable={false}
+                      className="h-16 w-auto max-w-[180px] object-contain"
+                    />
+                  </DraggableOverlayBox>
+                )}
+
+                <div className="min-w-0">
+                  <h1
+                    className="font-display font-bold tracking-tight leading-tight"
+                    style={{
+                      fontSize: `${20 * tScale}px`,
+                      color:
+                        mergedConfig.headerBannerStyle === 'top-band' ? '#ffffff' : secondary,
+                    }}
+                  >
+                    {companyName}
+                  </h1>
+                  {companyAddress && (
+                    <p
+                      className={`mt-1 leading-snug ${
+                        mergedConfig.headerBannerStyle === 'top-band'
+                          ? 'text-sky-100/90'
+                          : 'text-slate-600'
+                      }`}
+                      style={{ fontSize: `${11 * tScale}px` }}
+                    >
+                      {companyAddress}
+                    </p>
+                  )}
+                  <p
+                    className={`mt-1 ${
+                      mergedConfig.headerBannerStyle === 'top-band'
+                        ? 'text-sky-100/90'
+                        : 'text-slate-600'
+                    }`}
+                    style={{ fontSize: `${11 * tScale}px` }}
+                  >
+                    {[companyPhone, companyEmail].filter(Boolean).join('  ·  ')}
+                  </p>
+                  {mergedConfig.showCompanyTaxDetails &&
+                    mergedConfig.showVatNumber &&
+                    quotation.payload.vatEnabled &&
+                    companyTax && (
+                      <p
+                        className={`mt-1 font-mono-num font-medium ${
+                          mergedConfig.headerBannerStyle === 'top-band'
+                            ? 'text-sky-200'
+                            : 'text-sky-800'
+                        }`}
+                        style={{ fontSize: `${11 * tScale}px` }}
+                      >
+                        VAT / Tax Reg: {companyTax}
+                      </p>
+                    )}
+                </div>
+              </div>
+
+              <div className="text-right shrink-0">
+                <div
+                  className="font-display font-bold tracking-tight"
+                  style={{
+                    fontSize: `${24 * tScale}px`,
+                    color: mergedConfig.headerBannerStyle === 'top-band' ? '#7dd3fc' : accent,
+                  }}
+                >
+                  {quotation.payload.title || mergedConfig.documentTitle || 'QUOTATION'}
+                </div>
+                <div
+                  className={`mt-2 space-y-0.5 font-mono-num ${
+                    mergedConfig.headerBannerStyle === 'top-band'
+                      ? 'text-sky-100'
+                      : 'text-slate-700'
+                  }`}
+                  style={{ fontSize: `${12 * tScale}px` }}
+                >
+                  <p>
+                    <span className="opacity-70">Quote #: </span>
+                    <span className="font-semibold">{quotation.quoteNumber}</span>
+                  </p>
+                  <p>
+                    <span className="opacity-70">Date: </span>
+                    <span>{quotation.payload.issueDate}</span>
+                  </p>
+                  <p>
+                    <span className="opacity-70">Valid Until: </span>
+                    <span>{quotation.payload.validUntil}</span>
+                  </p>
+                  <p>
+                    <span className="opacity-70">Currency: </span>
+                    <span className="font-semibold">{quotation.currency}</span>
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+
+      case 'client':
+        return (
+          <div
+            className={`grid grid-cols-2 gap-6 mb-5 p-4 ${cardRadiusClass} bg-slate-50/90 border border-slate-200/80`}
+          >
+            <div>
+              <p
+                className="font-semibold tracking-wide mb-1.5"
+                style={{ color: accent, fontSize: `${11 * tScale}px` }}
+              >
+                {labels.preparedFor}
+              </p>
+              <p
+                className="font-display font-bold"
+                style={{ color: inkColor, fontSize: `${14 * tScale}px` }}
+              >
+                {quotation.payload.customerName || 'Client / Business Name'}
+              </p>
+              {quotation.payload.customerContact && (
+                <p className="text-slate-700 mt-0.5" style={{ fontSize: `${12 * tScale}px` }}>
+                  Attn: {quotation.payload.customerContact}
+                </p>
+              )}
+              {quotation.payload.customerAddress && (
+                <p
+                  className="text-slate-600 mt-0.5 leading-snug"
+                  style={{ fontSize: `${12 * tScale}px` }}
+                >
+                  {quotation.payload.customerAddress}
+                </p>
+              )}
+            </div>
+            <div
+              className="text-right text-slate-600 space-y-1"
+              style={{ fontSize: `${12 * tScale}px` }}
+            >
+              <p
+                className="font-semibold tracking-wide mb-1.5"
+                style={{ color: accent, fontSize: `${11 * tScale}px` }}
+              >
+                {labels.clientContact}
+              </p>
+              {quotation.payload.customerEmail && <p>{quotation.payload.customerEmail}</p>}
+              {quotation.payload.customerPhone && (
+                <p className="font-mono-num">{quotation.payload.customerPhone}</p>
+              )}
+              {mergedConfig.showVatNumber &&
+                quotation.payload.vatEnabled &&
+                quotation.payload.customerTaxNumber && (
+                  <p className="font-mono-num font-medium" style={{ color: inkColor }}>
+                    Client VAT/Tax: {quotation.payload.customerTaxNumber}
+                  </p>
+                )}
+            </div>
+          </div>
+        );
+
+      case 'specs':
+        if (metadataBadges.length === 0) return null;
+        return (
+          <div className="grid grid-cols-3 gap-2.5 mb-5">
+            {metadataBadges.map((badge, i) => (
+              <div
+                key={`${badge.label}-${i}`}
+                className={`px-3 py-2 ${cardRadiusClass} bg-slate-50 border border-slate-200/80`}
+              >
+                <p
+                  className="font-semibold uppercase tracking-wider"
+                  style={{ color: accent, fontSize: `${10 * tScale}px` }}
+                >
+                  {badge.label}
+                </p>
+                <p
+                  className={`mt-0.5 ${badge.mono ? 'font-mono-num font-semibold' : 'font-medium'}`}
+                  style={{ color: inkColor, fontSize: `${12 * tScale}px` }}
+                >
+                  {badge.value}
+                </p>
+              </div>
+            ))}
+          </div>
+        );
+
+      case 'items':
+        return (
+          <div className={`${cardRadiusClass} border border-slate-200 overflow-hidden mb-5`}>
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr
+                  className="text-white font-semibold"
+                  style={{ backgroundColor: tableHeaderBg, fontSize: `${11 * tScale}px` }}
+                >
+                  {showItemNumbers && <th className={`${cellPadY} px-3 w-10`}>#</th>}
+                  {showThumbnails && <th className={`${cellPadY} px-2 w-14`}>Image</th>}
+                  <th className={`${cellPadY} px-3`}>Item &amp; Specification</th>
+                  <th className={`${cellPadY} px-3 text-right`}>Qty / Unit</th>
+                  <th className={`${cellPadY} px-3 text-right`}>Unit Price</th>
+                  {mergedConfig.showDiscountColumn && (
+                    <th className={`${cellPadY} px-3 text-right`}>Disc.</th>
+                  )}
+                  <th className={`${cellPadY} px-3 text-right`}>Amount</th>
+                </tr>
+              </thead>
+              <tbody
+                className="divide-y divide-slate-200/80"
+                style={{ fontSize: `${12 * tScale}px`, color: inkColor }}
+              >
+                {quotation.payload.lineItems.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={
+                        4 +
+                        (showItemNumbers ? 1 : 0) +
+                        (showThumbnails ? 1 : 0) +
+                        (mergedConfig.showDiscountColumn ? 1 : 0)
+                      }
+                      className="py-8 text-center text-slate-400 italic"
+                    >
+                      No line items added yet. Select items from your Catalog or add a custom row.
+                    </td>
+                  </tr>
+                ) : (
+                  quotation.payload.lineItems.map((item, idx) => {
+                    const line = calculateLineItemLkr(item);
+                    const unitDisplay = item.unitPriceLkr * quotation.exchangeRate;
+                    const lineNetDisplay = line.netLkr * quotation.exchangeRate;
+                    return (
+                      <tr
+                        key={item.id}
+                        className={
+                          tableStyle === 'bordered'
+                            ? 'bg-white [&>td]:border-r [&>td]:border-slate-200/80 [&>td:last-child]:border-r-0'
+                            : tableStyle === 'striped'
+                              ? idx % 2 === 1
+                                ? 'bg-sky-50/75'
+                                : 'bg-white'
+                              : idx % 2 === 1
+                                ? 'bg-slate-50/70'
+                                : 'bg-white'
+                        }
+                      >
+                        {showItemNumbers && (
+                          <td className={`${cellPadY} px-3 font-mono-num text-slate-500`}>
+                            {idx + 1}
+                          </td>
+                        )}
+                        {showThumbnails && (
+                          <td className="py-2 px-2">
+                            {item.imageDataUrl ? (
+                              <img
+                                src={item.imageDataUrl}
+                                alt={item.name}
+                                referrerPolicy="no-referrer"
+                                className="w-10 h-10 rounded-lg object-cover border border-slate-200"
+                              />
+                            ) : (
+                              <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-[10px] text-slate-400 font-mono-num">
+                                SKU
+                              </div>
+                            )}
+                          </td>
+                        )}
+                        <td className={`${cellPadY} px-3`}>
+                          <p className="font-semibold" style={{ color: inkColor }}>
+                            {item.name}
+                          </p>
+                          {(showSkuColumn || item.description) && (
+                            <p
+                              className="text-slate-500 font-mono-num"
+                              style={{ fontSize: `${10 * tScale}px` }}
+                            >
+                              {showSkuColumn ? item.sku : ''}
+                              {showSkuColumn && item.description ? ' · ' : ''}
+                              {item.description || ''}
+                            </p>
+                          )}
+                        </td>
+                        <td className={`${cellPadY} px-3 text-right font-mono-num whitespace-nowrap`}>
+                          {item.quantity} {item.unit}
+                          {item.unitMultiplier > 1 && (
+                            <span
+                              className="block text-slate-400"
+                              style={{ fontSize: `${10 * tScale}px` }}
+                            >
+                              ({item.quantity * item.unitMultiplier} base)
+                            </span>
+                          )}
+                        </td>
+                        <td className={`${cellPadY} px-3 text-right font-mono-num whitespace-nowrap`}>
+                          {formatMoney(unitDisplay, quotation.currency)}
+                        </td>
+                        {mergedConfig.showDiscountColumn && (
+                          <td className={`${cellPadY} px-3 text-right font-mono-num text-slate-600`}>
+                            {item.discountPercent > 0 ? `${item.discountPercent}%` : '—'}
+                          </td>
+                        )}
+                        <td
+                          className={`${cellPadY} px-3 text-right font-mono-num font-semibold whitespace-nowrap`}
+                          style={{ color: inkColor }}
+                        >
+                          {formatMoney(lineNetDisplay, quotation.currency)}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        );
+
+      case 'totals':
+        return (
+          <div className="grid grid-cols-12 gap-6 items-start mb-5">
+            <div className="col-span-7 space-y-3">
+              {quotation.payload.notes && (
+                <div className={`p-3.5 ${cardRadiusClass} bg-slate-50 border border-slate-200/80`}>
+                  <p
+                    className="font-semibold mb-1"
+                    style={{ color: accent, fontSize: `${11 * tScale}px` }}
+                  >
+                    {labels.notes}
+                  </p>
+                  <p
+                    className="text-slate-600 leading-relaxed whitespace-pre-wrap"
+                    style={{ fontSize: `${11 * tScale}px` }}
+                  >
+                    {quotation.payload.notes}
+                  </p>
+                </div>
+              )}
+
+              {mergedConfig.showPaymentTerms &&
+                (quotation.payload.paymentTerms || mergedConfig.paymentTerms) && (
+                  <div className={`p-3.5 ${cardRadiusClass} bg-slate-50 border border-slate-200/80`}>
+                    <p
+                      className="font-semibold mb-1"
+                      style={{ color: accent, fontSize: `${11 * tScale}px` }}
+                    >
+                      {labels.paymentTerms}
+                    </p>
+                    <p
+                      className="text-slate-600 leading-relaxed"
+                      style={{ fontSize: `${11 * tScale}px` }}
+                    >
+                      {quotation.payload.paymentTerms || mergedConfig.paymentTerms}
+                    </p>
+                  </div>
+                )}
+            </div>
+
+            <div className="col-span-5 space-y-2.5">
+              <div className={`${cardRadiusClass} border border-slate-200 overflow-hidden bg-white`}>
+                <div className="p-4 space-y-2" style={{ fontSize: `${12 * tScale}px` }}>
+                  <div className="flex justify-between text-slate-600">
+                    <span>{labels.subtotal}</span>
+                    <span className="font-mono-num font-medium" style={{ color: inkColor }}>
+                      {formatMoney(totals.subtotalDisplay, quotation.currency)}
+                    </span>
+                  </div>
+                  {totals.globalDiscountDisplay > 0 && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>Global Discount ({quotation.payload.globalDiscountPercent}%)</span>
+                      <span className="font-mono-num text-emerald-700">
+                        -{formatMoney(totals.globalDiscountDisplay, quotation.currency)}
+                      </span>
+                    </div>
+                  )}
+                  {quotation.payload.vatEnabled && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>VAT / Tax ({quotation.payload.taxRatePercent}%)</span>
+                      <span className="font-mono-num" style={{ color: inkColor }}>
+                        {formatMoney(totals.taxAmountDisplay, quotation.currency)}
+                      </span>
+                    </div>
+                  )}
+                  {totals.freightDisplay > 0 && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>Freight &amp; Logistics</span>
+                      <span className="font-mono-num" style={{ color: inkColor }}>
+                        {formatMoney(totals.freightDisplay, quotation.currency)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <div
+                  className="px-4 py-3 text-white flex items-center justify-between"
+                  style={{ backgroundColor: accent }}
+                >
+                  <span className="font-semibold" style={{ fontSize: `${12 * tScale}px` }}>
+                    {labels.netTotal} ({quotation.currency})
+                  </span>
+                  <span className="font-mono-num font-bold" style={{ fontSize: `${16 * tScale}px` }}>
+                    {formatMoney(totals.grandTotalDisplay, quotation.currency)}
+                  </span>
+                </div>
+              </div>
+
+              {mergedConfig.showTotalInWords && (
+                <div
+                  data-testid="a4-amount-in-words"
+                  className={`px-3.5 py-2 ${cardRadiusClass} bg-slate-50 border border-slate-200/80 text-slate-700 leading-snug`}
+                  style={{ fontSize: `${10.5 * tScale}px` }}
+                >
+                  <span
+                    className="font-semibold uppercase tracking-wider block mb-0.5"
+                    style={{ color: accent, fontSize: `${9.5 * tScale}px` }}
+                  >
+                    {labels.amountInWords}
+                  </span>
+                  <span className="italic">
+                    {amountToWords(totals.grandTotalDisplay, quotation.currency)}
+                  </span>
+                </div>
+              )}
+
+              {mergedConfig.showPreparedBy &&
+                (quotation.payload.preparedByName || quotation.payload.preparedByPhone) && (
+                  <div
+                    className={`px-3.5 py-2 ${cardRadiusClass} bg-slate-50 border border-slate-200/80 text-slate-700`}
+                    style={{ fontSize: `${10.5 * tScale}px` }}
+                  >
+                    <span
+                      className="font-semibold uppercase tracking-wider block"
+                      style={{ color: accent, fontSize: `${9.5 * tScale}px` }}
+                    >
+                      {labels.salesRep}
+                    </span>
+                    <p className="font-semibold mt-0.5" style={{ color: inkColor }}>
+                      {quotation.payload.preparedByName || 'Wings Sales Desk'}
+                    </p>
+                    {quotation.payload.preparedByPhone && (
+                      <p className="font-mono-num text-slate-500">
+                        {quotation.payload.preparedByPhone}
+                      </p>
+                    )}
+                  </div>
+                )}
+            </div>
+          </div>
+        );
+
+      case 'bank':
+        if (!mergedConfig.showBankDetails || !hasBankContent || !bankDetails) return null;
+        return (
+          <div
+            data-testid="a4-bank-details"
+            className={`p-3.5 mb-5 ${cardRadiusClass} bg-slate-50 border border-slate-200/80`}
+          >
+            <p
+              className="font-semibold mb-1.5"
+              style={{ color: accent, fontSize: `${11 * tScale}px` }}
+            >
+              {labels.bankDetails}
+            </p>
+            <div
+              className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1 text-slate-700"
+              style={{ fontSize: `${10.5 * tScale}px` }}
+            >
+              {bankDetails.bankName && (
+                <p>
+                  <span className="text-slate-500">Bank: </span>
+                  <span className="font-semibold">{bankDetails.bankName}</span>
+                </p>
+              )}
+              {bankDetails.branchName && (
+                <p>
+                  <span className="text-slate-500">Branch: </span>
+                  <span>{bankDetails.branchName}</span>
+                </p>
+              )}
+              {bankDetails.accountName && (
+                <p>
+                  <span className="text-slate-500">Account Name: </span>
+                  <span className="font-medium">{bankDetails.accountName}</span>
+                </p>
+              )}
+              {bankDetails.accountNumber && (
+                <p className="font-mono-num">
+                  <span className="text-slate-500 font-sans">Account #: </span>
+                  <span className="font-semibold">{bankDetails.accountNumber}</span>
+                </p>
+              )}
+              {bankDetails.swiftCode && (
+                <p className="font-mono-num">
+                  <span className="text-slate-500 font-sans">SWIFT / BIC: </span>
+                  <span>{bankDetails.swiftCode}</span>
+                </p>
+              )}
+            </div>
+          </div>
+        );
+
+      case 'signature':
+        if (!mergedConfig.showSignatureBlock) return null;
+        return (
+          <div className="pt-4 mb-4 border-t border-slate-200/90 flex items-end justify-between gap-6">
+            <div className="max-w-md flex-1">
+              <p
+                className="font-semibold uppercase tracking-wider mb-1"
+                style={{ color: accent, fontSize: `${9.5 * tScale}px` }}
+              >
+                {labels.authorizedSignature}
+              </p>
+              <div className="min-h-[68px] flex items-end gap-4 pb-2">
+                {(showDrawn || showUploaded) && (
+                  <DraggableOverlayBox
+                    label="Signature"
+                    transform={sigTransform}
+                    enabled={interactiveDragMode}
+                    previewScale={previewScale}
+                    snapGridSize={snapGridSize}
+                    onChange={(next) => onUpdateElementTransform?.('signature', next)}
+                    className="flex items-end gap-3"
+                  >
+                    {showDrawn && (
+                      <img
+                        src={sig.drawnDataUrl}
+                        alt="Digital Signature"
+                        draggable={false}
+                        className="h-14 max-w-[160px] object-contain"
+                      />
+                    )}
+                    {showUploaded && (
+                      <img
+                        src={sig.uploadedDataUrl}
+                        alt="Authorized PNG Signature"
+                        draggable={false}
+                        className="h-14 max-w-[160px] object-contain"
+                      />
+                    )}
+                  </DraggableOverlayBox>
+                )}
+
+                {mergedConfig.showOfficialSeal && (
+                  <DraggableOverlayBox
+                    label="Company Seal"
+                    transform={sealTransform}
+                    enabled={interactiveDragMode}
+                    previewScale={previewScale}
+                    snapGridSize={snapGridSize}
+                    onChange={(next) => onUpdateElementTransform?.('seal', next)}
+                    className="ml-2 shrink-0 flex items-center justify-center"
+                  >
+                    {mergedConfig.sealImageUrl ? (
+                      <img
+                        src={mergedConfig.sealImageUrl}
+                        alt="Official Company Seal"
+                        referrerPolicy="no-referrer"
+                        draggable={false}
+                        className="h-16 w-16 object-contain"
+                      />
+                    ) : (
+                      <div
+                        className="h-14 w-14 rounded-full border-2 border-dashed flex flex-col items-center justify-center text-[7px] font-bold uppercase tracking-wider text-center leading-tight px-1"
+                        style={{ borderColor: accent, color: secondary }}
+                      >
+                        <span>OFFICIAL</span>
+                        <span>SEAL</span>
+                      </div>
+                    )}
+                  </DraggableOverlayBox>
+                )}
+              </div>
+              <div className="border-t border-slate-400 pt-1.5">
+                <p className="font-semibold" style={{ color: inkColor, fontSize: `${12 * tScale}px` }}>
+                  {sig.signerName || 'Authorized Signatory'}
+                </p>
+                <p className="text-slate-500" style={{ fontSize: `${11 * tScale}px` }}>
+                  {sig.signerTitle || companyName}
+                </p>
+              </div>
+            </div>
+          </div>
+        );
+
+      case 'footer': {
+        const footerText =
+          mergedConfig.showFooterDisclaimer &&
+          (quotation.payload.footerDisclaimer ||
+            mergedConfig.footerDisclaimer ||
+            pdfBranding.customFooterText);
+        const hasQr = mergedConfig.showQrCodeFooter && Boolean(qrDataUrl);
+        if (!footerText && !hasQr) return null;
+
+        return (
+          <div className="flex items-end justify-between gap-6 pt-2">
+            <div className="flex-1 min-w-0">
+              {footerText && (
+                <p
+                  className="text-slate-500 leading-relaxed max-w-lg"
+                  style={{ fontSize: `${10 * tScale}px` }}
+                >
+                  {footerText}
+                </p>
+              )}
+            </div>
+
+            {hasQr && (
+              <div className="shrink-0 rounded-2xl bg-white border border-slate-200/90 shadow-[0_6px_18px_-6px_rgba(3,105,161,0.22)] px-3 pt-2.5 pb-2 flex flex-col items-center">
+                <img
+                  src={qrDataUrl}
+                  alt="Scan for Live Quote"
+                  className="w-24 h-24 object-contain"
+                />
+                <span className="mt-1 text-[9.5px] font-mono-num text-slate-500 tracking-tight">
+                  {mergedConfig.qrLabel || 'Scan for Live Quote'}
+                </span>
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      default:
+        return null;
+    }
+  };
+
   return (
     <div
       id={elementId}
       data-testid="a4-quotation-preview"
-      className="relative bg-white text-slate-900 shadow-2xl overflow-hidden flex flex-col justify-between select-text"
+      className="relative shadow-2xl overflow-hidden flex flex-col justify-between select-text"
       style={{
         width: '794px',
         minHeight: '1123px',
+        backgroundColor: paperBg,
+        color: inkColor,
         fontFamily: fontStack,
         borderTop: paperFrameStyle === 'accent-bar' ? `8px solid ${accent}` : undefined,
       }}
@@ -272,6 +1256,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
           {mergedConfig.statusRibbonText || quotation.status || 'OFFICIAL QUOTE'}
         </div>
       )}
+
       {/* Optional Full-Bleed Empty Letterhead Background */}
       {mergedConfig.emptyLetterheadMode && mergedConfig.letterheadImageUrl && (
         <img
@@ -294,24 +1279,46 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
         />
       )}
 
-      {/* Custom Watermark Layer */}
+      {/* Architectural Enterprise Snap-to-Grid Overlay when interactive drag & snap are active */}
+      {interactiveDragMode && snapGridSize > 0 && (
+        <div
+          aria-hidden="true"
+          data-testid="a4-snap-grid-overlay"
+          className="liquid-snap-grid-overlay pointer-events-none absolute inset-0"
+          style={
+            {
+              zIndex: 11,
+              '--snap-grid-size': `${snapGridSize}px`,
+            } as React.CSSProperties
+          }
+        >
+          <div className="absolute inset-y-0 left-1/2 w-px border-l border-dashed border-sky-500/45" />
+          <div className="absolute inset-x-0 top-1/2 h-px border-t border-dashed border-sky-500/45" />
+        </div>
+      )}
+
+      {/* Custom Watermark Layer (Draggable & Resizable in Interactive Mode) */}
       {mergedConfig.showWatermark &&
         (mergedConfig.watermarkImageUrl || mergedConfig.watermarkText) && (
           <div
             className="absolute inset-0 flex items-center justify-center pointer-events-none overflow-hidden"
-            style={{ zIndex: 1 }}
+            style={{ zIndex: interactiveDragMode ? 12 : 1 }}
           >
-            <div
-              style={{
-                opacity: mergedConfig.watermarkTransform.opacity,
-                transform: `translate(${mergedConfig.watermarkTransform.x}px, ${mergedConfig.watermarkTransform.y}px) rotate(${mergedConfig.watermarkTransform.rotation}deg) scale(${mergedConfig.watermarkTransform.scale})`,
-              }}
+            <DraggableOverlayBox
+              label="Watermark"
+              transform={mergedConfig.watermarkTransform}
+              enabled={interactiveDragMode}
+              previewScale={previewScale}
+              snapGridSize={snapGridSize}
+              maxOffset={320}
+              onChange={(next) => onUpdateElementTransform?.('watermark', next)}
             >
               {mergedConfig.watermarkImageUrl ? (
                 <img
                   src={mergedConfig.watermarkImageUrl}
                   alt=""
                   referrerPolicy="no-referrer"
+                  draggable={false}
                   className="w-80 h-auto object-contain"
                 />
               ) : (
@@ -322,640 +1329,98 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                   {mergedConfig.watermarkText}
                 </span>
               )}
-            </div>
+            </DraggableOverlayBox>
           </div>
         )}
 
-      {/* Main Document Content Container */}
+      {/* Main Document Content Container (Dynamic Reorderable Section Flow) */}
       <div
-        className="relative flex-1 flex flex-col justify-between px-10"
+        className="relative flex-1 flex flex-col"
         style={{
           zIndex: 2,
+          paddingLeft: `${horizontalPadPx}px`,
+          paddingRight: `${horizontalPadPx}px`,
           paddingTop: `${topPaddingPx}px`,
           paddingBottom: `${bottomPaddingPx}px`,
         }}
       >
-        <div>
-          {/* Top Header Area (hidden when emptyLetterheadMode supplies pre-printed header) */}
-          {!mergedConfig.emptyLetterheadMode && (
-            <div
-              className={`pb-6 mb-6 ${
-                mergedConfig.headerBannerStyle === 'top-band'
-                  ? 'rounded-2xl p-6 text-white'
-                  : mergedConfig.headerBannerStyle === 'frosted-card'
-                    ? 'rounded-2xl p-5 border border-sky-200/80 bg-sky-50/55'
-                    : 'border-b-2'
-              }`}
-              style={{
-                backgroundColor:
-                  mergedConfig.headerBannerStyle === 'top-band' ? secondary : undefined,
-                borderColor:
-                  mergedConfig.headerBannerStyle === 'split' ||
-                  mergedConfig.headerBannerStyle === 'minimal-line'
-                    ? accent
-                    : undefined,
-              }}
-            >
-              {pdfBranding.customHeaderText && (
-                <p
-                  className={`text-[10px] font-medium tracking-wider mb-3 ${
-                    mergedConfig.headerBannerStyle === 'top-band'
-                      ? 'text-sky-200'
-                      : 'text-slate-500'
-                  }`}
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          modifiers={sectionSnapModifiers}
+          onDragEnd={handleSectionDragEnd}
+        >
+          <SortableContext items={sectionOrder} strategy={verticalListSortingStrategy}>
+            {sectionOrder.map((sectionId, idx) => {
+              const content = renderSection(sectionId);
+              if (!content) return null;
+              return (
+                <SortableA4SectionWrapper
+                  key={sectionId}
+                  id={sectionId}
+                  enabled={interactiveDragMode}
+                  index={idx}
+                  total={sectionOrder.length}
+                  onMove={(delta) =>
+                    onReorderSections?.(moveSectionByDelta(sectionOrder, sectionId, delta))
+                  }
                 >
-                  {pdfBranding.customHeaderText}
-                </p>
-              )}
-
-              <div className="flex items-start justify-between gap-6">
-                <div className="flex items-start gap-4 max-w-[62%]">
-                  {mergedConfig.showLogo && logoSrc && (
-                    <div
-                      className="shrink-0"
-                      style={{
-                        opacity: mergedConfig.logoTransform.opacity,
-                        transform: `translate(${mergedConfig.logoTransform.x}px, ${mergedConfig.logoTransform.y}px) rotate(${mergedConfig.logoTransform.rotation}deg) scale(${mergedConfig.logoTransform.scale})`,
-                        transformOrigin: 'left center',
-                      }}
-                    >
-                      <img
-                        src={logoSrc}
-                        alt={companyName}
-                        referrerPolicy="no-referrer"
-                        className="h-16 w-auto max-w-[180px] object-contain"
-                      />
-                    </div>
-                  )}
-
-                  <div className="min-w-0">
-                    <h1
-                      className="text-xl font-display font-bold tracking-tight leading-tight"
-                      style={{
-                        color:
-                          mergedConfig.headerBannerStyle === 'top-band' ? '#ffffff' : secondary,
-                      }}
-                    >
-                      {companyName}
-                    </h1>
-                    {companyAddress && (
-                      <p
-                        className={`mt-1 text-[11px] leading-snug ${
-                          mergedConfig.headerBannerStyle === 'top-band'
-                            ? 'text-sky-100/90'
-                            : 'text-slate-600'
-                        }`}
-                      >
-                        {companyAddress}
-                      </p>
-                    )}
-                    <p
-                      className={`mt-1 text-[11px] ${
-                        mergedConfig.headerBannerStyle === 'top-band'
-                          ? 'text-sky-100/90'
-                          : 'text-slate-600'
-                      }`}
-                    >
-                      {[companyPhone, companyEmail].filter(Boolean).join('  ·  ')}
-                    </p>
-                    {mergedConfig.showCompanyTaxDetails &&
-                      mergedConfig.showVatNumber &&
-                      quotation.payload.vatEnabled &&
-                      companyTax && (
-                        <p
-                          className={`mt-1 text-[11px] font-mono-num font-medium ${
-                            mergedConfig.headerBannerStyle === 'top-band'
-                              ? 'text-sky-200'
-                              : 'text-sky-800'
-                          }`}
-                        >
-                          VAT / Tax Reg: {companyTax}
-                        </p>
-                      )}
-                  </div>
-                </div>
-
-                <div className="text-right shrink-0">
-                  <div
-                    className="text-2xl font-display font-bold tracking-tight"
-                    style={{
-                      color:
-                        mergedConfig.headerBannerStyle === 'top-band' ? '#7dd3fc' : accent,
-                    }}
-                  >
-                    {quotation.payload.title || mergedConfig.documentTitle || 'QUOTATION'}
-                  </div>
-                  <div
-                    className={`mt-2 space-y-0.5 text-xs font-mono-num ${
-                      mergedConfig.headerBannerStyle === 'top-band'
-                        ? 'text-sky-100'
-                        : 'text-slate-700'
-                    }`}
-                  >
-                    <p>
-                      <span className="opacity-70">Quote #: </span>
-                      <span className="font-semibold">{quotation.quoteNumber}</span>
-                    </p>
-                    <p>
-                      <span className="opacity-70">Date: </span>
-                      <span>{quotation.payload.issueDate}</span>
-                    </p>
-                    <p>
-                      <span className="opacity-70">Valid Until: </span>
-                      <span>{quotation.payload.validUntil}</span>
-                    </p>
-                    <p>
-                      <span className="opacity-70">Currency: </span>
-                      <span className="font-semibold">{quotation.currency}</span>
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Compact Header Row when Empty Letterhead Mode is active */}
-          {mergedConfig.emptyLetterheadMode && (
-            <div className="flex items-end justify-between pb-4 mb-5 border-b border-slate-200">
-              <div>
-                <h1 className="text-2xl font-display font-bold" style={{ color: accent }}>
-                  {quotation.payload.title || mergedConfig.documentTitle || 'QUOTATION'}
-                </h1>
-                {mergedConfig.showVatNumber && quotation.payload.vatEnabled && companyTax && (
-                  <p className="text-[11px] font-mono-num text-slate-600 mt-0.5">
-                    VAT / Tax Reg: {companyTax}
-                  </p>
-                )}
-              </div>
-              <div className="text-right text-xs font-mono-num text-slate-700 space-y-0.5">
-                <p className="font-semibold">Quote #: {quotation.quoteNumber}</p>
-                <p>Date: {quotation.payload.issueDate}</p>
-                <p>Valid Until: {quotation.payload.validUntil}</p>
-              </div>
-            </div>
-          )}
-
-          {/* Client Information Card */}
-          <div className={`grid grid-cols-2 gap-6 mb-6 p-4 ${cardRadiusClass} bg-slate-50/90 border border-slate-200/80`}>
-            <div>
-              <p
-                className="text-[11px] font-semibold tracking-wide mb-1.5"
-                style={{ color: accent }}
-              >
-                Prepared For
-              </p>
-              <p className="text-sm font-display font-bold text-slate-900">
-                {quotation.payload.customerName || 'Client / Business Name'}
-              </p>
-              {quotation.payload.customerContact && (
-                <p className="text-xs text-slate-700 mt-0.5">
-                  Attn: {quotation.payload.customerContact}
-                </p>
-              )}
-              {quotation.payload.customerAddress && (
-                <p className="text-xs text-slate-600 mt-0.5 leading-snug">
-                  {quotation.payload.customerAddress}
-                </p>
-              )}
-            </div>
-            <div className="text-right text-xs text-slate-600 space-y-1">
-              <p
-                className="text-[11px] font-semibold tracking-wide mb-1.5"
-                style={{ color: accent }}
-              >
-                Client Contact &amp; Tax
-              </p>
-              {quotation.payload.customerEmail && <p>{quotation.payload.customerEmail}</p>}
-              {quotation.payload.customerPhone && (
-                <p className="font-mono-num">{quotation.payload.customerPhone}</p>
-              )}
-              {mergedConfig.showVatNumber &&
-                quotation.payload.vatEnabled &&
-                quotation.payload.customerTaxNumber && (
-                  <p className="font-mono-num text-slate-800 font-medium">
-                    Client VAT/Tax: {quotation.payload.customerTaxNumber}
-                  </p>
-                )}
-            </div>
-          </div>
-
-          {/* Optional Commercial Metadata Strip (PO Ref / Incoterms / Lead Time / Packing / Warranty / Custom Fields) */}
-          {metadataBadges.length > 0 && (
-            <div className="grid grid-cols-3 gap-2.5 mb-5">
-              {metadataBadges.map((badge, i) => (
-                <div
-                  key={`${badge.label}-${i}`}
-                  className={`px-3 py-2 ${cardRadiusClass} bg-slate-50 border border-slate-200/80`}
-                >
-                  <p
-                    className="text-[10px] font-semibold uppercase tracking-wider"
-                    style={{ color: accent }}
-                  >
-                    {badge.label}
-                  </p>
-                  <p
-                    className={`text-xs text-slate-800 mt-0.5 ${
-                      badge.mono ? 'font-mono-num font-semibold' : 'font-medium'
-                    }`}
-                  >
-                    {badge.value}
-                  </p>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Line Items Table */}
-          <div className={`${cardRadiusClass} border border-slate-200 overflow-hidden mb-6`}>
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr
-                  className="text-white text-[11px] font-semibold"
-                  style={{ backgroundColor: secondary }}
-                >
-                  {showItemNumbers && <th className={`${cellPadY} px-3 w-10`}>#</th>}
-                  {showThumbnails && <th className={`${cellPadY} px-2 w-14`}>Image</th>}
-                  <th className={`${cellPadY} px-3`}>Item &amp; Specification</th>
-                  <th className={`${cellPadY} px-3 text-right`}>Qty / Unit</th>
-                  <th className={`${cellPadY} px-3 text-right`}>Unit Price</th>
-                  {mergedConfig.showDiscountColumn && (
-                    <th className={`${cellPadY} px-3 text-right`}>Disc.</th>
-                  )}
-                  <th className={`${cellPadY} px-3 text-right`}>Amount</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200/80 text-xs">
-                {quotation.payload.lineItems.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={
-                        4 +
-                        (showItemNumbers ? 1 : 0) +
-                        (showThumbnails ? 1 : 0) +
-                        (mergedConfig.showDiscountColumn ? 1 : 0)
-                      }
-                      className="py-8 text-center text-slate-400 italic"
-                    >
-                      No line items added yet. Select items from your Catalog or add a custom row.
-                    </td>
-                  </tr>
-                ) : (
-                  quotation.payload.lineItems.map((item, idx) => {
-                    const line = calculateLineItemLkr(item);
-                    const unitDisplay = item.unitPriceLkr * quotation.exchangeRate;
-                    const lineNetDisplay = line.netLkr * quotation.exchangeRate;
-                    return (
-                      <tr
-                        key={item.id}
-                        className={
-                          tableStyle === 'bordered'
-                            ? 'bg-white [&>td]:border-r [&>td]:border-slate-200/80 [&>td:last-child]:border-r-0'
-                            : tableStyle === 'striped'
-                              ? idx % 2 === 1
-                                ? 'bg-sky-50/75'
-                                : 'bg-white'
-                              : idx % 2 === 1
-                                ? 'bg-slate-50/70'
-                                : 'bg-white'
-                        }
-                      >
-                        {showItemNumbers && (
-                          <td className={`${cellPadY} px-3 font-mono-num text-slate-500`}>
-                            {idx + 1}
-                          </td>
-                        )}
-                        {showThumbnails && (
-                          <td className="py-2 px-2">
-                            {item.imageDataUrl ? (
-                              <img
-                                src={item.imageDataUrl}
-                                alt={item.name}
-                                referrerPolicy="no-referrer"
-                                className="w-10 h-10 rounded-lg object-cover border border-slate-200"
-                              />
-                            ) : (
-                              <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-[10px] text-slate-400 font-mono-num">
-                                SKU
-                              </div>
-                            )}
-                          </td>
-                        )}
-                        <td className={`${cellPadY} px-3`}>
-                          <p className="font-semibold text-slate-900">{item.name}</p>
-                          {(showSkuColumn || item.description) && (
-                            <p className="text-[10px] text-slate-500 font-mono-num">
-                              {showSkuColumn ? item.sku : ''}
-                              {showSkuColumn && item.description ? ' · ' : ''}
-                              {item.description || ''}
-                            </p>
-                          )}
-                        </td>
-                        <td className={`${cellPadY} px-3 text-right font-mono-num whitespace-nowrap`}>
-                          {item.quantity} {item.unit}
-                          {item.unitMultiplier > 1 && (
-                            <span className="block text-[10px] text-slate-400">
-                              ({item.quantity * item.unitMultiplier} base)
-                            </span>
-                          )}
-                        </td>
-                        <td className={`${cellPadY} px-3 text-right font-mono-num whitespace-nowrap`}>
-                          {formatMoney(unitDisplay, quotation.currency)}
-                        </td>
-                        {mergedConfig.showDiscountColumn && (
-                          <td className={`${cellPadY} px-3 text-right font-mono-num text-slate-600`}>
-                            {item.discountPercent > 0 ? `${item.discountPercent}%` : '—'}
-                          </td>
-                        )}
-                        <td className={`${cellPadY} px-3 text-right font-mono-num font-semibold text-slate-900 whitespace-nowrap`}>
-                          {formatMoney(lineNetDisplay, quotation.currency)}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Totals + Notes Split */}
-          <div className="grid grid-cols-12 gap-6 items-start mb-6">
-            <div className="col-span-7 space-y-3">
-              {quotation.payload.notes && (
-                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
-                  <p className="text-[11px] font-semibold mb-1" style={{ color: accent }}>
-                    Notes &amp; Delivery Instructions
-                  </p>
-                  <p className="text-[11px] text-slate-600 leading-relaxed whitespace-pre-wrap">
-                    {quotation.payload.notes}
-                  </p>
-                </div>
-              )}
-
-              {mergedConfig.showPaymentTerms &&
-                (quotation.payload.paymentTerms || mergedConfig.paymentTerms) && (
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
-                    <p className="text-[11px] font-semibold mb-1" style={{ color: accent }}>
-                      Payment Terms
-                    </p>
-                    <p className="text-[11px] text-slate-600 leading-relaxed">
-                      {quotation.payload.paymentTerms || mergedConfig.paymentTerms}
-                    </p>
-                  </div>
-                )}
-
-              {mergedConfig.showBankDetails && hasBankContent && bankDetails && (
-                <div
-                  data-testid="a4-bank-details"
-                  className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80"
-                >
-                  <p className="text-[11px] font-semibold mb-1.5" style={{ color: accent }}>
-                    Bank &amp; Wire Transfer Details
-                  </p>
-                  <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[10.5px] text-slate-700">
-                    {bankDetails.bankName && (
-                      <p>
-                        <span className="text-slate-500">Bank: </span>
-                        <span className="font-semibold">{bankDetails.bankName}</span>
-                      </p>
-                    )}
-                    {bankDetails.branchName && (
-                      <p>
-                        <span className="text-slate-500">Branch: </span>
-                        <span>{bankDetails.branchName}</span>
-                      </p>
-                    )}
-                    {bankDetails.accountName && (
-                      <p>
-                        <span className="text-slate-500">Account Name: </span>
-                        <span className="font-medium">{bankDetails.accountName}</span>
-                      </p>
-                    )}
-                    {bankDetails.accountNumber && (
-                      <p className="font-mono-num">
-                        <span className="text-slate-500 font-sans">Account #: </span>
-                        <span className="font-semibold">{bankDetails.accountNumber}</span>
-                      </p>
-                    )}
-                    {bankDetails.swiftCode && (
-                      <p className="font-mono-num col-span-2">
-                        <span className="text-slate-500 font-sans">SWIFT / BIC: </span>
-                        <span>{bankDetails.swiftCode}</span>
-                      </p>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="col-span-5 space-y-2.5">
-              <div className={`${cardRadiusClass} border border-slate-200 overflow-hidden bg-white`}>
-                <div className="p-4 space-y-2 text-xs">
-                  <div className="flex justify-between text-slate-600">
-                    <span>Subtotal</span>
-                    <span className="font-mono-num font-medium text-slate-900">
-                      {formatMoney(totals.subtotalDisplay, quotation.currency)}
-                    </span>
-                  </div>
-                  {totals.globalDiscountDisplay > 0 && (
-                    <div className="flex justify-between text-slate-600">
-                      <span>Global Discount ({quotation.payload.globalDiscountPercent}%)</span>
-                      <span className="font-mono-num text-emerald-700">
-                        -{formatMoney(totals.globalDiscountDisplay, quotation.currency)}
-                      </span>
-                    </div>
-                  )}
-                  {quotation.payload.vatEnabled && (
-                    <div className="flex justify-between text-slate-600">
-                      <span>VAT / Tax ({quotation.payload.taxRatePercent}%)</span>
-                      <span className="font-mono-num text-slate-900">
-                        {formatMoney(totals.taxAmountDisplay, quotation.currency)}
-                      </span>
-                    </div>
-                  )}
-                  {totals.freightDisplay > 0 && (
-                    <div className="flex justify-between text-slate-600">
-                      <span>Freight &amp; Logistics</span>
-                      <span className="font-mono-num text-slate-900">
-                        {formatMoney(totals.freightDisplay, quotation.currency)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-                <div
-                  className="px-4 py-3 text-white flex items-center justify-between"
-                  style={{ backgroundColor: accent }}
-                >
-                  <span className="text-xs font-semibold">Net Total ({quotation.currency})</span>
-                  <span className="text-base font-mono-num font-bold">
-                    {formatMoney(totals.grandTotalDisplay, quotation.currency)}
-                  </span>
-                </div>
-              </div>
-
-              {mergedConfig.showTotalInWords && (
-                <div
-                  data-testid="a4-amount-in-words"
-                  className={`px-3.5 py-2 ${cardRadiusClass} bg-slate-50 border border-slate-200/80 text-[10.5px] text-slate-700 leading-snug`}
-                >
-                  <span className="font-semibold uppercase tracking-wider text-[9.5px] block mb-0.5" style={{ color: accent }}>
-                    Amount in Words
-                  </span>
-                  <span className="italic">
-                    {amountToWords(totals.grandTotalDisplay, quotation.currency)}
-                  </span>
-                </div>
-              )}
-
-              {mergedConfig.showPreparedBy &&
-                (quotation.payload.preparedByName || quotation.payload.preparedByPhone) && (
-                  <div
-                    className={`px-3.5 py-2 ${cardRadiusClass} bg-slate-50 border border-slate-200/80 text-[10.5px] text-slate-700`}
-                  >
-                    <span className="font-semibold uppercase tracking-wider text-[9.5px] block" style={{ color: accent }}>
-                      Sales Representative
-                    </span>
-                    <p className="font-semibold text-slate-900 mt-0.5">
-                      {quotation.payload.preparedByName || 'Wings Sales Desk'}
-                    </p>
-                    {quotation.payload.preparedByPhone && (
-                      <p className="font-mono-num text-slate-500">{quotation.payload.preparedByPhone}</p>
-                    )}
-                  </div>
-                )}
-            </div>
-          </div>
-        </div>
-
-        {/* Footer: Signature Block + Blue Rounded QR Card + Legal Disclaimer */}
-        <div className="pt-4 border-t border-slate-200/90">
-          <div className="flex items-end justify-between gap-6">
-            {/* Signature Area */}
-            <div className="flex-1 min-w-0">
-              {mergedConfig.showSignatureBlock && (
-                <div className="max-w-sm">
-                  <div className="min-h-[66px] flex items-end gap-4 pb-2">
-                    {showDrawn && (
-                      <img
-                        src={sig.drawnDataUrl}
-                        alt="Digital Signature"
-                        className="h-14 max-w-[160px] object-contain"
-                        style={{
-                          transform: `translate(${sigTransform.x}px, ${sigTransform.y}px) scale(${sigTransform.scale}) rotate(${sigTransform.rotation}deg)`,
-                          opacity: sigTransform.opacity,
-                        }}
-                      />
-                    )}
-                    {showUploaded && (
-                      <img
-                        src={sig.uploadedDataUrl}
-                        alt="Authorized PNG Signature"
-                        className="h-14 max-w-[160px] object-contain"
-                        style={{
-                          transform: `translate(${sigTransform.x}px, ${sigTransform.y}px) scale(${sigTransform.scale}) rotate(${sigTransform.rotation}deg)`,
-                          opacity: sigTransform.opacity,
-                        }}
-                      />
-                    )}
-                    {mergedConfig.showOfficialSeal && (
-                      <div className="ml-2 shrink-0 flex items-center justify-center">
-                        {mergedConfig.sealImageUrl ? (
-                          <img
-                            src={mergedConfig.sealImageUrl}
-                            alt="Official Company Seal"
-                            referrerPolicy="no-referrer"
-                            className="h-16 w-16 object-contain opacity-90"
-                          />
-                        ) : (
-                          <div
-                            className="h-14 w-14 rounded-full border-2 border-dashed flex flex-col items-center justify-center text-[7px] font-bold uppercase tracking-wider text-center leading-tight px-1"
-                            style={{ borderColor: accent, color: secondary }}
-                          >
-                            <span>OFFICIAL</span>
-                            <span>SEAL</span>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <div className="border-t border-slate-400 pt-1.5">
-                    <p className="text-xs font-semibold text-slate-900">
-                      {sig.signerName || 'Authorized Signatory'}
-                    </p>
-                    <p className="text-[11px] text-slate-500">
-                      {sig.signerTitle || companyName}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {mergedConfig.showFooterDisclaimer &&
-                (quotation.payload.footerDisclaimer ||
-                  mergedConfig.footerDisclaimer ||
-                  pdfBranding.customFooterText) && (
-                  <p className="mt-3 text-[10px] text-slate-500 leading-relaxed max-w-lg">
-                    {quotation.payload.footerDisclaimer ||
-                      mergedConfig.footerDisclaimer ||
-                      pdfBranding.customFooterText}
-                  </p>
-                )}
-            </div>
-
-            {/* Embedded QR Code Card (matches uploaded reference style!) */}
-            {mergedConfig.showQrCodeFooter && qrDataUrl && (
-              <div className="shrink-0 rounded-2xl bg-white border border-slate-200/90 shadow-[0_6px_18px_-6px_rgba(3,105,161,0.22)] px-3 pt-2.5 pb-2 flex flex-col items-center">
-                <img
-                  src={qrDataUrl}
-                  alt="Scan for Live Quote"
-                  className="w-24 h-24 object-contain"
-                />
-                <span className="mt-1 text-[9.5px] font-mono-num text-slate-500 tracking-tight">
-                  {mergedConfig.qrLabel || 'Scan for Live Quote'}
-                </span>
-              </div>
-            )}
-          </div>
-        </div>
+                  {content}
+                </SortableA4SectionWrapper>
+              );
+            })}
+          </SortableContext>
+        </DndContext>
       </div>
 
-      {/* Custom Bottom Border Layer — rendered full-width edge-to-edge and unclipped at the bottom edge of the A4 sheet */}
+      {/* Custom Bottom Border Layer — full-width edge-to-edge & draggable in Interactive Mode */}
       {mergedConfig.showBottomBorder && (
         <div
           data-testid="a4-bottom-border"
           className="absolute inset-x-0 bottom-0 pointer-events-none flex items-end justify-center"
           style={{
             minHeight: `${bottomBorderHeight}px`,
-            zIndex: 3,
-            opacity: mergedConfig.bottomBorderTransform.opacity,
-            transform: `translate(${mergedConfig.bottomBorderTransform.x}px, ${mergedConfig.bottomBorderTransform.y}px) scale(${mergedConfig.bottomBorderTransform.scale}) rotate(${mergedConfig.bottomBorderTransform.rotation}deg)`,
-            transformOrigin: 'bottom center',
+            zIndex: interactiveDragMode ? 14 : 3,
           }}
         >
-          {resolvedBottomBorderImage ? (
-            <img
-              src={resolvedBottomBorderImage}
-              alt="Official Wings Enterprises Bottom Border"
-              referrerPolicy="no-referrer"
-              className="w-full h-auto block"
-              style={{
-                maxHeight: `${Math.max(bottomBorderHeight + 56, 128)}px`,
-                objectFit: 'fill',
-              }}
-            />
-          ) : mergedConfig.bottomBorderSvg ? (
-            <div
-              className="w-full"
-              style={{ height: `${bottomBorderHeight}px` }}
-              dangerouslySetInnerHTML={{ __html: mergedConfig.bottomBorderSvg }}
-            />
-          ) : (
-            <div
-              className="w-full"
-              style={{
-                height: `${bottomBorderHeight}px`,
-                background: `linear-gradient(90deg, ${secondary} 0%, ${accent} 100%)`,
-              }}
-            />
-          )}
+          <DraggableOverlayBox
+            label="Bottom Border"
+            transform={mergedConfig.bottomBorderTransform}
+            enabled={interactiveDragMode}
+            previewScale={previewScale}
+            snapGridSize={snapGridSize}
+            origin="bottom center"
+            onChange={(next) => onUpdateElementTransform?.('bottomBorder', next)}
+            className="w-full"
+          >
+            {resolvedBottomBorderImage ? (
+              <img
+                src={resolvedBottomBorderImage}
+                alt="Official Wings Enterprises Bottom Border"
+                referrerPolicy="no-referrer"
+                draggable={false}
+                className="w-full h-auto block"
+                style={{
+                  maxHeight: `${Math.max(bottomBorderHeight + 56, 128)}px`,
+                  objectFit: 'fill',
+                }}
+              />
+            ) : mergedConfig.bottomBorderSvg ? (
+              <div
+                className="w-full"
+                style={{ height: `${bottomBorderHeight}px` }}
+                dangerouslySetInnerHTML={{ __html: mergedConfig.bottomBorderSvg }}
+              />
+            ) : (
+              <div
+                className="w-full"
+                style={{
+                  height: `${bottomBorderHeight}px`,
+                  background: `linear-gradient(90deg, ${secondary} 0%, ${accent} 100%)`,
+                }}
+              />
+            )}
+          </DraggableOverlayBox>
         </div>
       )}
     </div>

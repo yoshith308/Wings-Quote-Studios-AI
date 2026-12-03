@@ -28,7 +28,7 @@ import {
   Package,
   Truck,
 } from 'lucide-react';
-import type { CurrencyCode, PublicQuoteSnapshot, Quotation } from '../types';
+import type { CurrencyCode, PublicQuoteSnapshot, QrPortalSectionId, Quotation } from '../types';
 import { fetchPublicQuoteSnapshot } from '../services/dataManager';
 import { exportQuotationPreview } from '../utils/exportEngine';
 import {
@@ -43,6 +43,7 @@ import {
   computeValidityCountdown,
   normalizePublicQuoteSnapshot,
 } from '../utils/publicQuoteNormalizer';
+import { DEFAULT_QR_SECTION_ORDER, normalizeSectionOrder } from '../utils/layoutEngine';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidSelect } from './LiquidSelect';
 
@@ -369,15 +370,40 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
   const showCountdown = cfg.showValidityCountdown !== false;
   const allowCsv = cfg.allowClientCsvExport !== false;
   const showQuickCards = cfg.showQuickSummaryCards !== false;
+  const qrSectionOrder = normalizeSectionOrder<QrPortalSectionId>(
+    cfg.qrSectionOrder,
+    DEFAULT_QR_SECTION_ORDER
+  );
+  const btnRadius =
+    cfg.portalButtonRadius === 'rounded'
+      ? 'rounded-2xl'
+      : cfg.portalButtonRadius === 'soft'
+        ? 'rounded-xl'
+        : 'rounded-full';
 
-  const tintBackdropStyle =
-    cfg.portalTintStyle === 'emerald'
-      ? { backgroundImage: 'radial-gradient(ellipse 68% 55% at 15% 10%, rgba(16, 185, 129, 0.22), transparent 65%)' }
+  const tintBackdropStyle: React.CSSProperties = {
+    ...(cfg.portalTintStyle === 'emerald'
+      ? {
+          backgroundImage:
+            'radial-gradient(ellipse 68% 55% at 15% 10%, rgba(16, 185, 129, 0.22), transparent 65%)',
+        }
       : cfg.portalTintStyle === 'ocean'
-      ? { backgroundImage: 'radial-gradient(ellipse 68% 55% at 85% 10%, rgba(2, 132, 199, 0.26), transparent 65%)' }
-      : cfg.portalTintStyle === 'slate'
-      ? { backgroundImage: 'radial-gradient(ellipse 68% 55% at 50% 0%, rgba(100, 116, 139, 0.2), transparent 65%)' }
-      : undefined;
+        ? {
+            backgroundImage:
+              'radial-gradient(ellipse 68% 55% at 85% 10%, rgba(2, 132, 199, 0.26), transparent 65%)',
+          }
+        : cfg.portalTintStyle === 'slate'
+          ? {
+              backgroundImage:
+                'radial-gradient(ellipse 68% 55% at 50% 0%, rgba(100, 116, 139, 0.2), transparent 65%)',
+            }
+          : {}),
+    ...(cfg.portalGlassIntensity === 'subtle'
+      ? ({ '--glass-opacity': '0.42' } as React.CSSProperties)
+      : cfg.portalGlassIntensity === 'deep'
+        ? ({ '--glass-opacity': '0.86' } as React.CSSProperties)
+        : {}),
+  };
 
   const cleanWhatsAppDigits = (cfg.contactWhatsApp || cfg.contactPhone || '').replace(/[^0-9]/g, '');
   const buildClientResponseText = (mode: 'approve' | 'revision') => {
@@ -405,19 +431,6 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
 
   return (
     <div className="min-h-screen liquid-canvas pb-16 relative" style={tintBackdropStyle}>
-      {/* Optional Custom Announcement Pill Banner */}
-      {cfg.announcementBanner?.trim() && (
-        <div className="px-4 sm:px-6 pt-3">
-          <div
-            data-testid="qr-announcement-banner"
-            className="max-w-[1380px] mx-auto liquid-glass rounded-full px-4 py-2 flex items-center justify-center gap-2 text-xs font-semibold text-slate-800 dark:text-sky-100 text-center"
-          >
-            <Megaphone className="w-3.5 h-3.5 text-sky-600 dark:text-sky-300 shrink-0" />
-            <span>{cfg.announcementBanner}</span>
-          </div>
-        </div>
-      )}
-
       {/* Verified Portal Top Header (Strictly client-facing — zero Back to Workspace links) */}
       <header className="sticky top-0 z-30 px-4 sm:px-6 pt-3 pb-2">
         <div
@@ -492,7 +505,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
             <button
               type="button"
               onClick={() => window.print()}
-              className="liquid-btn-ghost h-9 px-3.5 rounded-full text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              className={`liquid-btn-ghost h-9 px-3.5 ${btnRadius} text-xs font-medium flex items-center gap-1.5 cursor-pointer`}
             >
               <Printer className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Print</span>
@@ -502,7 +515,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
               <button
                 type="button"
                 onClick={handleExportCsv}
-                className="liquid-btn-ghost h-9 px-3.5 rounded-full text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                className={`liquid-btn-ghost h-9 px-3.5 ${btnRadius} text-xs font-medium flex items-center gap-1.5 cursor-pointer`}
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                 <span className="hidden sm:inline">CSV</span>
@@ -514,7 +527,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                 type="button"
                 disabled={exporting !== null}
                 onClick={() => handleExport('pdf')}
-                className="liquid-btn-primary h-9 px-4 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                className={`liquid-btn-primary h-9 px-4 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60`}
               >
                 {exporting === 'pdf' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -530,7 +543,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                 type="button"
                 disabled={exporting !== null}
                 onClick={() => handleExport('png')}
-                className="liquid-btn-ghost h-9 px-3.5 rounded-full text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                className={`liquid-btn-ghost h-9 px-3.5 ${btnRadius} text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-60`}
               >
                 {exporting === 'png' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -582,414 +595,478 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
 
       {/* Main Content */}
       <main className="max-w-[1380px] mx-auto px-4 sm:px-6 pt-5 relative z-10">
-        {/* Optional 4-Card Quick Spec Summary Strip */}
-        {showQuickCards && (
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
-            <div className="liquid-glass rounded-[24px] px-4 py-3">
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                <Package className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                <span>Total Order Volume</span>
-              </div>
-              <p className="mt-1 font-display font-bold text-base text-slate-900 dark:text-white font-mono-num">
-                {totalUnits.toLocaleString()} units
-              </p>
-              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                {simulatedQuote.payload.lineItems.length} line item(s) · {volumeMultiplier}× scale
-              </p>
-            </div>
-
-            <div className="liquid-glass rounded-[24px] px-4 py-3">
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>Net Quotation Total</span>
-              </div>
-              <p className="mt-1 font-display font-bold text-base text-slate-900 dark:text-white font-mono-num">
-                {formatMoney(simulatedQuote.grandTotal, simulatedQuote.currency)}
-              </p>
-              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                {simulatedQuote.payload.vatEnabled
-                  ? `Includes ${simulatedQuote.payload.taxRatePercent}% VAT`
-                  : 'Tax-exempt / net pricing'}
-              </p>
-            </div>
-
-            <div className="liquid-glass rounded-[24px] px-4 py-3">
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                <Truck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                <span>Dispatch &amp; Terms</span>
-              </div>
-              <p className="mt-1 font-display font-bold text-sm text-slate-900 dark:text-white truncate">
-                {simulatedQuote.payload.deliveryLeadTime ||
-                  simulatedQuote.payload.incoterms ||
-                  'Standard Dispatch'}
-              </p>
-              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
-                {simulatedQuote.payload.incoterms || simulatedQuote.payload.packingSpec || 'Direct factory fulfillment'}
-              </p>
-            </div>
-
-            <div className="liquid-glass rounded-[24px] px-4 py-3">
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                <span>Quote Validity</span>
-              </div>
-              <p className="mt-1 font-display font-bold text-sm text-slate-900 dark:text-white">
-                {validityInfo?.label || simulatedQuote.payload.validUntil}
-              </p>
-              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono-num">
-                Expires {simulatedQuote.payload.validUntil}
-              </p>
-            </div>
-          </div>
-        )}
-
         <div
           className={`grid gap-6 items-start ${
             cfg.enablePublicAiAgent ? 'grid-cols-1 xl:grid-cols-12' : 'grid-cols-1'
           }`}
         >
-          {/* Verified A4 Quotation Sheet */}
-          <div className={cfg.enablePublicAiAgent ? 'xl:col-span-8' : 'max-w-[840px] mx-auto w-full'}>
-            {(showVolumeSim || showCurrencySim) && (
-              <div className="liquid-glass rounded-[28px] p-4 mb-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
-                  <SlidersHorizontal className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                  <span>
-                    {showVolumeSim && showCurrencySim
-                      ? 'Order Volume & Currency Simulator'
-                      : showVolumeSim
-                        ? 'Order Volume Simulator'
-                        : 'Currency Preview Switcher'}
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {showVolumeSim && (
-                    <>
-                      {[1, 2, 3, 5].map((mult) => (
-                        <button
-                          key={mult}
-                          type="button"
-                          onClick={() => setVolumeMultiplier(mult)}
-                          className={`px-3 py-1.5 rounded-full text-xs font-mono-num font-semibold cursor-pointer ${
-                            volumeMultiplier === mult ? 'liquid-btn-primary' : 'liquid-btn-ghost'
-                          }`}
-                        >
-                          {mult}×
-                        </button>
-                      ))}
-                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
-                        <span>Custom:</span>
-                        <input
-                          type="number"
-                          min={0.5}
-                          max={100}
-                          step={0.5}
-                          aria-label="Custom order volume multiplier"
-                          value={volumeMultiplier}
-                          onChange={(e) => {
-                            const val = Number(e.target.value);
-                            if (Number.isFinite(val) && val > 0)
-                              setVolumeMultiplier(Math.min(100, val));
-                          }}
-                          className="liquid-input w-16 px-2.5 py-1.5 rounded-full text-xs font-mono-num text-center"
-                        />
-                      </label>
-                    </>
-                  )}
-                  {showCurrencySim && (
-                    <LiquidSelect
-                      ariaLabel="Simulate preview currency"
-                      size="xs"
-                      minMenuWidth={145}
-                      align="right"
-                      value={previewCurrency}
-                      onChange={(val) => setPreviewCurrency(val as CurrencyCode)}
-                      options={(Object.keys(CURRENCY_META) as CurrencyCode[]).map((code) => ({
-                        value: code,
-                        label: code,
-                        badge: CURRENCY_META[code].symbol,
-                      }))}
-                    />
-                  )}
-                  {(volumeMultiplier !== 1 || previewCurrency !== snapshot.quoteData.currency) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setVolumeMultiplier(1);
-                        setPreviewCurrency(snapshot.quoteData.currency || 'LKR');
-                      }}
-                      className="text-[11px] text-sky-700 dark:text-sky-300 underline cursor-pointer"
-                    >
-                      Reset
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Client One-Click Response Bar */}
-            {showClientActions && (
-              <div className="liquid-glass rounded-[28px] p-4 mb-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-xs">
-                    <p className="font-semibold text-slate-800 dark:text-slate-100">
-                      Ready to proceed with Quote #{simulatedQuote.quoteNumber}?
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Confirm order approval or request a quantity/price adjustment directly with sales.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setClientActionMode((m) => (m === 'approve' ? null : 'approve'))
-                      }
-                      className="liquid-btn-primary px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <ThumbsUp className="w-3.5 h-3.5" />
-                      <span>Approve Quote</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setClientActionMode((m) => (m === 'revision' ? null : 'revision'))
-                      }
-                      className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      <span>Request Revision</span>
-                    </button>
-                    {cleanWhatsAppDigits && (
-                      <a
-                        href={`https://wa.me/${cleanWhatsAppDigits}?text=${encodeURIComponent(
-                          `Hello ${simulatedQuote.payload.companyName || 'Sales Team'}, regarding Quotation #${simulatedQuote.quoteNumber} (${publicUrl}).`
-                        )}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        <span>WhatsApp Sales</span>
-                      </a>
-                    )}
-                    {cfg.customCtaLabel?.trim() && safeCtaUrl && (
-                      <a
-                        href={safeCtaUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 text-sky-700 dark:text-sky-300"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>{cfg.customCtaLabel}</span>
-                      </a>
-                    )}
-                  </div>
-                </div>
-
-                {clientActionMode && (
-                  <div className="pt-3 border-t border-slate-900/10 dark:border-sky-200/15 space-y-2.5">
-                    <div className="grid sm:grid-cols-2 gap-2.5">
-                      <input
-                        type="text"
-                        value={clientPoRef}
-                        onChange={(e) => setClientPoRef(e.target.value)}
-                        placeholder={
-                          clientActionMode === 'approve'
-                            ? 'Optional Purchase Order (PO) # or Buyer Name'
-                            : 'Your Name / Reference #'
-                        }
-                        className="liquid-input px-4 py-2 rounded-2xl text-xs"
-                      />
-                      <input
-                        type="text"
-                        value={clientNote}
-                        onChange={(e) => setClientNote(e.target.value)}
-                        placeholder={
-                          clientActionMode === 'approve'
-                            ? 'Delivery date preference or dispatch note…'
-                            : 'Describe requested changes (quantity, specs, lead time)…'
-                        }
-                        className="liquid-input px-4 py-2 rounded-2xl text-xs"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <a
-                        href={`https://wa.me/${cleanWhatsAppDigits}?text=${encodeURIComponent(
-                          buildClientResponseText(clientActionMode)
-                        )}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="liquid-btn-primary px-4 py-2 rounded-full text-xs font-semibold inline-flex items-center gap-1.5"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        <span>
-                          Send {clientActionMode === 'approve' ? 'Approval' : 'Revision'} via
-                          WhatsApp
-                        </span>
-                      </a>
-                      <a
-                        href={`mailto:${encodeURIComponent(
-                          cfg.contactEmail || simulatedQuote.payload.companyEmail || ''
-                        )}?subject=${encodeURIComponent(
-                          clientActionMode === 'approve'
-                            ? `Order Approval — Quotation #${simulatedQuote.quoteNumber}`
-                            : `Revision Request — Quotation #${simulatedQuote.quoteNumber}`
-                        )}&body=${encodeURIComponent(buildClientResponseText(clientActionMode))}`}
-                        className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-semibold inline-flex items-center gap-1.5"
-                      >
-                        <Mail className="w-3.5 h-3.5" />
-                        <span>Send via Email</span>
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => setClientActionMode(null)}
-                        className="text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white ml-auto cursor-pointer"
-                      >
-                        Close
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
+          {/* Dynamically Ordered Verified Quotation Portal Column */}
+          <div
+            className={`${
+              cfg.enablePublicAiAgent ? 'xl:col-span-8' : 'max-w-[880px] mx-auto w-full'
+            } space-y-4`}
+          >
             {exportNotice && (
-              <div className="mb-3 px-4 py-2.5 rounded-full liquid-glass text-xs font-medium text-sky-800 dark:text-sky-200">
+              <div className="px-4 py-2.5 rounded-full liquid-glass text-xs font-medium text-sky-800 dark:text-sky-200">
                 {exportNotice}
               </div>
             )}
 
-            <div className="liquid-glass rounded-[30px] p-4 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-slate-900/10 dark:border-sky-200/15">
-                <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>
-                    Read-only official record · Valid until{' '}
-                    <span className="font-mono-num font-semibold">
-                      {simulatedQuote.payload.validUntil}
-                    </span>
-                    {volumeMultiplier !== 1 && (
-                      <span className="ml-2 text-sky-700 dark:text-sky-300 font-semibold">
-                        (Simulating {volumeMultiplier}× volume)
-                      </span>
-                    )}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  {showHash && fingerprintHash && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(fingerprintHash);
-                        setCopiedHash(true);
-                        setTimeout(() => setCopiedHash(false), 1800);
-                      }}
-                      title="Copy Document Verification Fingerprint"
-                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-slate-900/5 dark:bg-white/10 text-[10.5px] font-mono-num text-slate-600 dark:text-sky-200 hover:bg-sky-500/15 cursor-pointer transition-transform hover:scale-105 active:scale-95"
+            {qrSectionOrder.map((sectionId) => {
+              switch (sectionId) {
+                case 'announcement':
+                  if (!cfg.announcementBanner?.trim()) return null;
+                  return (
+                    <div
+                      key={sectionId}
+                      data-qr-section="announcement"
+                      data-testid="qr-announcement-banner"
+                      className="liquid-glass rounded-full px-4 py-2.5 flex items-center justify-center gap-2 text-xs font-semibold text-slate-800 dark:text-sky-100 text-center"
                     >
-                      <Fingerprint className="w-3 h-3 text-sky-600 dark:text-sky-400" />
-                      <span>{fingerprintHash}</span>
-                      {copiedHash ? (
-                        <Check className="w-3 h-3 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3 h-3 opacity-60" />
-                      )}
-                    </button>
-                  )}
-                  <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
-                    Status: {simulatedQuote.status}
-                  </span>
-                </div>
-              </div>
+                      <Megaphone className="w-3.5 h-3.5 text-sky-600 dark:text-sky-300 shrink-0" />
+                      <span>{cfg.announcementBanner}</span>
+                    </div>
+                  );
 
-              <div className="overflow-x-auto pb-2 flex justify-center">
-                <div className="origin-top">
-                  <QuotationPreviewA4
-                    elementId="public-quotation-a4-preview"
-                    quotation={simulatedQuote}
-                    preset={preset}
-                    pdfBranding={{
-                      ...DEFAULT_PDF_BRANDING,
-                      companyName:
-                        simulatedQuote.payload.companyName || DEFAULT_PDF_BRANDING.companyName,
-                      companyAddress:
-                        simulatedQuote.payload.companyAddress ||
-                        DEFAULT_PDF_BRANDING.companyAddress,
-                      companyPhone:
-                        simulatedQuote.payload.companyPhone || DEFAULT_PDF_BRANDING.companyPhone,
-                      companyEmail:
-                        simulatedQuote.payload.companyEmail || DEFAULT_PDF_BRANDING.companyEmail,
-                      taxNumber:
-                        simulatedQuote.payload.companyTaxNumber || DEFAULT_PDF_BRANDING.taxNumber,
-                    }}
-                    publicShareUrl={publicUrl}
-                  />
-                </div>
-              </div>
+                case 'kpis':
+                  if (!showQuickCards) return null;
+                  return (
+                    <div
+                      key={sectionId}
+                      data-qr-section="kpis"
+                      className="grid grid-cols-2 md:grid-cols-4 gap-3"
+                    >
+                      <div className="liquid-glass rounded-[24px] px-4 py-3">
+                        <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          <Package className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                          <span>Total Order Volume</span>
+                        </div>
+                        <p className="mt-1 font-display font-bold text-base text-slate-900 dark:text-white font-mono-num">
+                          {totalUnits.toLocaleString()} units
+                        </p>
+                        <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                          {simulatedQuote.payload.lineItems.length} line item(s) · {volumeMultiplier}× scale
+                        </p>
+                      </div>
 
-              {(cfg.supportNote ||
-                cfg.bannerSubtitle ||
-                cfg.contactPhone ||
-                cfg.contactEmail ||
-                cfg.contactWhatsApp ||
-                cfg.footerEncryptionBadge) && (
-                <div className="mt-4 pt-4 border-t border-slate-900/10 dark:border-sky-200/15 space-y-2 text-center">
-                  {cfg.bannerSubtitle && (
-                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                      {cfg.bannerSubtitle}
-                    </p>
-                  )}
-                  {cfg.supportNote && (
-                    <p className="text-xs text-slate-600 dark:text-slate-300">{cfg.supportNote}</p>
-                  )}
-                  {(cfg.contactPhone || cfg.contactEmail || cfg.contactWhatsApp) && (
-                    <div className="flex flex-wrap items-center justify-center gap-4 text-xs text-sky-700 dark:text-sky-300 pt-1">
-                      {cfg.inquiryHeading && (
-                        <span className="font-semibold text-slate-700 dark:text-slate-200">
-                          {cfg.inquiryHeading}:
+                      <div className="liquid-glass rounded-[24px] px-4 py-3">
+                        <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                          <span>Net Quotation Total</span>
+                        </div>
+                        <p className="mt-1 font-display font-bold text-base text-slate-900 dark:text-white font-mono-num">
+                          {formatMoney(simulatedQuote.grandTotal, simulatedQuote.currency)}
+                        </p>
+                        <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                          {simulatedQuote.payload.vatEnabled
+                            ? `Includes ${simulatedQuote.payload.taxRatePercent}% VAT`
+                            : 'Tax-exempt / net pricing'}
+                        </p>
+                      </div>
+
+                      <div className="liquid-glass rounded-[24px] px-4 py-3">
+                        <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          <Truck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                          <span>Dispatch &amp; Terms</span>
+                        </div>
+                        <p className="mt-1 font-display font-bold text-sm text-slate-900 dark:text-white truncate">
+                          {simulatedQuote.payload.deliveryLeadTime ||
+                            simulatedQuote.payload.incoterms ||
+                            'Standard Dispatch'}
+                        </p>
+                        <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                          {simulatedQuote.payload.incoterms ||
+                            simulatedQuote.payload.packingSpec ||
+                            'Direct factory fulfillment'}
+                        </p>
+                      </div>
+
+                      <div className="liquid-glass rounded-[24px] px-4 py-3">
+                        <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                          <span>Quote Validity</span>
+                        </div>
+                        <p className="mt-1 font-display font-bold text-sm text-slate-900 dark:text-white">
+                          {validityInfo?.label || simulatedQuote.payload.validUntil}
+                        </p>
+                        <p className="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono-num">
+                          Expires {simulatedQuote.payload.validUntil}
+                        </p>
+                      </div>
+                    </div>
+                  );
+
+                case 'simulator':
+                  if (!showVolumeSim && !showCurrencySim) return null;
+                  return (
+                    <div
+                      key={sectionId}
+                      data-qr-section="simulator"
+                      className="liquid-glass rounded-[28px] p-4 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        <SlidersHorizontal className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                        <span>
+                          {showVolumeSim && showCurrencySim
+                            ? 'Order Volume & Currency Simulator'
+                            : showVolumeSim
+                              ? 'Order Volume Simulator'
+                              : 'Currency Preview Switcher'}
                         </span>
-                      )}
-                      {cfg.contactPhone && (
-                        <a
-                          href={`tel:${cfg.contactPhone}`}
-                          className="inline-flex items-center gap-1 hover:underline"
-                        >
-                          <Phone className="w-3.5 h-3.5" />
-                          <span className="font-mono-num">{cfg.contactPhone}</span>
-                        </a>
-                      )}
-                      {cfg.contactEmail && (
-                        <a
-                          href={`mailto:${cfg.contactEmail}`}
-                          className="inline-flex items-center gap-1 hover:underline"
-                        >
-                          <Mail className="w-3.5 h-3.5" />
-                          <span>{cfg.contactEmail}</span>
-                        </a>
-                      )}
-                      {cleanWhatsAppDigits && (
-                        <a
-                          href={`https://wa.me/${cleanWhatsAppDigits}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 hover:underline"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span className="font-mono-num">WhatsApp</span>
-                        </a>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {showVolumeSim && (
+                          <>
+                            {[1, 2, 3, 5].map((mult) => (
+                              <button
+                                key={mult}
+                                type="button"
+                                onClick={() => setVolumeMultiplier(mult)}
+                                className={`px-3 py-1.5 ${btnRadius} text-xs font-mono-num font-semibold cursor-pointer ${
+                                  volumeMultiplier === mult ? 'liquid-btn-primary' : 'liquid-btn-ghost'
+                                }`}
+                              >
+                                {mult}×
+                              </button>
+                            ))}
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                              <span>Custom:</span>
+                              <input
+                                type="number"
+                                min={0.5}
+                                max={100}
+                                step={0.5}
+                                aria-label="Custom order volume multiplier"
+                                value={volumeMultiplier}
+                                onChange={(e) => {
+                                  const val = Number(e.target.value);
+                                  if (Number.isFinite(val) && val > 0)
+                                    setVolumeMultiplier(Math.min(100, val));
+                                }}
+                                className="liquid-input w-16 px-2.5 py-1.5 rounded-full text-xs font-mono-num text-center"
+                              />
+                            </label>
+                          </>
+                        )}
+                        {showCurrencySim && (
+                          <LiquidSelect
+                            ariaLabel="Simulate preview currency"
+                            size="xs"
+                            minMenuWidth={145}
+                            align="right"
+                            value={previewCurrency}
+                            onChange={(val) => setPreviewCurrency(val as CurrencyCode)}
+                            options={(Object.keys(CURRENCY_META) as CurrencyCode[]).map((code) => ({
+                              value: code,
+                              label: code,
+                              badge: CURRENCY_META[code].symbol,
+                            }))}
+                          />
+                        )}
+                        {(volumeMultiplier !== 1 || previewCurrency !== snapshot.quoteData.currency) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setVolumeMultiplier(1);
+                              setPreviewCurrency(snapshot.quoteData.currency || 'LKR');
+                            }}
+                            className="text-[11px] text-sky-700 dark:text-sky-300 underline cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+
+                case 'approval':
+                  if (!showClientActions) return null;
+                  return (
+                    <div
+                      key={sectionId}
+                      data-qr-section="approval"
+                      className="liquid-glass rounded-[28px] p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="text-xs">
+                          <p className="font-semibold text-slate-800 dark:text-slate-100">
+                            Ready to proceed with Quote #{simulatedQuote.quoteNumber}?
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Confirm order approval or request a quantity/price adjustment directly with sales.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setClientActionMode((m) => (m === 'approve' ? null : 'approve'))
+                            }
+                            className={`liquid-btn-primary px-4 py-2 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 cursor-pointer`}
+                          >
+                            <ThumbsUp className="w-3.5 h-3.5" />
+                            <span>Approve Quote</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setClientActionMode((m) => (m === 'revision' ? null : 'revision'))
+                            }
+                            className={`liquid-btn-ghost px-4 py-2 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 cursor-pointer`}
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>Request Revision</span>
+                          </button>
+                          {cleanWhatsAppDigits && (
+                            <a
+                              href={`https://wa.me/${cleanWhatsAppDigits}?text=${encodeURIComponent(
+                                `Hello ${simulatedQuote.payload.companyName || 'Sales Team'}, regarding Quotation #${simulatedQuote.quoteNumber} (${publicUrl}).`
+                              )}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className={`liquid-btn-ghost px-4 py-2 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300`}
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>WhatsApp Sales</span>
+                            </a>
+                          )}
+                          {cfg.customCtaLabel?.trim() && safeCtaUrl && (
+                            <a
+                              href={safeCtaUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className={`liquid-btn-ghost px-4 py-2 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 text-sky-700 dark:text-sky-300`}
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>{cfg.customCtaLabel}</span>
+                            </a>
+                          )}
+                        </div>
+                      </div>
+
+                      {clientActionMode && (
+                        <div className="pt-3 border-t border-slate-900/10 dark:border-sky-200/15 space-y-2.5">
+                          <div className="grid sm:grid-cols-2 gap-2.5">
+                            <input
+                              type="text"
+                              value={clientPoRef}
+                              onChange={(e) => setClientPoRef(e.target.value)}
+                              placeholder={
+                                clientActionMode === 'approve'
+                                  ? 'Optional Purchase Order (PO) # or Buyer Name'
+                                  : 'Your Name / Reference #'
+                              }
+                              className="liquid-input px-4 py-2 rounded-2xl text-xs"
+                            />
+                            <input
+                              type="text"
+                              value={clientNote}
+                              onChange={(e) => setClientNote(e.target.value)}
+                              placeholder={
+                                clientActionMode === 'approve'
+                                  ? 'Delivery date preference or dispatch note…'
+                                  : 'Describe requested changes (quantity, specs, lead time)…'
+                              }
+                              className="liquid-input px-4 py-2 rounded-2xl text-xs"
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <a
+                              href={`https://wa.me/${cleanWhatsAppDigits}?text=${encodeURIComponent(
+                                buildClientResponseText(clientActionMode)
+                              )}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className={`liquid-btn-primary px-4 py-2 ${btnRadius} text-xs font-semibold inline-flex items-center gap-1.5`}
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>
+                                Send {clientActionMode === 'approve' ? 'Approval' : 'Revision'} via
+                                WhatsApp
+                              </span>
+                            </a>
+                            <a
+                              href={`mailto:${encodeURIComponent(
+                                cfg.contactEmail || simulatedQuote.payload.companyEmail || ''
+                              )}?subject=${encodeURIComponent(
+                                clientActionMode === 'approve'
+                                  ? `Order Approval — Quotation #${simulatedQuote.quoteNumber}`
+                                  : `Revision Request — Quotation #${simulatedQuote.quoteNumber}`
+                              )}&body=${encodeURIComponent(buildClientResponseText(clientActionMode))}`}
+                              className={`liquid-btn-ghost px-4 py-2 ${btnRadius} text-xs font-semibold inline-flex items-center gap-1.5`}
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                              <span>Send via Email</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => setClientActionMode(null)}
+                              className="text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white ml-auto cursor-pointer"
+                            >
+                              Close
+                            </button>
+                          </div>
+                        </div>
                       )}
                     </div>
-                  )}
-                  {cfg.footerEncryptionBadge && (
-                    <p className="text-[10px] font-mono-num uppercase tracking-wider text-slate-400 dark:text-slate-500 pt-1">
-                      {cfg.footerEncryptionBadge}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
+                  );
+
+                case 'document':
+                  return (
+                    <div
+                      key={sectionId}
+                      data-qr-section="document"
+                      className="liquid-glass rounded-[30px] p-4 sm:p-6"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-slate-900/10 dark:border-sky-200/15">
+                        <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span>
+                            Read-only official record · Valid until{' '}
+                            <span className="font-mono-num font-semibold">
+                              {simulatedQuote.payload.validUntil}
+                            </span>
+                            {volumeMultiplier !== 1 && (
+                              <span className="ml-2 text-sky-700 dark:text-sky-300 font-semibold">
+                                (Simulating {volumeMultiplier}× volume)
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {showHash && fingerprintHash && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard.writeText(fingerprintHash);
+                                setCopiedHash(true);
+                                setTimeout(() => setCopiedHash(false), 1800);
+                              }}
+                              title="Copy Document Verification Fingerprint"
+                              className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-slate-900/5 dark:bg-white/10 text-[10.5px] font-mono-num text-slate-600 dark:text-sky-200 hover:bg-sky-500/15 cursor-pointer transition-transform hover:scale-105 active:scale-95"
+                            >
+                              <Fingerprint className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                              <span>{fingerprintHash}</span>
+                              {copiedHash ? (
+                                <Check className="w-3 h-3 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3 h-3 opacity-60" />
+                              )}
+                            </button>
+                          )}
+                          <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
+                            Status: {simulatedQuote.status}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto pb-2 flex justify-center">
+                        <div className="origin-top">
+                          <QuotationPreviewA4
+                            elementId="public-quotation-a4-preview"
+                            quotation={simulatedQuote}
+                            preset={preset}
+                            pdfBranding={{
+                              ...DEFAULT_PDF_BRANDING,
+                              companyName:
+                                simulatedQuote.payload.companyName || DEFAULT_PDF_BRANDING.companyName,
+                              companyAddress:
+                                simulatedQuote.payload.companyAddress ||
+                                DEFAULT_PDF_BRANDING.companyAddress,
+                              companyPhone:
+                                simulatedQuote.payload.companyPhone || DEFAULT_PDF_BRANDING.companyPhone,
+                              companyEmail:
+                                simulatedQuote.payload.companyEmail || DEFAULT_PDF_BRANDING.companyEmail,
+                              taxNumber:
+                                simulatedQuote.payload.companyTaxNumber || DEFAULT_PDF_BRANDING.taxNumber,
+                            }}
+                            publicShareUrl={publicUrl}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+
+                case 'contact':
+                  if (
+                    !(
+                      cfg.supportNote ||
+                      cfg.bannerSubtitle ||
+                      cfg.contactPhone ||
+                      cfg.contactEmail ||
+                      cfg.contactWhatsApp ||
+                      cfg.footerEncryptionBadge
+                    )
+                  ) {
+                    return null;
+                  }
+                  return (
+                    <div
+                      key={sectionId}
+                      data-qr-section="contact"
+                      className="liquid-glass rounded-[28px] p-5 space-y-2 text-center"
+                    >
+                      {cfg.bannerSubtitle && (
+                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          {cfg.bannerSubtitle}
+                        </p>
+                      )}
+                      {cfg.supportNote && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          {cfg.supportNote}
+                        </p>
+                      )}
+                      {(cfg.contactPhone || cfg.contactEmail || cfg.contactWhatsApp) && (
+                        <div className="flex flex-wrap items-center justify-center gap-4 text-xs text-sky-700 dark:text-sky-300 pt-1">
+                          {cfg.inquiryHeading && (
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                              {cfg.inquiryHeading}:
+                            </span>
+                          )}
+                          {cfg.contactPhone && (
+                            <a
+                              href={`tel:${cfg.contactPhone}`}
+                              className="inline-flex items-center gap-1 hover:underline"
+                            >
+                              <Phone className="w-3.5 h-3.5" />
+                              <span className="font-mono-num">{cfg.contactPhone}</span>
+                            </a>
+                          )}
+                          {cfg.contactEmail && (
+                            <a
+                              href={`mailto:${cfg.contactEmail}`}
+                              className="inline-flex items-center gap-1 hover:underline"
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                              <span>{cfg.contactEmail}</span>
+                            </a>
+                          )}
+                          {cleanWhatsAppDigits && (
+                            <a
+                              href={`https://wa.me/${cleanWhatsAppDigits}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 hover:underline"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span className="font-mono-num">WhatsApp</span>
+                            </a>
+                          )}
+                        </div>
+                      )}
+                      {cfg.footerEncryptionBadge && (
+                        <p className="text-[10px] font-mono-num uppercase tracking-wider text-slate-400 dark:text-slate-500 pt-1">
+                          {cfg.footerEncryptionBadge}
+                        </p>
+                      )}
+                    </div>
+                  );
+
+                default:
+                  return null;
+              }
+            })}
           </div>
 
           {/* Client-Facing Verified AI Concierge */}

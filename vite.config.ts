@@ -36,7 +36,7 @@ export default defineConfig(() => {
     build: {
       // Preserve standard `backdrop-filter` and `mask` alongside `-webkit-` prefixes
       // in production builds (LightningCSS strips unprefixed `backdrop-filter` in Vite 8).
-      cssMinify: 'esbuild',
+      cssMinify: 'esbuild' as const,
       target: 'es2022',
     },
     server: {

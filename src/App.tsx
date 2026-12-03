@@ -81,6 +81,7 @@ import { LiquidGlassCaret } from './components/LiquidGlassCaret';
 
 const THEME_STORAGE_KEY = 'wings_theme_v1';
 const GLASS_MODE_KEY = 'wings_glass_mode_v1';
+const GLASS_OPACITY_KEY = 'wings_glass_opacity_v1';
 const ONBOARDING_KEY = 'wings_onboarding_seen_v1';
 const LOCAL_GUEST_UID = 'local_guest_workspace';
 
@@ -205,6 +206,18 @@ function WingsAppContent() {
     }
   });
 
+  const [glassOpacity, setGlassOpacity] = useState<number>(() => {
+    try {
+      const saved = parseFloat(localStorage.getItem(GLASS_OPACITY_KEY) || '');
+      if (!Number.isNaN(saved) && saved >= 0.25 && saved <= 0.95) {
+        return Number(saved.toFixed(2));
+      }
+      return 0.54;
+    } catch {
+      return 0.54;
+    }
+  });
+
   useEffect(() => {
     const root = document.documentElement;
     if (isDark) {
@@ -232,6 +245,36 @@ function WingsAppContent() {
       // ignore
     }
   }, [glassMode]);
+
+  useEffect(() => {
+    const clamped = Math.min(0.95, Math.max(0.25, glassOpacity));
+    const rootStyle = document.documentElement.style;
+    const clampAlpha = (v: number) => Math.min(0.96, Math.max(0.08, v)).toFixed(3);
+    rootStyle.setProperty('--glass-opacity', clamped.toFixed(2));
+    // Light mode precomputed alphas for standard rgba() — 100% production & cross-browser safe
+    rootStyle.setProperty('--glass-alpha-hi', clampAlpha(clamped * 0.96));
+    rootStyle.setProperty('--glass-alpha-mid', clampAlpha(clamped * 0.58));
+    rootStyle.setProperty('--glass-alpha-lo', clampAlpha(clamped * 0.82));
+    rootStyle.setProperty('--glass-alpha-strong-hi', clampAlpha(clamped + 0.16));
+    rootStyle.setProperty('--glass-alpha-strong-mid', clampAlpha(clamped + 0.04));
+    rootStyle.setProperty('--glass-alpha-subtle-hi', clampAlpha(clamped * 0.78));
+    rootStyle.setProperty('--glass-alpha-subtle-lo', clampAlpha(clamped * 0.46));
+    rootStyle.setProperty('--glass-alpha-dock-top', clampAlpha(clamped * 0.88));
+    rootStyle.setProperty('--glass-alpha-dock-mid', clampAlpha(clamped * 0.46));
+    rootStyle.setProperty('--glass-alpha-dock-bot', clampAlpha(clamped * 0.78));
+    // Dark mode precomputed alphas
+    rootStyle.setProperty('--glass-alpha-dark-hi', clampAlpha(clamped * 0.92));
+    rootStyle.setProperty('--glass-alpha-dark-mid', clampAlpha(clamped * 0.68));
+    rootStyle.setProperty('--glass-alpha-dark-strong-hi', clampAlpha(clamped + 0.2));
+    rootStyle.setProperty('--glass-alpha-dark-strong-mid', clampAlpha(clamped + 0.08));
+    rootStyle.setProperty('--glass-alpha-dark-dock-top', clampAlpha(clamped * 0.92));
+    rootStyle.setProperty('--glass-alpha-dark-dock-mid', clampAlpha(clamped * 0.68));
+    try {
+      localStorage.setItem(GLASS_OPACITY_KEY, clamped.toFixed(2));
+    } catch {
+      // ignore
+    }
+  }, [glassOpacity]);
 
   // Onboarding & Auth lifecycle
   const [authResolved, setAuthResolved] = useState<boolean>(isAutostart);
@@ -1579,7 +1622,12 @@ function WingsAppContent() {
             isDark={isDark}
             onToggleTheme={() => setIsDark((d) => !d)}
             glassMode={glassMode}
-            onChangeGlassMode={setGlassMode}
+            onChangeGlassMode={(mode) => {
+              setGlassMode(mode);
+              setGlassOpacity(mode === 'tinted' ? 0.86 : 0.62);
+            }}
+            glassOpacity={glassOpacity}
+            onChangeGlassOpacity={setGlassOpacity}
             pendingOfflineCount={pendingOfflineCount}
             onFlushOfflineQueue={handleFlushOfflineQueue}
             onSaveProfile={handleSaveProfile}

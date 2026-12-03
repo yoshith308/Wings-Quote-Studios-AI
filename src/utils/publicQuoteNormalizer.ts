@@ -14,6 +14,11 @@ import {
   DEFAULT_QR_VERIFICATION,
   OFFICIAL_WINGS_BOTTOM_BORDER_PATH,
 } from './defaultPresets';
+import {
+  DEFAULT_A4_SECTION_ORDER,
+  DEFAULT_QR_SECTION_ORDER,
+  normalizeSectionOrder,
+} from './layoutEngine';
 
 const DEFAULT_TRANSFORM = DEFAULT_LOGO_TRANSFORM;
 const OFFICIAL_WINGS_BOTTOM_BORDER_URL = OFFICIAL_WINGS_BOTTOM_BORDER_PATH;
@@ -112,6 +117,7 @@ export function normalizePresetConfig(
     secondaryColorOverride: c.secondaryColorOverride || undefined,
     showOfficialSeal: c.showOfficialSeal ?? false,
     sealImageUrl: c.sealImageUrl || '',
+    sealTransform: normalizeTransform(c.sealTransform, DEFAULT_TRANSFORM),
     showBankDetails: c.showBankDetails ?? false,
     showStatusRibbon: c.showStatusRibbon ?? false,
     statusRibbonText: c.statusRibbonText || 'OFFICIAL QUOTE',
@@ -122,6 +128,19 @@ export function normalizePresetConfig(
     showSkuColumn: c.showSkuColumn ?? true,
     showTotalInWords: c.showTotalInWords ?? false,
     showPreparedBy: c.showPreparedBy ?? false,
+    sectionOrder: normalizeSectionOrder(c.sectionOrder, DEFAULT_A4_SECTION_ORDER),
+    sectionLabels: c.sectionLabels ? { ...c.sectionLabels } : undefined,
+    typographyScale:
+      Number.isFinite(Number(c.typographyScale)) && Number(c.typographyScale) > 0.6
+        ? Math.min(1.25, Math.max(0.8, Number(c.typographyScale)))
+        : 1,
+    paperPaddingPx:
+      Number.isFinite(Number(c.paperPaddingPx)) && Number(c.paperPaddingPx) >= 16
+        ? Math.min(52, Math.max(16, Number(c.paperPaddingPx)))
+        : undefined,
+    paperBgColor: c.paperBgColor || '#ffffff',
+    tableHeaderBgOverride: c.tableHeaderBgOverride || undefined,
+    textColorOverride: c.textColorOverride || undefined,
     companyNameOverride: c.companyNameOverride,
     companyAddressOverride: c.companyAddressOverride,
     companyPhoneOverride: c.companyPhoneOverride,
@@ -167,6 +186,9 @@ export function normalizeQrVerificationConfig(
     customCtaUrl: v.customCtaUrl || '',
     portalHeaderStyle: v.portalHeaderStyle || 'glass-pill',
     portalTintStyle: v.portalTintStyle || 'crystal',
+    portalGlassIntensity: v.portalGlassIntensity || 'crystal',
+    portalButtonRadius: v.portalButtonRadius || 'pill',
+    qrSectionOrder: normalizeSectionOrder(v.qrSectionOrder, DEFAULT_QR_SECTION_ORDER),
   };
 }
 

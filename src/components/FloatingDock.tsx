@@ -65,18 +65,20 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
   return (
     <header className="sticky top-0 z-40 px-3 sm:px-6 pt-3 pb-2 pointer-events-none">
-      <motion.div
-        animate={{
-          scale: scrolled ? 0.992 : 1,
-          y: scrolled ? -1 : 0,
-        }}
-        transition={{ type: 'spring', stiffness: 380, damping: 30 }}
-        className="max-w-[1600px] mx-auto liquid-dock-lens rounded-full px-3 sm:px-5 py-2 flex items-center justify-between gap-2 sm:gap-3 pointer-events-auto relative overflow-hidden"
+      <div
+        className={`max-w-[1600px] mx-auto liquid-dock-shell rounded-full px-3 sm:px-5 py-2 flex items-center justify-between gap-2 sm:gap-3 pointer-events-auto relative isolate transition-shadow duration-300 ${
+          scrolled ? 'liquid-dock-scrolled' : ''
+        }`}
       >
-        {/* Top optical specular meniscus highlight */}
+        {/* Isolated optical frosted backdrop layer (never nested above child backdrop-filters) */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-6 top-[1px] h-[2px] rounded-full bg-gradient-to-r from-transparent via-white/95 dark:via-white/40 to-transparent"
+          className="liquid-dock-backdrop pointer-events-none absolute inset-0 rounded-full -z-10"
+        />
+        {/* -45deg directional specular meniscus highlight */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-7 top-[1px] h-[2px] rounded-full bg-gradient-to-r from-white/90 via-white/95 to-sky-200/40 dark:from-white/45 dark:via-white/35 dark:to-sky-300/20"
         />
 
         {/* Brand Identity */}
@@ -200,7 +202,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 hidden lg:inline" />
           </motion.button>
         </div>
-      </motion.div>
+      </div>
     </header>
   );
 };
@@ -309,7 +311,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
   return (
     <nav
       aria-label="Primary Workspace Navigation"
-      className="fixed bottom-3.5 left-1/2 -translate-x-1/2 z-40 max-w-[96vw] px-2"
+      className="fixed bottom-3.5 inset-x-0 z-40 flex justify-center pointer-events-none px-2"
     >
       <div
         ref={dockRef}
@@ -321,12 +323,18 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
           setHoverIndex(null);
           if (draggingLens?.active) finishDrag();
         }}
-        className="liquid-dock-lens rounded-full px-2 py-2 flex items-center gap-0.5 sm:gap-1 overflow-x-auto sm:overflow-visible no-scrollbar relative touch-none select-none"
+        className="liquid-dock-shell pointer-events-auto max-w-[96vw] rounded-full px-2 py-2 flex items-center gap-0.5 sm:gap-1 overflow-x-auto sm:overflow-visible no-scrollbar relative isolate touch-none select-none"
       >
-        {/* Top optical specular refraction edge */}
+        {/* Isolated full-pill refractive frost layer — NEVER wrapped in ancestor transform or nested above child backdrop-filter */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-7 top-[1px] h-[2px] rounded-full bg-gradient-to-r from-transparent via-white/95 dark:via-white/45 to-transparent"
+          className="liquid-dock-backdrop pointer-events-none absolute inset-0 rounded-full -z-10"
+        />
+
+        {/* -45deg directional top optical specular refraction edge */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-8 top-[1px] h-[2px] rounded-full bg-gradient-to-r from-white/95 via-white/90 to-sky-200/40 dark:from-white/50 dark:via-white/35 dark:to-sky-300/20"
         />
 
         {/* Detached Interactive Crystal Lens during drag-scrubbing across dock tabs */}

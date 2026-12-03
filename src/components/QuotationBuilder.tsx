@@ -2,6 +2,22 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import QRCode from 'qrcode';
 import {
+  DndContext,
+  closestCenter,
+  PointerSensor,
+  KeyboardSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  horizontalListSortingStrategy,
+  sortableKeyboardCoordinates,
+  useSortable,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import {
   Save,
   Download,
   QrCode,
@@ -30,8 +46,13 @@ import {
   CheckCircle2,
   FileText,
   RotateCcw,
+  GripVertical,
+  Move,
+  ArrowLeftRight,
+  Grid3X3,
 } from 'lucide-react';
 import type {
+  A4SectionId,
   BrandAsset,
   CatalogItem,
   CurrencyCode,
@@ -40,6 +61,7 @@ import type {
   EmailTemplate,
   ExportOptions,
   PresetLayoutConfig,
+  QrPortalSectionId,
   QrVerificationConfig,
   Quotation,
   QuotationLineItem,
@@ -56,12 +78,27 @@ import {
 } from '../utils/calculations';
 import { OFFICIAL_WINGS_BOTTOM_BORDER_PATH } from '../utils/defaultPresets';
 import { DEFAULT_BANK_DETAILS } from '../utils/publicQuoteNormalizer';
+import {
+  A4_SECTION_META,
+  BUILDER_GRID_RATIO_META,
+  DEFAULT_A4_SECTION_ORDER,
+  DEFAULT_QR_SECTION_ORDER,
+  DEFAULT_SECTION_LABELS,
+  QR_SECTION_META,
+  createSnapToGridModifier,
+  normalizeSectionOrder,
+  reorderSectionList,
+  type BuilderGridRatio,
+  type SnapGridSize,
+} from '../utils/layoutEngine';
 import { renderEmailTemplate } from '../utils/conflictResolver';
 import { exportQuotationPreview, generatePdfBase64Only } from '../utils/exportEngine';
 import { sendQuotationViaGmail } from '../services/gmailService';
-import { QuotationPreviewA4 } from './QuotationPreviewA4';
+import { QuotationPreviewA4, type DraggableCanvasElement } from './QuotationPreviewA4';
 import { LiquidToggleSwitch } from './LiquidToggleSwitch';
 import { LiquidSelect } from './LiquidSelect';
+import { LiquidSlider } from './LiquidSlider';
+import { SortableSectionList } from './SortableSectionList';
 import { SignaturePadModal } from './SignaturePadModal';
 import { AiQuoteToolsModal } from './AiQuoteToolsModal';
 import { EmailTemplatesModal } from './EmailTemplatesModal';
@@ -97,6 +134,62 @@ interface QuotationBuilderProps {
 }
 
 type EditorSubTab = 'details' | 'items' | 'design' | 'audit';
+type BuilderPanelId = 'editor' | 'preview';
+
+const BUILDER_PANEL_ORDER_KEY = 'wings_builder_panel_order_v1';
+const BUILDER_SNAP_GRID_KEY = 'wings_builder_snap_grid_v1';
+const BUILDER_SNAP_SIZE_KEY = 'wings_builder_snap_size_v1';
+const BUILDER_GRID_RATIO_KEY = 'wings_builder_grid_ratio_v1';
+
+interface SortableBuilderPanelProps {
+  id: BuilderPanelId;
+  spanClass: string;
+  title: string;
+  headerRight?: React.ReactNode;
+  children: React.ReactNode;
+}
+
+const SortableBuilderPanel: React.FC<SortableBuilderPanelProps> = ({
+  id,
+  spanClass,
+  title,
+  headerRight,
+  children,
+}) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id,
+  });
+
+  const style: React.CSSProperties = {
+    transform: CSS.Translate.toString(transform),
+    transition,
+    zIndex: isDragging ? 30 : undefined,
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      data-testid={`builder-panel-${id}`}
+      className={`${spanClass} space-y-2.5 ${isDragging ? 'opacity-90' : ''}`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <button
+          type="button"
+          {...attributes}
+          {...listeners}
+          aria-label={`Drag to reposition ${title}`}
+          className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1.5 cursor-grab active:cursor-grabbing touch-none text-slate-700 dark:text-slate-200"
+        >
+          <GripVertical className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+          <span>{title}</span>
+        </button>
+        {headerRight}
+      </div>
+      {children}
+    </div>
+  );
+};
 
 export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   quotation,
@@ -127,6 +220,93 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   const [zoom, setZoom] = useState(0.76);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [canvasDragMode, setCanvasDragMode] = useState(false);
+  const [panelOrder, setPanelOrder] = useState<BuilderPanelId[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(BUILDER_PANEL_ORDER_KEY) || 'null');
+      return normalizeSectionOrder<BuilderPanelId>(saved, ['editor', 'preview']);
+    } catch {
+      return ['editor', 'preview'];
+    }
+  });
+  const [snapToGrid, setSnapToGrid] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(BUILDER_SNAP_GRID_KEY);
+      return raw === null ? true : raw === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [snapGridSize, setSnapGridSize] = useState<SnapGridSize>(() => {
+    try {
+      const raw = Number(localStorage.getItem(BUILDER_SNAP_SIZE_KEY));
+      if (raw === 8 || raw === 16 || raw === 24) return raw;
+      return 16;
+    } catch {
+      return 16;
+    }
+  });
+  const [gridRatio, setGridRatio] = useState<BuilderGridRatio>(() => {
+    try {
+      const raw = localStorage.getItem(BUILDER_GRID_RATIO_KEY) as BuilderGridRatio | null;
+      if (raw && raw in BUILDER_GRID_RATIO_META) return raw;
+      return 'balanced';
+    } catch {
+      return 'balanced';
+    }
+  });
+  const [isDraggingPanel, setIsDraggingPanel] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(BUILDER_PANEL_ORDER_KEY, JSON.stringify(panelOrder));
+    } catch {
+      // ignore
+    }
+  }, [panelOrder]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(BUILDER_SNAP_GRID_KEY, snapToGrid ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [snapToGrid]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(BUILDER_SNAP_SIZE_KEY, String(snapGridSize));
+    } catch {
+      // ignore
+    }
+  }, [snapGridSize]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(BUILDER_GRID_RATIO_KEY, gridRatio);
+    } catch {
+      // ignore
+    }
+  }, [gridRatio]);
+
+  const panelSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
+
+  const panelDragModifiers = useMemo(
+    () => [createSnapToGridModifier(snapGridSize, snapToGrid)],
+    [snapGridSize, snapToGrid]
+  );
+
+  const handlePanelDragEnd = (event: DragEndEvent) => {
+    setIsDraggingPanel(false);
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    setPanelOrder((prev) =>
+      reorderSectionList(prev, active.id as BuilderPanelId, over.id as BuilderPanelId)
+    );
+  };
 
   // Modals
   const [sigModalOpen, setSigModalOpen] = useState(false);
@@ -197,8 +377,27 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
         ...activePreset.config.bottomBorderTransform,
         ...(quotation.payload.presetOverrides?.bottomBorderTransform || {}),
       },
+      sealTransform: {
+        ...(activePreset.config.sealTransform || { x: 0, y: 0, scale: 1, rotation: 0, opacity: 0.92 }),
+        ...(quotation.payload.presetOverrides?.sealTransform || {}),
+      },
+      sectionLabels: {
+        ...DEFAULT_SECTION_LABELS,
+        ...(activePreset.config.sectionLabels || {}),
+        ...(quotation.payload.presetOverrides?.sectionLabels || {}),
+      },
     }),
     [activePreset, quotation.payload.presetOverrides]
+  );
+
+  const activeSectionOrder = useMemo(
+    () => normalizeSectionOrder(mergedConfig.sectionOrder, DEFAULT_A4_SECTION_ORDER),
+    [mergedConfig.sectionOrder]
+  );
+
+  const activeSectionLabels = useMemo(
+    () => ({ ...DEFAULT_SECTION_LABELS, ...(mergedConfig.sectionLabels || {}) }),
+    [mergedConfig.sectionLabels]
   );
 
   const totals = useMemo(
@@ -266,11 +465,41 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   };
 
   const updateTransform = (
-    key: 'logoTransform' | 'watermarkTransform' | 'bottomBorderTransform',
+    key: 'logoTransform' | 'watermarkTransform' | 'bottomBorderTransform' | 'sealTransform',
     patch: Partial<ElementTransform>
   ) => {
-    const current = mergedConfig[key];
+    const current =
+      mergedConfig[key] || { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
     updateOverride({ [key]: { ...current, ...patch } }, `Transformed ${key.replace('Transform', '')}`);
+  };
+
+  const handleCanvasElementTransform = (
+    element: DraggableCanvasElement,
+    next: ElementTransform
+  ) => {
+    if (element === 'signature') {
+      updatePayload(
+        {
+          signature: {
+            ...quotation.payload.signature,
+            transform: next,
+          },
+        },
+        'Canvas Drag',
+        'Repositioned signature on A4 canvas'
+      );
+      return;
+    }
+    const keyMap: Record<
+      Exclude<DraggableCanvasElement, 'signature'>,
+      'logoTransform' | 'watermarkTransform' | 'sealTransform' | 'bottomBorderTransform'
+    > = {
+      logo: 'logoTransform',
+      watermark: 'watermarkTransform',
+      seal: 'sealTransform',
+      bottomBorder: 'bottomBorderTransform',
+    };
+    updateTransform(keyMap[element], next);
   };
 
   const handleSelectCurrency = (currency: CurrencyCode) => {
@@ -754,11 +983,117 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
         </div>
       )}
 
-      {/* Split Workspace */}
-      <div className={`grid gap-6 ${isPrintPreview ? 'grid-cols-1' : 'lg:grid-cols-12 items-start'}`}>
-        {/* Left Control Column */}
-        {!isPrintPreview && (
-          <div className="lg:col-span-5 liquid-glass rounded-[28px] p-5 space-y-5">
+      {/* Enterprise Snap-to-Grid & Layout Ratio Bar */}
+      {!isPrintPreview && (
+        <div
+          data-testid="builder-snap-grid-bar"
+          className="liquid-glass rounded-full px-3.5 py-2 flex flex-wrap items-center justify-between gap-2.5"
+        >
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-2">
+              <Grid3X3 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+              <span className="text-[11px] font-display font-bold text-slate-800 dark:text-slate-100">
+                Snap to Grid
+              </span>
+              <LiquidToggleSwitch
+                size="sm"
+                tone="sky"
+                checked={snapToGrid}
+                onChange={setSnapToGrid}
+                ariaLabel="Toggle Snap to Grid"
+                id="builder-snap-grid-toggle"
+              />
+            </div>
+
+            <div className="hidden sm:block h-4 w-px bg-slate-900/10 dark:bg-white/15" />
+
+            {/* Grid Pitch Selector (8px / 16px / 24px) */}
+            <div className="flex items-center gap-1" role="group" aria-label="Snap Grid Pitch">
+              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mr-0.5">
+                Grid
+              </span>
+              {([8, 16, 24] as const).map((pitch) => (
+                <button
+                  key={pitch}
+                  type="button"
+                  data-testid={`builder-grid-pitch-${pitch}`}
+                  disabled={!snapToGrid}
+                  onClick={() => setSnapGridSize(pitch)}
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono-num font-semibold transition-all cursor-pointer disabled:opacity-40 ${
+                    snapGridSize === pitch && snapToGrid
+                      ? 'liquid-btn-primary'
+                      : 'liquid-btn-ghost text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {pitch}px
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 12-Column Enterprise Layout Snap Ratios */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+              Layout
+            </span>
+            {(['balanced', 'split', 'canvas-wide', 'stacked'] as BuilderGridRatio[]).map((ratio) => {
+              const meta = BUILDER_GRID_RATIO_META[ratio];
+              const active = gridRatio === ratio;
+              return (
+                <button
+                  key={ratio}
+                  type="button"
+                  data-testid={`builder-grid-ratio-${ratio}`}
+                  onClick={() => setGridRatio(ratio)}
+                  title={`Snap workspace panels to ${meta.label}`}
+                  className={`px-2.5 py-1 rounded-full text-[10px] font-mono-num font-semibold transition-all cursor-pointer ${
+                    active
+                      ? 'liquid-btn-primary'
+                      : 'liquid-btn-ghost text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {meta.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Split Workspace (Draggable / Swappable Snap-to-Grid Panels via @dnd-kit) */}
+      <DndContext
+        sensors={panelSensors}
+        collisionDetection={closestCenter}
+        modifiers={panelDragModifiers}
+        onDragStart={() => setIsDraggingPanel(true)}
+        onDragCancel={() => setIsDraggingPanel(false)}
+        onDragEnd={handlePanelDragEnd}
+      >
+        <SortableContext items={panelOrder} strategy={horizontalListSortingStrategy}>
+          <div
+            className={`relative grid gap-6 rounded-[30px] transition-all ${
+              isPrintPreview ? 'grid-cols-1' : 'lg:grid-cols-12 items-start'
+            } ${
+              isDraggingPanel && snapToGrid
+                ? 'liquid-snap-grid-overlay p-2 ring-1 ring-sky-500/35'
+                : ''
+            }`}
+            style={
+              isDraggingPanel && snapToGrid
+                ? ({ '--snap-grid-size': `${snapGridSize}px` } as React.CSSProperties)
+                : undefined
+            }
+          >
+            {/* Editor Control Panel */}
+            {!isPrintPreview && (
+              <SortableBuilderPanel
+                id="editor"
+                spanClass={`${BUILDER_GRID_RATIO_META[gridRatio].editorSpan} ${
+                  panelOrder[0] === 'editor' ? 'lg:order-1' : 'lg:order-2'
+                }`}
+                title="Quotation Studio Controls"
+              >
+                <div className="liquid-glass rounded-[28px] p-5 space-y-5">
             {/* Fluid Liquid Glass Segmented Control Sub-Tabs */}
             <div className="liquid-segmented-track grid grid-cols-4 gap-1 p-1.5 rounded-2xl">
               {(
@@ -1819,7 +2154,72 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent"
                       />
                     </label>
+                    <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
+                      <span>Paper Bg</span>
+                      <input
+                        type="color"
+                        value={mergedConfig.paperBgColor || '#ffffff'}
+                        onChange={(e) =>
+                          updateOverride({ paperBgColor: e.target.value }, 'Paper surface color')
+                        }
+                        className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
+                      <span>Table Head</span>
+                      <input
+                        type="color"
+                        value={
+                          mergedConfig.tableHeaderBgOverride ||
+                          mergedConfig.secondaryColorOverride ||
+                          activePreset.secondaryColor
+                        }
+                        onChange={(e) =>
+                          updateOverride(
+                            { tableHeaderBgOverride: e.target.value },
+                            'Table header color'
+                          )
+                        }
+                        className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent"
+                      />
+                    </label>
+                    <label className="col-span-2 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
+                      <span>Body Text Ink Color</span>
+                      <input
+                        type="color"
+                        value={mergedConfig.textColorOverride || '#0f172a'}
+                        onChange={(e) =>
+                          updateOverride({ textColorOverride: e.target.value }, 'Body ink color')
+                        }
+                        className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent"
+                      />
+                    </label>
                   </div>
+
+                  {/* Blending Liquid Glass Sliders for Typography Scale & Page Margin */}
+                  <div className="space-y-2.5 pt-2 border-t border-slate-900/10 dark:border-sky-200/15">
+                    <LiquidSlider
+                      label="Typography Scale"
+                      ariaLabel="Document Typography Scale"
+                      value={mergedConfig.typographyScale ?? 1}
+                      min={0.85}
+                      max={1.2}
+                      step={0.01}
+                      valueLabel={`${Math.round((mergedConfig.typographyScale ?? 1) * 100)}%`}
+                      onChange={(val) => updateOverride({ typographyScale: val }, 'Typography scale')}
+                    />
+                    <LiquidSlider
+                      label="Page Horizontal Padding"
+                      ariaLabel="Page Horizontal Margin Padding"
+                      value={mergedConfig.paperPaddingPx ?? 40}
+                      min={16}
+                      max={56}
+                      step={2}
+                      valueLabel={`${mergedConfig.paperPaddingPx ?? 40}px`}
+                      onChange={(val) => updateOverride({ paperPaddingPx: val }, 'Page margin padding')}
+                    />
+                  </div>
+
                   <div>
                     <label className="block text-[11px] text-slate-600 dark:text-slate-300 mb-1">
                       Footer Legal Disclaimer
@@ -1849,6 +2249,106 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       </label>
                     </div>
                   )}
+                </div>
+
+                {/* Drag-and-Drop A4 Section Position Organizer (@dnd-kit) */}
+                <div
+                  data-testid="a4-section-organizer"
+                  className="p-3.5 rounded-2xl bg-white/45 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="block text-xs font-semibold text-slate-900 dark:text-white">
+                        A4 Section Order (Drag &amp; Drop)
+                      </span>
+                      <span className="block text-[10.5px] text-slate-500 dark:text-slate-400">
+                        Drag handles to reposition any block on the A4 quotation
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateOverride(
+                          { sectionOrder: [...DEFAULT_A4_SECTION_ORDER] },
+                          'Reset A4 section order'
+                        )
+                      }
+                      className="liquid-btn-ghost px-2 py-1 rounded-full text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset</span>
+                    </button>
+                  </div>
+                  <SortableSectionList<A4SectionId>
+                    compact
+                    items={activeSectionOrder.map((id) => ({
+                      id,
+                      label: A4_SECTION_META[id].label,
+                      description: A4_SECTION_META[id].description,
+                    }))}
+                    onReorder={(nextOrder) =>
+                      updateOverride({ sectionOrder: nextOrder }, 'Reordered A4 document sections')
+                    }
+                  />
+                </div>
+
+                {/* Custom Section Headings & Labels Editor */}
+                <div className="p-3.5 rounded-2xl bg-white/45 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                      Custom Section Headings &amp; Labels
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateOverride(
+                          { sectionLabels: { ...DEFAULT_SECTION_LABELS } },
+                          'Reset custom section labels'
+                        )
+                      }
+                      className="text-[11px] font-medium text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+                    >
+                      Reset Labels
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        ['preparedFor', 'Client Block Title'],
+                        ['clientContact', 'Client Contact Title'],
+                        ['notes', 'Notes Heading'],
+                        ['paymentTerms', 'Payment Terms Heading'],
+                        ['bankDetails', 'Bank Wire Heading'],
+                        ['subtotal', 'Subtotal Label'],
+                        ['netTotal', 'Net Total Label'],
+                        ['amountInWords', 'Amount in Words Title'],
+                        ['salesRep', 'Sales Rep Title'],
+                        ['authorizedSignature', 'Signature Heading'],
+                      ] as const
+                    ).map(([field, placeholder]) => (
+                      <div key={field}>
+                        <label className="block text-[10px] text-slate-500 dark:text-slate-400 mb-0.5">
+                          {placeholder}
+                        </label>
+                        <input
+                          type="text"
+                          value={activeSectionLabels[field] || ''}
+                          onChange={(e) =>
+                            updateOverride(
+                              {
+                                sectionLabels: {
+                                  ...activeSectionLabels,
+                                  [field]: e.target.value,
+                                },
+                              },
+                              `Renamed ${placeholder}`
+                            )
+                          }
+                          className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
+                        />
+                      </div>
+                    ))}
+                  </div>
                 </div>
 
                 {/* Custom QR URL Override */}
@@ -2195,71 +2695,178 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 )}
               </div>
             )}
-          </div>
-        )}
+                </div>
+              </SortableBuilderPanel>
+            )}
 
-        {/* Right Live A4 Preview Column */}
-        <div
-          className={`${
-            isPrintPreview ? 'col-span-1 flex flex-col items-center' : 'lg:col-span-7'
-          }`}
-        >
-          {!isPrintPreview && (
-            <div className="flex items-center justify-between mb-3 px-1">
-              <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                Live A4 Preview — exact document captured on PDF &amp; PNG download
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  aria-label="Zoom out preview"
-                  onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.08).toFixed(2))))}
-                  className="liquid-btn-ghost w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer"
-                >
-                  <ZoomOut className="w-3.5 h-3.5" />
-                </button>
-                <span className="text-xs font-mono-num text-slate-600 dark:text-slate-300 w-10 text-center">
-                  {Math.round(zoom * 100)}%
-                </span>
-                <button
-                  type="button"
-                  aria-label="Zoom in preview"
-                  onClick={() => setZoom((z) => Math.min(1.1, Number((z + 0.08).toFixed(2))))}
-                  className="liquid-btn-ghost w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer"
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          <div className="liquid-glass rounded-[28px] p-4 sm:p-6 overflow-x-auto flex justify-center">
-            <div
-              style={{
-                width: `${Math.round(794 * (isPrintPreview ? 0.95 : zoom))}px`,
-                minHeight: `${Math.round(1123 * (isPrintPreview ? 0.95 : zoom))}px`,
-              }}
-            >
+        {/* Live A4 Preview Panel */}
+        {(() => {
+          const previewCanvasCard = (
+            <div className="liquid-glass rounded-[28px] p-4 sm:p-6 overflow-x-auto flex justify-center">
               <div
                 style={{
-                  transform: `scale(${isPrintPreview ? 0.95 : zoom})`,
-                  transformOrigin: 'top left',
+                  width: `${Math.round(794 * (isPrintPreview ? 0.95 : zoom))}px`,
+                  minHeight: `${Math.round(1123 * (isPrintPreview ? 0.95 : zoom))}px`,
                 }}
               >
-                <QuotationPreviewA4
-                  quotation={quotation}
-                  preset={activePreset}
-                  pdfBranding={profile.pdfBranding}
-                  publicShareUrl={qrShareUrl || undefined}
-                  forceShowThumbnails={
-                    exportModalOpen ? exportOpts.includeProductThumbnails : undefined
-                  }
-                />
+                <div
+                  style={{
+                    transform: `scale(${isPrintPreview ? 0.95 : zoom})`,
+                    transformOrigin: 'top left',
+                  }}
+                >
+                  <QuotationPreviewA4
+                    quotation={quotation}
+                    preset={activePreset}
+                    pdfBranding={profile.pdfBranding}
+                    publicShareUrl={qrShareUrl || undefined}
+                    forceShowThumbnails={
+                      exportModalOpen ? exportOpts.includeProductThumbnails : undefined
+                    }
+                    interactiveDragMode={
+                      canvasDragMode && !isPrintPreview && !exporting && !exportModalOpen
+                    }
+                    previewScale={isPrintPreview ? 0.95 : zoom}
+                    snapGridSize={snapToGrid ? snapGridSize : 0}
+                    onUpdateElementTransform={handleCanvasElementTransform}
+                    onReorderSections={(nextOrder) =>
+                      updateOverride({ sectionOrder: nextOrder }, 'Reordered sections on A4 canvas')
+                    }
+                  />
+                </div>
               </div>
             </div>
+          );
+
+          if (isPrintPreview) {
+            return <div className="col-span-1 flex flex-col items-center">{previewCanvasCard}</div>;
+          }
+
+          return (
+            <SortableBuilderPanel
+              id="preview"
+              spanClass={`${BUILDER_GRID_RATIO_META[gridRatio].previewSpan} ${
+                panelOrder[0] === 'preview' ? 'lg:order-1' : 'lg:order-2'
+              }`}
+              title="Live A4 Document Canvas"
+              headerRight={
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label="Zoom out preview"
+                    onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.08).toFixed(2))))}
+                    className="liquid-btn-ghost w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="text-[11px] font-mono-num text-slate-600 dark:text-slate-300 w-9 text-center">
+                    {Math.round(zoom * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Zoom in preview"
+                    onClick={() => setZoom((z) => Math.min(1.1, Number((z + 0.08).toFixed(2))))}
+                    className="liquid-btn-ghost w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              }
+            >
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="swap-builder-panels-btn"
+                      onClick={() => setPanelOrder((prev) => [prev[1], prev[0]])}
+                      title="Swap Editor & Preview Panel Positions"
+                      className="liquid-btn-ghost px-3 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                      <span>Swap Panels</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="toggle-canvas-drag-mode"
+                      onClick={() => setCanvasDragMode((v) => !v)}
+                      className={`px-3 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer ${
+                        canvasDragMode ? 'liquid-btn-primary' : 'liquid-btn-ghost'
+                      }`}
+                    >
+                      <Move className="w-3.5 h-3.5" />
+                      <span>
+                        {canvasDragMode ? 'Drag & Position: ON' : 'Drag & Position Mode'}
+                      </span>
+                    </button>
+
+                    {canvasDragMode && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateOverride(
+                            {
+                              logoTransform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 },
+                              watermarkTransform: {
+                                x: 0,
+                                y: 0,
+                                scale: 1,
+                                rotation: -24,
+                                opacity: 0.08,
+                              },
+                              bottomBorderTransform: {
+                                x: 0,
+                                y: 0,
+                                scale: 1,
+                                rotation: 0,
+                                opacity: 1,
+                              },
+                              sealTransform: {
+                                x: 0,
+                                y: 0,
+                                scale: 1,
+                                rotation: 0,
+                                opacity: 0.92,
+                              },
+                              sectionOrder: [...DEFAULT_A4_SECTION_ORDER],
+                            },
+                            'Reset all canvas element positions'
+                          )
+                        }
+                        className="liquid-btn-ghost px-2.5 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Reset Layout</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {canvasDragMode && (
+                  <div className="px-3.5 py-2 rounded-2xl bg-sky-500/12 border border-sky-500/30 text-[11px] text-sky-900 dark:text-sky-100 flex items-center justify-between gap-2">
+                    <span>
+                      Drag Logo, Watermark, Signature, Seal, Bottom Border, or Section handles
+                      directly on the A4 canvas. Use the blue corner handle to resize.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCanvasDragMode(false)}
+                      className="font-semibold underline shrink-0 cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
+                )}
+
+                {previewCanvasCard}
+              </div>
+            </SortableBuilderPanel>
+          );
+        })()}
           </div>
-        </div>
-      </div>
+        </SortableContext>
+      </DndContext>
 
       {/* Signature Modal */}
       <SignaturePadModal
@@ -2725,6 +3332,38 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         { value: 'slate', label: 'Glass Tint: Executive Slate' },
                       ]}
                     />
+                    <LiquidSelect
+                      size="xs"
+                      ariaLabel="Portal Glass Depth Intensity"
+                      value={qrConfigDraft.portalGlassIntensity || 'crystal'}
+                      onChange={(val) =>
+                        setQrConfigDraft((p) => ({
+                          ...p,
+                          portalGlassIntensity: val as QrVerificationConfig['portalGlassIntensity'],
+                        }))
+                      }
+                      options={[
+                        { value: 'subtle', label: 'Glass Depth: Subtle Clear' },
+                        { value: 'crystal', label: 'Glass Depth: Crystal Refraction' },
+                        { value: 'deep', label: 'Glass Depth: Deep Frosted' },
+                      ]}
+                    />
+                    <LiquidSelect
+                      size="xs"
+                      ariaLabel="Portal Button Curvature"
+                      value={qrConfigDraft.portalButtonRadius || 'pill'}
+                      onChange={(val) =>
+                        setQrConfigDraft((p) => ({
+                          ...p,
+                          portalButtonRadius: val as QrVerificationConfig['portalButtonRadius'],
+                        }))
+                      }
+                      options={[
+                        { value: 'pill', label: 'Buttons: Full Liquid Pill' },
+                        { value: 'rounded', label: 'Buttons: Curved Squircle' },
+                        { value: 'soft', label: 'Buttons: Soft Rounded' },
+                      ]}
+                    />
                     <input
                       type="text"
                       value={qrConfigDraft.announcementBanner || ''}
@@ -2873,6 +3512,41 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         label="AI Quote Concierge Assistant"
                       />
                     </div>
+                  </div>
+
+                  {/* Drag-and-Drop Public QR Website Section Order */}
+                  <div className="pt-2 border-t border-slate-900/10 dark:border-sky-200/15 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+                        Public QR Website Section Order (Drag &amp; Drop)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setQrConfigDraft((p) => ({
+                            ...p,
+                            qrSectionOrder: [...DEFAULT_QR_SECTION_ORDER],
+                          }))
+                        }
+                        className="text-[10.5px] text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                    <SortableSectionList<QrPortalSectionId>
+                      compact
+                      items={normalizeSectionOrder(
+                        qrConfigDraft.qrSectionOrder,
+                        DEFAULT_QR_SECTION_ORDER
+                      ).map((id) => ({
+                        id,
+                        label: QR_SECTION_META[id].label,
+                        description: QR_SECTION_META[id].description,
+                      }))}
+                      onReorder={(nextOrder) =>
+                        setQrConfigDraft((p) => ({ ...p, qrSectionOrder: nextOrder }))
+                      }
+                    />
                   </div>
 
                   <button

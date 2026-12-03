@@ -13,6 +13,7 @@ import {
   Sparkles,
   RefreshCw,
   GitMerge,
+  RotateCcw,
 } from 'lucide-react';
 import type { ConflictStrategy, CurrencyCode, UserProfile } from '../types';
 import { CURRENCY_META } from '../utils/calculations';
@@ -22,6 +23,8 @@ import {
   type BackupBundle,
 } from '../utils/cryptoBackup';
 import { LiquidSelect } from './LiquidSelect';
+import { LiquidSlider } from './LiquidSlider';
+import { LiquidToggleSwitch } from './LiquidToggleSwitch';
 
 interface SettingsViewProps {
   profile: UserProfile;
@@ -30,6 +33,8 @@ interface SettingsViewProps {
   onToggleTheme: () => void;
   glassMode: 'clear' | 'tinted';
   onChangeGlassMode: (mode: 'clear' | 'tinted') => void;
+  glassOpacity: number;
+  onChangeGlassOpacity: (opacity: number) => void;
   pendingOfflineCount: number;
   onFlushOfflineQueue: () => Promise<void>;
   onSaveProfile: (updated: UserProfile) => Promise<void>;
@@ -46,6 +51,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onToggleTheme,
   glassMode,
   onChangeGlassMode,
+  glassOpacity,
+  onChangeGlassOpacity,
   pendingOfflineCount,
   onFlushOfflineQueue,
   onSaveProfile,
@@ -55,6 +62,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onRestoreBackupBundle,
 }) => {
   const [draft, setDraft] = useState<UserProfile>(profile);
+  const [previewToggle, setPreviewToggle] = useState(true);
   const [saving, setSaving] = useState(false);
   const [flushing, setFlushing] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -438,15 +446,98 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Liquid Glass Optics + Offline Sync & Conflict Resolution */}
       <div className="grid lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-6 liquid-glass rounded-[28px] p-6 space-y-4">
-          <div className="flex items-center gap-2 text-slate-900 dark:text-white">
-            <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-            <h2 className="text-base font-display font-bold">Liquid Glass Optics Mode</h2>
+        <div className="lg:col-span-6 liquid-glass rounded-[28px] p-6 space-y-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-slate-900 dark:text-white">
+              <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              <h2 className="text-base font-display font-bold">
+                Liquid Glass Optics &amp; Global Opacity
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onChangeGlassMode('clear');
+                onChangeGlassOpacity(0.54);
+              }}
+              className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Reset</span>
+            </button>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            Clear is more transparent with higher backdrop refraction; Tinted increases opacity for
-            extra contrast across content and controls.
+            Fine-tune global Liquid Glass surface transparency (<code className="font-mono-num">--glass-opacity</code>) across every panel, floating bar, dropdown, and card in real time.
           </p>
+
+          {/* Global --glass-opacity Slider */}
+          <div className="rounded-2xl p-4 bg-white/40 dark:bg-slate-900/40 border border-white/75 dark:border-sky-200/15 space-y-3">
+            <LiquidSlider
+              label="Global Glass Surface Opacity"
+              ariaLabel="Global Liquid Glass Transparency"
+              value={glassOpacity}
+              min={0.25}
+              max={0.95}
+              step={0.01}
+              variant="spectrum"
+              valueLabel={`${Math.round(glassOpacity * 100)}%`}
+              onChange={(val) => onChangeGlassOpacity(val)}
+            />
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {(
+                [
+                  [0.35, 'Ultra Clear 35%'],
+                  [0.54, 'Crystal 54%'],
+                  [0.88, 'Heavy Frost 88%'],
+                ] as const
+              ).map(([presetVal, presetLabel]) => {
+                const active = Math.abs(glassOpacity - presetVal) <= 0.03;
+                return (
+                  <button
+                    key={presetLabel}
+                    type="button"
+                    onClick={() => onChangeGlassOpacity(presetVal)}
+                    className={`px-3 py-1.5 rounded-full text-[11px] font-semibold cursor-pointer transition-all border ${
+                      active
+                        ? 'liquid-btn-primary border-white/60'
+                        : 'liquid-btn-ghost border-white/70 dark:border-sky-200/15'
+                    }`}
+                  >
+                    {presetLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Live Blending Optics Preview */}
+          <div
+            data-testid="glass-opacity-live-preview"
+            className="relative rounded-2xl p-4 overflow-hidden border border-white/70 dark:border-sky-200/20"
+            style={{
+              backgroundImage:
+                'radial-gradient(circle at 18% 30%, rgba(14,165,233,0.48), transparent 55%), radial-gradient(circle at 82% 72%, rgba(168,85,247,0.42), transparent 55%), linear-gradient(135deg, rgba(16,185,129,0.22), rgba(56,189,248,0.26))',
+            }}
+          >
+            <div className="liquid-glass rounded-2xl p-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-display font-bold text-slate-900 dark:text-white">
+                  Live Blending Glass Preview
+                </p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Opacity {Math.round(glassOpacity * 100)}% · Refracts mesh beneath
+                </p>
+              </div>
+              <LiquidToggleSwitch
+                size="sm"
+                tone="emerald"
+                checked={previewToggle}
+                onChange={setPreviewToggle}
+                ariaLabel="Preview blending toggle switch"
+              />
+            </div>
+          </div>
 
           <div className="grid grid-cols-2 gap-3">
             {(

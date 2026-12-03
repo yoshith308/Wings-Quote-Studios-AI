@@ -5,9 +5,11 @@ import {
   DEFAULT_QR_SECTION_ORDER,
   applyCanvasDragDelta,
   applyCanvasScaleDelta,
+  createSnapToGridModifier,
   moveSectionByDelta,
   normalizeSectionOrder,
   reorderSectionList,
+  snapValueToGrid,
 } from './layoutEngine';
 
 test('normalizeSectionOrder preserves custom order, removes duplicates, and appends missing sections', () => {
@@ -39,7 +41,7 @@ test('moveSectionByDelta shifts up/down and respects list boundaries', () => {
 });
 
 test('applyCanvasDragDelta accounts for preview scale, clamps bounds, and snaps to center zero', () => {
-  const origin = { x: 10, y: 20, scale: 1, opacity: 1 };
+  const origin = { x: 10, y: 20, scale: 1, rotation: 0, opacity: 1 };
   // Move by 40px at 0.8x zoom => +50px A4 units
   const dragged = applyCanvasDragDelta(origin, 40, -16, 0.8);
   assert.equal(dragged.transform.x, 60);
@@ -47,7 +49,7 @@ test('applyCanvasDragDelta accounts for preview scale, clamps bounds, and snaps 
   assert.equal(dragged.snappedY, true);
 
   // Snap to zero when within 6px
-  const snapped = applyCanvasDragDelta({ x: 3, y: -4, scale: 1, opacity: 1 }, 0, 0, 1);
+  const snapped = applyCanvasDragDelta({ x: 3, y: -4, scale: 1, rotation: 0, opacity: 1 }, 0, 0, 1);
   assert.equal(snapped.transform.x, 0);
   assert.equal(snapped.transform.y, 0);
   assert.equal(snapped.snappedX, true);
@@ -59,7 +61,7 @@ test('applyCanvasDragDelta accounts for preview scale, clamps bounds, and snaps 
 });
 
 test('applyCanvasScaleDelta adjusts scale smoothly and clamps within min/max', () => {
-  const origin = { x: 0, y: 0, scale: 1, opacity: 1 };
+  const origin = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
   const grown = applyCanvasScaleDelta(origin, 80, 1);
   assert.equal(grown.scale, 1.5);
 
@@ -68,4 +70,32 @@ test('applyCanvasScaleDelta adjusts scale smoothly and clamps within min/max', (
 
   const minClamped = applyCanvasScaleDelta(origin, -999, 1);
   assert.equal(minClamped.scale, 0.4);
+});
+
+test('snapValueToGrid and createSnapToGridModifier snap widget drag coordinates to exact grid increments', () => {
+  assert.equal(snapValueToGrid(23, 16), 16);
+  assert.equal(snapValueToGrid(25, 16), 32);
+  assert.equal(snapValueToGrid(-19, 16), -16);
+  assert.equal(snapValueToGrid(17, 8), 16);
+
+  const modOn = createSnapToGridModifier(16, true);
+  const snapped = modOn({ transform: { x: 26, y: -39, scaleX: 1, scaleY: 1 } });
+  assert.equal(snapped.x, 32);
+  assert.equal(snapped.y, -32);
+
+  const modOff = createSnapToGridModifier(16, false);
+  const raw = modOff({ transform: { x: 26, y: -39, scaleX: 1, scaleY: 1 } });
+  assert.equal(raw.x, 26);
+  assert.equal(raw.y, -39);
+
+  // Canvas drag with gridSize=16
+  const canvasSnapped = applyCanvasDragDelta(
+    { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 },
+    26,
+    41,
+    1,
+    { gridSize: 16 }
+  );
+  assert.equal(canvasSnapped.transform.x, 32);
+  assert.equal(canvasSnapped.transform.y, 48);
 });

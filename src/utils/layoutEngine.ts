@@ -172,16 +172,86 @@ export function moveSectionByDelta<T extends string>(
   return next;
 }
 
+export type SnapGridSize = 8 | 16 | 24;
+export type BuilderGridRatio = 'balanced' | 'split' | 'canvas-wide' | 'stacked';
+
+export const BUILDER_GRID_RATIO_META: Record<
+  BuilderGridRatio,
+  { label: string; editorSpan: string; previewSpan: string }
+> = {
+  balanced: {
+    label: '5 : 7',
+    editorSpan: 'lg:col-span-5',
+    previewSpan: 'lg:col-span-7',
+  },
+  split: {
+    label: '6 : 6',
+    editorSpan: 'lg:col-span-6',
+    previewSpan: 'lg:col-span-6',
+  },
+  'canvas-wide': {
+    label: '4 : 8',
+    editorSpan: 'lg:col-span-4',
+    previewSpan: 'lg:col-span-8',
+  },
+  stacked: {
+    label: 'Stacked',
+    editorSpan: 'lg:col-span-12',
+    previewSpan: 'lg:col-span-12',
+  },
+};
+
+/**
+ * Pure helper snapping any coordinate cleanly to the nearest `gridSize` increment.
+ */
+export function snapValueToGrid(value: number, gridSize: number): number {
+  if (!Number.isFinite(gridSize) || gridSize <= 1) return Math.round(value);
+  return Math.round(value / gridSize) * gridSize;
+}
+
+/**
+ * Snaps a dnd-kit Transform object onto exact `gridSize` pixel increments.
+ */
+export function snapTransformToGrid<T extends { x: number; y: number }>(
+  transform: T,
+  gridSize: number,
+  enabled = true
+): T {
+  if (!enabled || !Number.isFinite(gridSize) || gridSize <= 1) {
+    return transform;
+  }
+  return {
+    ...transform,
+    x: snapValueToGrid(transform.x, gridSize),
+    y: snapValueToGrid(transform.y, gridSize),
+  };
+}
+
+/**
+ * Factory producing a `@dnd-kit/core` Modifier that snaps dragged widgets/panels to an alignment grid.
+ */
+export function createSnapToGridModifier(gridSize: number, enabled = true) {
+  return ({ transform }: { transform: { x: number; y: number; scaleX: number; scaleY: number } }) =>
+    snapTransformToGrid(transform, gridSize, enabled);
+}
+
 /**
  * Converts pointer pixel delta on a scaled A4 preview into a clamped ElementTransform,
- * with optional magnetic snap-to-zero center guide when within `snapThreshold` px.
+ * with magnetic snap-to-zero center guide and optional Snap-to-Grid alignment.
  */
 export function applyCanvasDragDelta(
   origin: ElementTransform,
   deltaClientX: number,
   deltaClientY: number,
   previewScale: number,
-  bounds: { minX?: number; maxX?: number; minY?: number; maxY?: number; snapThreshold?: number } = {}
+  bounds: {
+    minX?: number;
+    maxX?: number;
+    minY?: number;
+    maxY?: number;
+    snapThreshold?: number;
+    gridSize?: number;
+  } = {}
 ): { transform: ElementTransform; snappedX: boolean; snappedY: boolean } {
   const safeScale = Number.isFinite(previewScale) && previewScale > 0.1 ? previewScale : 1;
   const minX = bounds.minX ?? -320;
@@ -189,9 +259,15 @@ export function applyCanvasDragDelta(
   const minY = bounds.minY ?? -360;
   const maxY = bounds.maxY ?? 360;
   const snapThreshold = bounds.snapThreshold ?? 6;
+  const gridSize = bounds.gridSize ?? 0;
 
   let nextX = Math.round(origin.x + deltaClientX / safeScale);
   let nextY = Math.round(origin.y + deltaClientY / safeScale);
+
+  if (gridSize > 1) {
+    nextX = snapValueToGrid(nextX, gridSize);
+    nextY = snapValueToGrid(nextY, gridSize);
+  }
 
   let snappedX = false;
   let snappedY = false;
