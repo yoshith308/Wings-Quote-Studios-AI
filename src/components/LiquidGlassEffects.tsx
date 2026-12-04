@@ -114,27 +114,27 @@ export const LiquidGlassSkeleton: React.FC<LiquidGlassSkeletonProps> = ({
           >
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-2 flex-1">
-                <div className="liquid-skeleton-bar h-5 w-3/4 rounded-xl" />
-                <div className="liquid-skeleton-bar h-3.5 w-1/2 rounded-lg" />
+                <div className="liquid-skeleton-bar h-5 w-3/4 rounded-[22px]" />
+                <div className="liquid-skeleton-bar h-3.5 w-1/2 rounded-[22px]" />
               </div>
-              <div className="liquid-skeleton-bar h-8 w-16 rounded-xl shrink-0" />
+              <div className="liquid-skeleton-bar h-8 w-16 rounded-[22px] shrink-0" />
             </div>
 
             <div className="space-y-2 pt-2">
-              <div className="liquid-skeleton-bar h-3.5 w-5/6 rounded-lg" />
-              <div className="liquid-skeleton-bar h-3.5 w-2/3 rounded-lg" />
-              <div className="liquid-skeleton-bar h-3.5 w-4/5 rounded-lg" />
+              <div className="liquid-skeleton-bar h-3.5 w-5/6 rounded-[22px]" />
+              <div className="liquid-skeleton-bar h-3.5 w-2/3 rounded-[22px]" />
+              <div className="liquid-skeleton-bar h-3.5 w-4/5 rounded-[22px]" />
             </div>
 
             <div className="pt-3 border-t border-slate-900/10 dark:border-sky-200/15 flex items-center justify-between">
-              <div className="liquid-skeleton-bar h-3.5 w-24 rounded-lg" />
-              <div className="liquid-skeleton-bar h-4 w-28 rounded-lg" />
+              <div className="liquid-skeleton-bar h-3.5 w-24 rounded-[22px]" />
+              <div className="liquid-skeleton-bar h-4 w-28 rounded-[22px]" />
             </div>
 
             <div className="pt-2 border-t border-slate-900/10 dark:border-sky-200/15 flex items-center gap-2">
-              <div className="liquid-skeleton-bar h-9 flex-1 rounded-xl" />
-              <div className="liquid-skeleton-bar h-9 w-9 rounded-xl" />
-              <div className="liquid-skeleton-bar h-9 w-9 rounded-xl" />
+              <div className="liquid-skeleton-bar h-9 flex-1 rounded-[22px]" />
+              <div className="liquid-skeleton-bar h-9 w-9 rounded-[22px]" />
+              <div className="liquid-skeleton-bar h-9 w-9 rounded-[22px]" />
             </div>
           </div>
         ))}
@@ -151,12 +151,12 @@ export const LiquidGlassSkeleton: React.FC<LiquidGlassSkeletonProps> = ({
     >
       {/* Table Header Skeleton */}
       <div className="grid grid-cols-12 gap-3 pb-3 border-b border-slate-900/10 dark:border-sky-200/15">
-        <div className="col-span-2 liquid-skeleton-bar h-3.5 rounded-lg" />
-        <div className="col-span-3 liquid-skeleton-bar h-3.5 rounded-lg" />
-        <div className="col-span-2 liquid-skeleton-bar h-3.5 rounded-lg" />
-        <div className="col-span-2 liquid-skeleton-bar h-3.5 rounded-lg" />
-        <div className="col-span-1 liquid-skeleton-bar h-3.5 rounded-lg" />
-        <div className="col-span-2 liquid-skeleton-bar h-3.5 rounded-lg" />
+        <div className="col-span-2 liquid-skeleton-bar h-3.5 rounded-[22px]" />
+        <div className="col-span-3 liquid-skeleton-bar h-3.5 rounded-[22px]" />
+        <div className="col-span-2 liquid-skeleton-bar h-3.5 rounded-[22px]" />
+        <div className="col-span-2 liquid-skeleton-bar h-3.5 rounded-[22px]" />
+        <div className="col-span-1 liquid-skeleton-bar h-3.5 rounded-[22px]" />
+        <div className="col-span-2 liquid-skeleton-bar h-3.5 rounded-[22px]" />
       </div>
 
       {/* Table Rows Skeleton */}
@@ -166,27 +166,27 @@ export const LiquidGlassSkeleton: React.FC<LiquidGlassSkeletonProps> = ({
           className="grid grid-cols-12 gap-3 items-center py-3 border-b border-slate-900/5 dark:border-sky-200/10 last:border-b-0"
         >
           <div className="col-span-2 space-y-1.5">
-            <div className="liquid-skeleton-bar h-4 w-24 rounded-lg" />
-            <div className="liquid-skeleton-bar h-3 w-16 rounded-md" />
+            <div className="liquid-skeleton-bar h-4 w-24 rounded-[22px]" />
+            <div className="liquid-skeleton-bar h-3 w-16 rounded-[22px]" />
           </div>
           <div className="col-span-3 space-y-1.5">
-            <div className="liquid-skeleton-bar h-4 w-40 rounded-lg" />
-            <div className="liquid-skeleton-bar h-3 w-28 rounded-md" />
+            <div className="liquid-skeleton-bar h-4 w-40 rounded-[22px]" />
+            <div className="liquid-skeleton-bar h-3 w-28 rounded-[22px]" />
           </div>
           <div className="col-span-2 space-y-1.5">
-            <div className="liquid-skeleton-bar h-3.5 w-24 rounded-lg" />
-            <div className="liquid-skeleton-bar h-3 w-20 rounded-md" />
+            <div className="liquid-skeleton-bar h-3.5 w-24 rounded-[22px]" />
+            <div className="liquid-skeleton-bar h-3 w-20 rounded-[22px]" />
           </div>
           <div className="col-span-2">
-            <div className="liquid-skeleton-bar h-7 w-24 rounded-xl" />
+            <div className="liquid-skeleton-bar h-7 w-24 rounded-[22px]" />
           </div>
           <div className="col-span-1">
-            <div className="liquid-skeleton-bar h-4 w-full rounded-lg" />
+            <div className="liquid-skeleton-bar h-4 w-full rounded-[22px]" />
           </div>
           <div className="col-span-2 flex justify-end gap-1.5">
-            <div className="liquid-skeleton-bar h-8 w-8 rounded-lg" />
-            <div className="liquid-skeleton-bar h-8 w-8 rounded-lg" />
-            <div className="liquid-skeleton-bar h-8 w-8 rounded-lg" />
+            <div className="liquid-skeleton-bar h-8 w-8 rounded-[22px]" />
+            <div className="liquid-skeleton-bar h-8 w-8 rounded-[22px]" />
+            <div className="liquid-skeleton-bar h-8 w-8 rounded-[22px]" />
           </div>
         </div>
       ))}

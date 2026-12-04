@@ -82,7 +82,7 @@ function SortableRow<T extends string>({
           {...attributes}
           {...listeners}
           aria-label={`Drag to reorder ${item.label}`}
-          className="p-1 rounded-lg text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 hover:bg-sky-500/10 cursor-grab active:cursor-grabbing shrink-0 touch-none"
+          className="p-1 rounded-full text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 hover:bg-sky-500/10 cursor-grab active:cursor-grabbing shrink-0 touch-none"
         >
           <GripVertical className="w-3.5 h-3.5" />
         </button>
@@ -110,7 +110,7 @@ function SortableRow<T extends string>({
           disabled={index === 0}
           onClick={() => onMove(-1)}
           aria-label={`Move ${item.label} up`}
-          className="p-1 rounded-lg text-slate-500 hover:text-sky-700 dark:text-slate-400 dark:hover:text-sky-300 hover:bg-sky-500/10 disabled:opacity-30 cursor-pointer"
+          className="p-1 rounded-full text-slate-500 hover:text-sky-700 dark:text-slate-400 dark:hover:text-sky-300 hover:bg-sky-500/10 disabled:opacity-30 cursor-pointer"
         >
           <ArrowUp className="w-3 h-3" />
         </button>
@@ -119,7 +119,7 @@ function SortableRow<T extends string>({
           disabled={index === total - 1}
           onClick={() => onMove(1)}
           aria-label={`Move ${item.label} down`}
-          className="p-1 rounded-lg text-slate-500 hover:text-sky-700 dark:text-slate-400 dark:hover:text-sky-300 hover:bg-sky-500/10 disabled:opacity-30 cursor-pointer"
+          className="p-1 rounded-full text-slate-500 hover:text-sky-700 dark:text-slate-400 dark:hover:text-sky-300 hover:bg-sky-500/10 disabled:opacity-30 cursor-pointer"
         >
           <ArrowDown className="w-3 h-3" />
         </button>

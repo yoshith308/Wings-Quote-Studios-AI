@@ -138,7 +138,7 @@ export const EmailTemplatesModal: React.FC<EmailTemplatesModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close email templates modal"
-            className="liquid-btn-ghost w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+            className="liquid-btn-ghost w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -150,7 +150,7 @@ export const EmailTemplatesModal: React.FC<EmailTemplatesModalProps> = ({
             <button
               type="button"
               onClick={startNewTemplate}
-              className="liquid-btn-primary w-full py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              className="liquid-btn-primary w-full py-2.5 px-3 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>New Email Template</span>
@@ -190,7 +190,7 @@ export const EmailTemplatesModal: React.FC<EmailTemplatesModalProps> = ({
                             if (editing?.id === tpl.id) setEditing(null);
                           }}
                           aria-label={`Delete ${tpl.name}`}
-                          className="p-1 rounded-lg text-slate-400 hover:text-red-500 cursor-pointer shrink-0"
+                          className="p-1 rounded-full text-slate-400 hover:text-red-500 cursor-pointer shrink-0"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -233,7 +233,7 @@ export const EmailTemplatesModal: React.FC<EmailTemplatesModalProps> = ({
                           type="button"
                           disabled={saving}
                           onClick={() => void handleSave()}
-                          className="liquid-btn-primary px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                          className="liquid-btn-primary px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1 cursor-pointer"
                         >
                           <Save className="w-3.5 h-3.5" />
                           <span>{saving ? 'Saving…' : 'Save Template'}</span>
@@ -249,7 +249,7 @@ export const EmailTemplatesModal: React.FC<EmailTemplatesModalProps> = ({
                         value={editing.name}
                         onChange={(e) => setEditing({ ...editing, name: e.target.value })}
                         placeholder="Template Name"
-                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs font-semibold"
+                        className="liquid-input w-full px-3 py-2 rounded-full text-xs font-semibold"
                       />
                       <div>
                         <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
@@ -259,7 +259,7 @@ export const EmailTemplatesModal: React.FC<EmailTemplatesModalProps> = ({
                           type="text"
                           value={editing.subject}
                           onChange={(e) => setEditing({ ...editing, subject: e.target.value })}
-                          className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+                          className="liquid-input w-full px-3 py-2 rounded-full text-xs"
                         />
                       </div>
 
@@ -269,7 +269,7 @@ export const EmailTemplatesModal: React.FC<EmailTemplatesModalProps> = ({
                             key={c.token}
                             type="button"
                             onClick={() => insertToken(c.token, 'body')}
-                            className="px-2 py-1 rounded-lg text-[10px] font-mono-num bg-sky-500/12 text-sky-800 dark:text-sky-200 border border-sky-500/25 hover:bg-sky-500/20 cursor-pointer"
+                            className="px-2 py-1 rounded-full text-[10px] font-mono-num bg-sky-500/12 text-sky-800 dark:text-sky-200 border border-sky-500/25 hover:bg-sky-500/20 cursor-pointer"
                           >
                             + {c.label}
                           </button>
@@ -284,11 +284,11 @@ export const EmailTemplatesModal: React.FC<EmailTemplatesModalProps> = ({
                           rows={6}
                           value={editing.body}
                           onChange={(e) => setEditing({ ...editing, body: e.target.value })}
-                          className="liquid-input w-full px-3 py-2 rounded-xl text-xs leading-relaxed"
+                          className="liquid-input w-full px-3 py-2 rounded-[24px] text-xs leading-relaxed"
                         />
                       </div>
 
-                      <div className="px-3 py-2.5 rounded-xl bg-white/60 dark:bg-slate-800/60 border border-white/75 dark:border-slate-700/60">
+                      <div className="px-3 py-2.5 rounded-[22px] bg-white/60 dark:bg-slate-800/60 border border-white/75 dark:border-slate-700/60">
                         <LiquidToggleSwitch
                           checked={editing.includeQuoteNumber}
                           onChange={(checked) =>
@@ -329,7 +329,7 @@ export const EmailTemplatesModal: React.FC<EmailTemplatesModalProps> = ({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-medium cursor-pointer"
+                    className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
                   >
                     Close
                   </button>
@@ -343,7 +343,7 @@ export const EmailTemplatesModal: React.FC<EmailTemplatesModalProps> = ({
                       });
                       onClose();
                     }}
-                    className="liquid-btn-primary px-5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    className="liquid-btn-primary px-5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                   >
                     <Check className="w-4 h-4" />
                     <span>Apply to Message</span>

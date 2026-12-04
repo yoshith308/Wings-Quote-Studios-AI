@@ -7,26 +7,28 @@
     --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
 
-    /* Apple iOS 27 Liquid Glass Exact Design Tokens (PDF Section 10.1) */
-    --glass-tint: 0.35;
-    --glass-opacity: 0.50;
-    --glass-fill: rgba(255, 255, 255, 0.14);
-    --glass-blur: 18px;
-    --glass-blur-dock: 20px;
-    --glass-blur-strong: 22px;
+    /* Apple iOS 27 Liquid Glass Exact Design Tokens */
+    --glass-tint: 0.25;
+    --glass-opacity: 0.43;
+    --glass-fill: rgba(255, 255, 255, 0.18);
+    --glass-fill-subtle: rgba(255, 255, 255, 0.14);
+    --glass-fill-strong: rgba(255, 255, 255, 0.44);
+    --glass-blur: 20px;
+    --glass-blur-dock: 22px;
+    --glass-blur-strong: 24px;
     --glass-blur-menu: 24px;
-    --glass-blur-pill: 12px;
-    --glass-blur-input: 16px;
-    --glass-blur-btn: 16px;
+    --glass-blur-pill: 14px;
+    --glass-blur-input: 18px;
+    --glass-blur-btn: 18px;
     --glass-blur-droplet: 5px;
     --glass-blur-thumb: 1.5px;
-    --glass-saturate: 170%;
-    --glass-brightness: 1.06;
-    --glass-border-top: rgba(255, 255, 255, 0.75);
-    --glass-border-bottom: rgba(255, 255, 255, 0.18);
-    --glass-edge-dark: rgba(0, 0, 0, 0.10);
+    --glass-saturate: 180%;
+    --glass-brightness: 1.04;
+    --glass-border-top: rgba(255, 255, 255, 0.72);
+    --glass-border-bottom: rgba(255, 255, 255, 0.20);
+    --glass-edge-dark: rgba(0, 0, 0, 0.18);
 
-    /* Concentric Squircle Corner Radii & Spring Physics (PDF Sections 2 & 10.1) */
+    /* Concentric Squircle Corner Radii & Spring Physics */
     --r-control: 14px;
     --r-card: 28px;
     --r-sheet: 36px;
@@ -35,7 +37,7 @@
     --spring-morph-duration: 520ms;
     --spring-press-duration: 220ms;
 
-    /* Workspace Density Mode CSS Variables (dynamically updated by SettingsView Density Toggle) */
+    /* Workspace Density Mode CSS Variables */
     --ws-container-pad: 20px;
     --ws-toolbar-pad: 14px;
     --ws-card-pad: 14px;
@@ -46,31 +48,31 @@
     --ws-control-px: 12px;
 
     /* Light Mode Precomputed Alphas (dynamically synced by App.tsx from --glass-tint) */
-    --glass-alpha-hi: 0.404;
-    --glass-alpha-mid: 0.272;
-    --glass-alpha-lo: 0.343;
-    --glass-alpha-strong-hi: 0.614;
-    --glass-alpha-strong-mid: 0.514;
-    --glass-alpha-subtle-hi: 0.308;
-    --glass-alpha-subtle-lo: 0.213;
-    --glass-alpha-dock-top: 0.376;
-    --glass-alpha-dock-mid: 0.254;
-    --glass-alpha-dock-bot: 0.342;
+    --glass-alpha-hi: 0.207;
+    --glass-alpha-mid: 0.135;
+    --glass-alpha-lo: 0.171;
+    --glass-alpha-strong-hi: 0.440;
+    --glass-alpha-strong-mid: 0.360;
+    --glass-alpha-subtle-hi: 0.153;
+    --glass-alpha-subtle-lo: 0.099;
+    --glass-alpha-dock-top: 0.198;
+    --glass-alpha-dock-mid: 0.140;
+    --glass-alpha-dock-bot: 0.173;
 
     /* Dark Mode Precomputed Alphas (dynamically synced by App.tsx from --glass-tint) */
-    --glass-alpha-dark-hi: 0.429;
-    --glass-alpha-dark-mid: 0.341;
-    --glass-alpha-dark-strong-hi: 0.646;
-    --glass-alpha-dark-strong-mid: 0.546;
-    --glass-alpha-dark-dock-top: 0.435;
-    --glass-alpha-dark-dock-mid: 0.347;
+    --glass-alpha-dark-hi: 0.378;
+    --glass-alpha-dark-mid: 0.308;
+    --glass-alpha-dark-strong-hi: 0.570;
+    --glass-alpha-dark-strong-mid: 0.490;
+    --glass-alpha-dark-dock-top: 0.371;
+    --glass-alpha-dark-dock-mid: 0.301;
 
-    /* Soft, Rich Colourful Volumetric Mesh Canvas (PDF Section 6) */
-    --bg-canvas: #e6f0fc;
-    --bg-mesh-1: rgba(56, 189, 248, 0.40);
-    --bg-mesh-2: rgba(14, 165, 233, 0.30);
-    --bg-mesh-3: rgba(129, 140, 248, 0.28);
-    --bg-mesh-4: rgba(45, 212, 191, 0.24);
+    /* Soft, Rich Colourful Volumetric Mesh Canvas */
+    --bg-canvas: #dbeafe;
+    --bg-mesh-1: rgba(56, 189, 248, 0.46);
+    --bg-mesh-2: rgba(14, 165, 233, 0.36);
+    --bg-mesh-3: rgba(129, 140, 248, 0.34);
+    --bg-mesh-4: rgba(45, 212, 191, 0.30);
 
     --glass-surface: linear-gradient(
       135deg,
@@ -89,20 +91,20 @@
       rgba(255, 255, 255, var(--glass-alpha-subtle-hi)) 0%,
       rgba(236, 246, 255, var(--glass-alpha-subtle-lo)) 100%
     );
-    --glass-border-rim: rgba(255, 255, 255, 0.90);
-    --glass-border-outer: rgba(0, 0, 0, 0.10);
+    --glass-border-rim: rgba(255, 255, 255, 0.85);
+    --glass-border-outer: rgba(0, 0, 0, 0.18);
 
-    /* iOS 27 Glass Shadow + Bright Top-Left Specular + Darkened Outer Edge (PDF Section 10.1 & 10.2) */
+    /* iOS 27 Glass Shadow + 1px Top-Left Specular + Darkened Outer Edge (rgba(0,0,0,0.18)) */
     --glass-shadow:
-      0 10px 40px rgba(20, 30, 60, 0.18),
-      inset 0 1px 0 var(--glass-border-top),
-      inset 0 -1px 0 var(--glass-border-bottom),
+      0 8px 32px rgba(0, 0, 0, 0.18),
+      inset 1px 1px 0 var(--glass-border-top),
+      inset -1px -1px 0 var(--glass-border-bottom),
       0 0 0 0.5px var(--glass-edge-dark);
 
     --glass-dock-shadow:
-      0 16px 46px rgba(20, 30, 60, 0.24),
-      inset 0 1.5px 0 var(--glass-border-top),
-      inset 0 -1px 0 var(--glass-border-bottom),
+      0 8px 32px rgba(0, 0, 0, 0.18),
+      inset 1px 1.5px 0 var(--glass-border-top),
+      inset -1px -1px 0 var(--glass-border-bottom),
       0 0 0 0.5px var(--glass-edge-dark);
 
     --ink-primary: #071526;
@@ -113,48 +115,50 @@
   }
 
   .dark {
-    --glass-fill: rgba(30, 32, 40, 0.28);
-    --glass-blur: 22px;
-    --glass-saturate: 160%;
-    --glass-brightness: 0.95;
-    --glass-border-top: rgba(255, 255, 255, 0.40);
-    --glass-border-bottom: rgba(255, 255, 255, 0.08);
-    --glass-edge-dark: rgba(0, 0, 0, 0.35);
+    --glass-fill: rgba(30, 30, 32, 0.35);
+    --glass-fill-subtle: rgba(30, 30, 32, 0.26);
+    --glass-fill-strong: rgba(24, 24, 28, 0.57);
+    --glass-blur: 20px;
+    --glass-saturate: 180%;
+    --glass-brightness: 0.96;
+    --glass-border-top: rgba(255, 255, 255, 0.42);
+    --glass-border-bottom: rgba(255, 255, 255, 0.10);
+    --glass-edge-dark: rgba(0, 0, 0, 0.36);
 
     --bg-canvas: #060d19;
-    --bg-mesh-1: rgba(14, 165, 233, 0.34);
-    --bg-mesh-2: rgba(59, 130, 246, 0.28);
-    --bg-mesh-3: rgba(6, 182, 212, 0.25);
-    --bg-mesh-4: rgba(139, 92, 246, 0.24);
+    --bg-mesh-1: rgba(14, 165, 233, 0.38);
+    --bg-mesh-2: rgba(59, 130, 246, 0.32);
+    --bg-mesh-3: rgba(6, 182, 212, 0.28);
+    --bg-mesh-4: rgba(139, 92, 246, 0.28);
 
     --glass-surface: linear-gradient(
       135deg,
-      rgba(30, 36, 52, var(--glass-alpha-dark-hi)) 0%,
-      rgba(20, 26, 40, var(--glass-alpha-dark-mid)) 54%,
-      rgba(28, 34, 48, var(--glass-alpha-dark-hi)) 100%
+      rgba(30, 30, 32, var(--glass-alpha-dark-hi)) 0%,
+      rgba(22, 24, 30, var(--glass-alpha-dark-mid)) 54%,
+      rgba(30, 30, 32, var(--glass-alpha-dark-hi)) 100%
     );
     --glass-surface-strong: linear-gradient(
       135deg,
-      rgba(32, 40, 58, var(--glass-alpha-dark-strong-hi)) 0%,
-      rgba(20, 28, 44, var(--glass-alpha-dark-strong-mid)) 56%,
-      rgba(28, 36, 54, var(--glass-alpha-dark-strong-hi)) 100%
+      rgba(28, 30, 36, var(--glass-alpha-dark-strong-hi)) 0%,
+      rgba(20, 22, 28, var(--glass-alpha-dark-strong-mid)) 56%,
+      rgba(28, 30, 36, var(--glass-alpha-dark-strong-hi)) 100%
     );
     --glass-surface-subtle: linear-gradient(
       145deg,
-      rgba(26, 34, 50, var(--glass-alpha-dark-mid)) 0%,
-      rgba(16, 22, 34, var(--glass-alpha-dark-mid)) 100%
+      rgba(30, 30, 32, var(--glass-alpha-dark-mid)) 0%,
+      rgba(20, 20, 24, var(--glass-alpha-dark-mid)) 100%
     );
     --glass-border-rim: rgba(255, 255, 255, 0.40);
-    --glass-border-outer: rgba(0, 0, 0, 0.35);
+    --glass-border-outer: rgba(0, 0, 0, 0.36);
     --glass-shadow:
-      0 12px 44px rgba(0, 0, 0, 0.45),
-      inset 0 1px 0 var(--glass-border-top),
-      inset 0 -1px 0 var(--glass-border-bottom),
+      0 8px 32px rgba(0, 0, 0, 0.38),
+      inset 1px 1px 0 var(--glass-border-top),
+      inset -1px -1px 0 var(--glass-border-bottom),
       0 0 0 0.5px var(--glass-edge-dark);
     --glass-dock-shadow:
-      0 18px 52px rgba(0, 0, 0, 0.56),
-      inset 0 1.5px 0 var(--glass-border-top),
-      inset 0 -1px 0 var(--glass-border-bottom),
+      0 10px 36px rgba(0, 0, 0, 0.48),
+      inset 1px 1.5px 0 var(--glass-border-top),
+      inset -1px -1px 0 var(--glass-border-bottom),
       0 0 0 0.5px var(--glass-edge-dark);
     --ink-primary: #f4f9ff;
     --ink-secondary: #c5d9ee;
@@ -260,25 +264,33 @@
   }
 }
 
-.liquid-glass {
+.liquid-glass:not(.fixed):not(.absolute):not(.sticky),
+.liquid-glass-strong:not(.fixed):not(.absolute):not(.sticky) {
   position: relative;
+}
+
+.liquid-glass:not(.rounded-full):not([class*="rounded-["]),
+.liquid-glass-strong:not(.rounded-full):not([class*="rounded-["]) {
+  border-radius: 28px;
+}
+
+.liquid-glass {
+  /* Single translucent fill (no double-stacked white layers!) so transparency stays crisp in production */
   background-color: var(--glass-fill);
   background-image:
     linear-gradient(
       112deg,
       transparent 30%,
-      rgba(255, 255, 255, 0.36) 47%,
-      rgba(224, 242, 254, 0.22) 53%,
+      rgba(255, 255, 255, 0.28) 47%,
+      rgba(224, 242, 254, 0.16) 53%,
       transparent 68%
-    ),
-    var(--glass-surface);
-  background-size: 240% 100%, 100% 100%;
+    );
+  background-size: 240% 100%;
   background-repeat: no-repeat;
   animation: liquidLightSweep 11.5s var(--spring) 1.2s infinite;
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)) brightness(var(--glass-brightness));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)) brightness(var(--glass-brightness));
-  corner-shape: squircle;
-  border: 0.5px solid var(--glass-edge-dark);
+  border: 1px solid var(--glass-edge-dark);
   box-shadow: var(--glass-shadow);
   transition:
     box-shadow var(--spring-press-duration) var(--spring),
@@ -286,13 +298,40 @@
     transform var(--spring-press-duration) var(--spring);
 }
 
-.lg-refract-edge {
+/* iOS 27 Strict Rule: Never stack glass on glass (prevents nested Backdrop Root collapse on Vercel/Cloud Run) */
+.liquid-glass .liquid-glass,
+.liquid-glass-strong .liquid-glass,
+.liquid-glass .liquid-glass-strong {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background-color: rgba(255, 255, 255, 0.26);
+  background-image: none;
+  animation: none;
+  border-color: rgba(0, 0, 0, 0.09);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.62),
+    0 2px 10px rgba(0, 0, 0, 0.06);
+}
+
+.dark .liquid-glass .liquid-glass,
+.dark .liquid-glass-strong .liquid-glass,
+.dark .liquid-glass .liquid-glass-strong {
+  background-color: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.10);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 2px 10px rgba(0, 0, 0, 0.24);
+}
+
+/* Edge refraction activates only after SVG displacement map is hydrated & verified */
+html.lg-refract-ready:not(.no-refraction) .lg-refract-edge {
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)) brightness(var(--glass-brightness));
   backdrop-filter: url(#lg-refract) blur(var(--glass-blur)) saturate(var(--glass-saturate)) brightness(var(--glass-brightness));
 }
 
 .no-refraction .lg-refract-edge,
 .no-refraction .liquid-dock-backdrop {
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)) brightness(var(--glass-brightness));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)) brightness(var(--glass-brightness));
 }
 
@@ -301,11 +340,10 @@
     linear-gradient(
       112deg,
       transparent 30%,
-      rgba(255, 255, 255, 0.12) 47%,
-      rgba(125, 211, 252, 0.10) 53%,
+      rgba(255, 255, 255, 0.10) 47%,
+      rgba(125, 211, 252, 0.08) 53%,
       transparent 68%
-    ),
-    var(--glass-surface);
+    );
 }
 
 /* iOS 27 Specular Bevel Rim (PDF Section 10.2 ::before) */
@@ -364,7 +402,6 @@
 }
 
 .liquid-glass-strong {
-  position: relative;
   background-image:
     linear-gradient(
       112deg,
@@ -755,6 +792,7 @@
    ============================================================================ */
 .liquid-dropdown-trigger {
   position: relative;
+  border-radius: 9999px;
   background: var(--glass-surface-subtle);
   -webkit-backdrop-filter: blur(var(--glass-blur-input)) saturate(215%);
   backdrop-filter: blur(var(--glass-blur-input)) saturate(215%);
@@ -796,6 +834,7 @@
 }
 
 .liquid-dropdown-menu {
+  border-radius: 26px;
   background: linear-gradient(
     135deg,
     rgba(255, 255, 255, var(--glass-alpha-strong-hi)) 0%,
@@ -896,6 +935,7 @@
 input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']),
 textarea,
 select {
+  border-radius: 9999px;
   background: var(--glass-surface-subtle);
   -webkit-backdrop-filter: blur(var(--glass-blur-input)) saturate(205%);
   backdrop-filter: blur(var(--glass-blur-input)) saturate(205%);
@@ -911,6 +951,28 @@ select {
     box-shadow 220ms cubic-bezier(0.34, 1.56, 0.64, 1),
     background-color 180ms ease,
     transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+textarea,
+textarea.liquid-input {
+  border-radius: 24px;
+}
+
+input[type='color'] {
+  border-radius: 9999px;
+  overflow: hidden;
+  border: 1.5px solid var(--glass-border-outer);
+  padding: 2px;
+}
+
+input[type='color']::-webkit-color-swatch-wrapper {
+  padding: 0;
+  border-radius: 9999px;
+}
+
+input[type='color']::-webkit-color-swatch {
+  border: none;
+  border-radius: 9999px;
 }
 
 .dark .liquid-input,
@@ -1011,6 +1073,7 @@ select:focus {
 .liquid-btn-primary {
   position: relative;
   overflow: hidden;
+  border-radius: 9999px;
   background-image:
     linear-gradient(
       115deg,
@@ -1066,6 +1129,7 @@ select:focus {
 
 .liquid-btn-ghost {
   position: relative;
+  border-radius: 9999px;
   background-image:
     linear-gradient(
       115deg,
@@ -1537,36 +1601,76 @@ input[type='range']::-moz-range-thumb {
   }
 }
 
-/* Dynamic Density Mode Container Utilities (QuotationBuilder & Workspace Panels) */
+/* Dynamic Density Mode Container Utilities with Smooth iOS 27 Liquid Spring Morphing */
+@keyframes liquidDensitySettle {
+  0% {
+    transform: scale(0.992);
+  }
+  58% {
+    transform: scale(1.004);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
 .ws-density-container {
   padding: var(--ws-container-pad, 20px);
   display: flex;
   flex-direction: column;
   gap: var(--ws-section-gap, 16px);
-  transition: padding 220ms cubic-bezier(0.22, 1, 0.36, 1), gap 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    padding var(--ws-density-duration, 420ms) var(--ws-density-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    gap var(--ws-density-duration, 420ms) var(--ws-density-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    border-radius var(--ws-density-duration, 420ms) var(--ws-density-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    box-shadow var(--ws-density-duration, 420ms) ease,
+    transform var(--ws-density-duration, 420ms) var(--spring);
 }
 
 .ws-density-toolbar {
   padding: var(--ws-toolbar-pad, 14px);
   margin-bottom: var(--ws-toolbar-mb, 20px);
-  transition: padding 220ms cubic-bezier(0.22, 1, 0.36, 1), margin-bottom 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    padding var(--ws-density-duration, 420ms) var(--ws-density-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    margin-bottom var(--ws-density-duration, 420ms) var(--ws-density-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    gap var(--ws-density-duration, 420ms) var(--ws-density-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform var(--ws-density-duration, 420ms) var(--spring);
 }
 
 .ws-density-card {
   padding: var(--ws-card-pad, 14px);
-  transition: padding 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    padding var(--ws-density-duration, 420ms) var(--ws-density-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    gap var(--ws-density-duration, 420ms) var(--ws-density-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform var(--ws-density-duration, 420ms) var(--spring);
 }
 
 .ws-density-stack {
   display: flex;
   flex-direction: column;
   gap: var(--ws-section-gap, 16px);
-  transition: gap 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    gap var(--ws-density-duration, 420ms) var(--ws-density-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .ws-density-grid {
   gap: var(--ws-grid-gap, 24px);
-  transition: gap 220ms var(--spring);
+  transition:
+    gap var(--ws-density-duration, 420ms) var(--ws-density-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+html.ws-density-morphing .ws-density-container,
+html.ws-density-morphing .ws-density-toolbar,
+html.ws-density-morphing .ws-density-card {
+  animation: liquidDensitySettle var(--ws-density-duration, 420ms) var(--spring) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.ws-density-morphing .ws-density-container,
+  html.ws-density-morphing .ws-density-toolbar,
+  html.ws-density-morphing .ws-density-card {
+    animation: none !important;
+  }
 }
 
 /* ============================================================================
@@ -1574,16 +1678,13 @@ input[type='range']::-moz-range-thumb {
    BLUR, VIEW TRANSITION MORPHS & ACCESSIBILITY (PDF Sections 2, 4, 5, 8, 10)
    ============================================================================ */
 .lg-squircle-control {
-  border-radius: var(--r-control);
-  corner-shape: squircle;
+  border-radius: 9999px;
 }
 .lg-squircle-card {
-  border-radius: var(--r-card);
-  corner-shape: squircle;
+  border-radius: 28px;
 }
 .lg-squircle-sheet {
-  border-radius: var(--r-sheet);
-  corner-shape: squircle;
+  border-radius: 34px;
 }
 .lg-capsule {
   border-radius: var(--r-capsule);
@@ -1614,9 +1715,9 @@ input[type='range']::-moz-range-thumb {
     inset 0 1.5px 1px rgba(255, 255, 255, 0.95),
     0 0 22px rgba(56, 189, 248, 0.26);
 }
-html:not(.no-refraction) .lg-pressable:active,
-html:not(.no-refraction) .lg-pressable[data-lg-pressed="true"] {
-  backdrop-filter: url(#lg-refract-press) blur(var(--glass-blur)) saturate(var(--glass-saturate)) brightness(1.12);
+html.lg-refract-ready:not(.no-refraction) .lg-pressable:active,
+html.lg-refract-ready:not(.no-refraction) .lg-pressable[data-lg-pressed="true"] {
+  backdrop-filter: url(#lg-refract-press) blur(var(--glass-blur)) saturate(var(--glass-saturate)) brightness(1.08);
 }
 
 /* Uniform Soft Scroll-Edge Gradient Blur under Top Nav Bar (PDF Section 5) */

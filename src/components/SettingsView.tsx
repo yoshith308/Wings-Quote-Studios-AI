@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { motion } from 'motion/react';
 import {
   Save,
   Upload,
@@ -15,15 +16,31 @@ import {
   GitMerge,
   RotateCcw,
   LayoutGrid,
+  Barcode,
+  Globe,
 } from 'lucide-react';
 import type { ConflictStrategy, CurrencyCode, DensityMode, UserProfile } from '../types';
-import { DENSITY_MODES } from '../utils/densityConfig';
+import { DENSITY_MODES, DENSITY_TRANSITION_SPRING } from '../utils/densityConfig';
 import { CURRENCY_META } from '../utils/calculations';
 import {
   decryptBackupBundle,
   encryptBackupBundle,
   type BackupBundle,
 } from '../utils/cryptoBackup';
+import {
+  DEFAULT_SKU_FORMAT_CONFIG,
+  generateUniqueSku,
+  loadSkuFormatConfig,
+  saveSkuFormatConfig,
+  SKU_PATTERN_PRESETS,
+  type SkuDateFormat,
+  type SkuFormatConfig,
+} from '../utils/skuGenerator';
+import {
+  loadCustomPublicShareOrigin,
+  resolvePublicShareOrigin,
+  saveCustomPublicShareOrigin,
+} from '../utils/quoteShareState';
 import { LiquidSelect } from './LiquidSelect';
 import { LiquidSlider } from './LiquidSlider';
 import { LiquidToggleSwitch } from './LiquidToggleSwitch';
@@ -60,7 +77,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onChangeGlassMode,
   glassOpacity,
   onChangeGlassOpacity,
-  glassTint = 0.35,
+  glassTint = 0.25,
   onChangeGlassTint,
   densityMode,
   onChangeDensityMode,
@@ -77,6 +94,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [saving, setSaving] = useState(false);
   const [flushing, setFlushing] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  // Automatic Catalog SKU Generator Configuration
+  const [skuConfig, setSkuConfig] = useState<SkuFormatConfig>(() => loadSkuFormatConfig());
+  const [skuSamplePreview, setSkuSamplePreview] = useState<string>(() =>
+    generateUniqueSku({ config: loadSkuFormatConfig(), category: 'Industrial Gloves' })
+  );
+  const [skuSavedNotice, setSkuSavedNotice] = useState<string | null>(null);
+
+  // Public Share Origin Configuration (for QR codes & cross-device links)
+  const [customShareOrigin, setCustomShareOrigin] = useState<string>(() =>
+    loadCustomPublicShareOrigin()
+  );
+  const [shareOriginNotice, setShareOriginNotice] = useState<string | null>(null);
+
+  const updateSkuConfig = (patch: Partial<SkuFormatConfig>) => {
+    const next = saveSkuFormatConfig({ ...skuConfig, ...patch });
+    setSkuConfig(next);
+    setSkuSamplePreview(generateUniqueSku({ config: next, category: 'Industrial Gloves' }));
+    setSkuSavedNotice('SKU format saved');
+    setTimeout(() => setSkuSavedNotice(null), 1600);
+  };
 
   const [backupPassphrase, setBackupPassphrase] = useState('');
   const [backupNotice, setBackupNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
@@ -184,7 +222,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={onToggleTheme}
-            className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer"
           >
             {isDark ? <Sun className="w-4 h-4 text-sky-300" /> : <Moon className="w-4 h-4 text-sky-700" />}
             <span>{isDark ? 'Switch to Light Glass' : 'Switch to Dark Glass'}</span>
@@ -194,7 +232,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={() => void onSignOut()}
-              className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-semibold text-red-600 dark:text-red-300 flex items-center gap-2 cursor-pointer"
+              className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-semibold text-red-600 dark:text-red-300 flex items-center gap-2 cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
               <span>Sign Out &amp; Clear Cache</span>
@@ -203,7 +241,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={() => void onGoogleSignIn()}
-              className="liquid-btn-primary px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              className="liquid-btn-primary px-4 py-2 rounded-full text-xs font-semibold cursor-pointer"
             >
               Sign in with Google
             </button>
@@ -234,7 +272,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </span>
               )}
             </div>
-            <label className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2 cursor-pointer">
+            <label className="liquid-btn-ghost px-3.5 py-2 rounded-full text-xs font-medium flex items-center gap-2 cursor-pointer">
               <Upload className="w-3.5 h-3.5" />
               <span>Change Profile Photo</span>
               <input
@@ -255,7 +293,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="text"
                 value={draft.displayName}
                 onChange={(e) => setDraft((p) => ({ ...p, displayName: e.target.value }))}
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
               />
             </div>
             <div>
@@ -291,7 +329,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     pdfBranding: { ...p.pdfBranding, companyName: e.target.value },
                   }))
                 }
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
               />
             </div>
             <div>
@@ -308,7 +346,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     pdfBranding: { ...p.pdfBranding, companyEmail: e.target.value },
                   }))
                 }
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
               />
             </div>
             <div>
@@ -325,7 +363,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     pdfBranding: { ...p.pdfBranding, companyPhone: e.target.value },
                   }))
                 }
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm font-mono-num"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-sm font-mono-num"
               />
             </div>
             <div className="sm:col-span-2">
@@ -342,7 +380,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     pdfBranding: { ...p.pdfBranding, taxNumber: e.target.value },
                   }))
                 }
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm font-mono-num"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-sm font-mono-num"
               />
             </div>
             <div className="sm:col-span-2">
@@ -359,7 +397,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     pdfBranding: { ...p.pdfBranding, companyAddress: e.target.value },
                   }))
                 }
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
               />
             </div>
           </div>
@@ -377,7 +415,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </p>
 
           <div className="flex items-center gap-4">
-            <div className="h-14 w-32 rounded-xl bg-white border border-slate-200 p-2 flex items-center justify-center">
+            <div className="h-14 w-32 rounded-[22px] bg-white border border-slate-200 p-2 flex items-center justify-center">
               {draft.pdfBranding.defaultLogoUrl && (
                 <img
                   src={draft.pdfBranding.defaultLogoUrl}
@@ -387,7 +425,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
               )}
             </div>
-            <label className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2 cursor-pointer">
+            <label className="liquid-btn-ghost px-3.5 py-2 rounded-full text-xs font-medium flex items-center gap-2 cursor-pointer">
               <Upload className="w-3.5 h-3.5" />
               <span>Upload Default PDF Logo</span>
               <input
@@ -413,7 +451,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     pdfBranding: { ...p.pdfBranding, customHeaderText: e.target.value },
                   }))
                 }
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
               />
             </div>
 
@@ -430,7 +468,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     pdfBranding: { ...p.pdfBranding, customFooterText: e.target.value },
                   }))
                 }
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-xs"
               />
             </div>
           </div>
@@ -446,7 +484,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="submit"
               disabled={saving}
-              className="liquid-btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+              className="liquid-btn-primary px-5 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
             >
               <Save className="w-4 h-4" />
               <span>{saving ? 'Saving…' : 'Save Settings & Branding'}</span>
@@ -487,7 +525,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div
           role="radiogroup"
           aria-label="Workspace Density Mode"
-          className="grid sm:grid-cols-3 gap-3 p-1.5 rounded-[24px] bg-white/40 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15"
+          className="grid sm:grid-cols-3 gap-2.5 p-1.5 rounded-[28px] bg-white/40 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15"
         >
           {(['compact', 'comfortable', 'spacious'] as DensityMode[]).map((mode) => {
             const meta = DENSITY_MODES[mode];
@@ -500,28 +538,79 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 aria-checked={active}
                 data-testid={`density-mode-${mode}`}
                 onClick={() => onChangeDensityMode(mode)}
-                className={`p-3.5 rounded-[18px] text-left transition-all cursor-pointer border ${
+                className={`relative p-3.5 rounded-[22px] text-left transition-colors cursor-pointer ${
                   active
-                    ? 'liquid-seg-active border-white/95 dark:border-sky-200/35 text-slate-900 dark:text-white shadow-[0_8px_22px_rgba(14,165,233,0.14)]'
-                    : 'bg-transparent border-transparent hover:bg-white/45 dark:hover:bg-white/5 text-slate-700 dark:text-slate-300'
+                    ? 'text-slate-900 dark:text-white'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/40 dark:hover:bg-white/5'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
+                {active && (
+                  <motion.span
+                    layoutId="settings-density-liquid-pill"
+                    transition={DENSITY_TRANSITION_SPRING}
+                    className="absolute inset-0 rounded-[22px] liquid-seg-active border border-white/95 dark:border-sky-200/35 shadow-[0_8px_22px_rgba(14,165,233,0.16)] pointer-events-none"
+                  />
+                )}
+                <div className="relative z-10 flex items-center justify-between gap-2">
                   <p className="text-xs font-display font-bold">{meta.label}</p>
                   <span className="text-[10px] font-mono-num opacity-75">
                     {meta.cssVars['--ws-container-pad']}
                   </span>
                 </div>
-                <p className="text-[11px] opacity-75 mt-0.5 leading-snug">{meta.tagline}</p>
+                <p className="relative z-10 text-[11px] opacity-75 mt-0.5 leading-snug">
+                  {meta.tagline}
+                </p>
               </button>
             );
           })}
         </div>
+
+        {/* Live Animated Liquid Density Layout Preview */}
+        <motion.div
+          layout
+          transition={DENSITY_TRANSITION_SPRING}
+          data-testid="density-live-preview"
+          className="ws-density-container rounded-[26px] bg-white/35 dark:bg-slate-900/40 border border-white/70 dark:border-sky-200/15"
+        >
+          <motion.div
+            layout
+            transition={DENSITY_TRANSITION_SPRING}
+            className="flex items-center justify-between gap-3 rounded-full bg-white/55 dark:bg-white/10 px-4 py-2 border border-white/75 dark:border-white/10"
+          >
+            <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+              Live Liquid Container Rhythm
+            </span>
+            <span className="text-[10.5px] font-mono-num text-sky-700 dark:text-sky-300">
+              {DENSITY_MODES[densityMode].label} · Spring 420ms
+            </span>
+          </motion.div>
+          <motion.div
+            layout
+            transition={DENSITY_TRANSITION_SPRING}
+            className="grid grid-cols-3 ws-density-grid"
+          >
+            {['Toolbar', 'Controls', 'A4 Canvas'].map((slot) => (
+              <motion.div
+                key={slot}
+                layout
+                transition={DENSITY_TRANSITION_SPRING}
+                className="ws-density-card rounded-[20px] bg-white/50 dark:bg-white/[0.07] border border-white/75 dark:border-white/10 text-center"
+              >
+                <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  {slot}
+                </p>
+                <p className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 mt-0.5">
+                  {DENSITY_MODES[densityMode].cssVars['--ws-card-pad']}
+                </p>
+              </motion.div>
+            ))}
+          </motion.div>
+        </motion.div>
       </div>
 
       {/* Liquid Glass Optics + Offline Sync & Conflict Resolution */}
-      <div className="grid lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-6 liquid-glass rounded-[28px] p-6 space-y-5">
+      <div className="grid lg:grid-cols-12 ws-density-grid items-start">
+        <div className="lg:col-span-6 liquid-glass rounded-[30px] ws-density-container">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-slate-900 dark:text-white">
               <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -537,8 +626,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               onClick={() => {
                 onChangeGlassMode('clear');
-                onChangeGlassOpacity(0.54);
-                onChangeGlassTint?.(0.35);
+                onChangeGlassTint?.(0.25);
               }}
               className="liquid-btn-ghost lg-pressable px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
             >
@@ -566,7 +654,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 data-testid="settings-glass-tint-value"
                 className="text-[11px] font-mono-num font-bold text-sky-700 dark:text-sky-300"
               >
-                {glassTint.toFixed(2)} · {glassTint <= 0.15 ? 'Ultra Clear' : glassTint >= 0.7 ? 'Tinted' : 'Balanced'}
+                {glassTint.toFixed(2)} · {glassTint <= 0.15 ? 'Ultra Clear' : glassTint >= 0.7 ? 'Tinted' : 'iOS 27 Crystal'}
               </span>
             </div>
             <input
@@ -585,7 +673,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {(
                 [
                   [0.0, 'Ultra Clear (0.0)'],
-                  [0.35, 'iOS 27 Crystal (0.35)'],
+                  [0.25, 'iOS 27 Crystal (0.25)'],
                   [0.85, 'Tinted Glass (0.85)'],
                 ] as const
               ).map(([presetTint, presetLabel]) => {
@@ -716,7 +804,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 content="Changes queue automatically offline and reconcile with your cloud account on reconnect. Signing out wipes local caches and auto-saved drafts."
               />
             </div>
-            <span className="text-[11px] font-mono-num px-2.5 py-1 rounded-xl bg-sky-500/12 text-sky-800 dark:text-sky-200 border border-sky-500/20">
+            <span className="text-[11px] font-mono-num px-2.5 py-1 rounded-[22px] bg-sky-500/12 text-sky-800 dark:text-sky-200 border border-sky-500/20">
               {pendingOfflineCount} queued
             </span>
           </div>
@@ -774,11 +862,253 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   setFlushing(false);
                 }
               }}
-              className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="liquid-btn-ghost px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${flushing ? 'animate-spin' : ''}`} />
               <span>{flushing ? 'Syncing…' : 'Sync Offline Queue Now'}</span>
             </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Automatic Unique Catalog SKU Format + Public QR Domain Settings */}
+      <div className="grid lg:grid-cols-12 gap-6">
+        <div
+          data-testid="settings-sku-format-card"
+          className="lg:col-span-7 liquid-glass rounded-[28px] p-6 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-slate-900 dark:text-white">
+              <Barcode className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              <h2 className="text-base font-display font-bold">
+                Automatic Catalog SKU Generator
+              </h2>
+            </div>
+            <div className="flex items-center gap-2">
+              {skuSavedNotice && (
+                <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  {skuSavedNotice}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => updateSkuConfig(DEFAULT_SKU_FORMAT_CONFIG)}
+                className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset</span>
+              </button>
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            Automatically assigns a guaranteed-unique SKU to every new and CSV-imported catalog item. Customize your prefix, suffix, and pattern tokens below.
+          </p>
+
+          {/* Live Preview Banner */}
+          <div className="rounded-2xl p-3.5 bg-white/45 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span className="block text-[10.5px] uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400">
+                Live Generated SKU Sample
+              </span>
+              <code
+                data-testid="settings-sku-live-preview"
+                className="text-sm font-mono-num font-bold text-sky-800 dark:text-sky-300"
+              >
+                {skuSamplePreview}
+              </code>
+            </div>
+            <button
+              type="button"
+              data-testid="settings-sku-test-btn"
+              onClick={() =>
+                setSkuSamplePreview(
+                  generateUniqueSku({
+                    config: skuConfig,
+                    existingSkus: [skuSamplePreview],
+                    category: 'Industrial Gloves',
+                  })
+                )
+              }
+              className="liquid-btn-ghost px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Test New SKU</span>
+            </button>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                SKU Prefix (<code className="font-mono-num">[PREFIX]</code>)
+              </label>
+              <input
+                type="text"
+                data-testid="settings-sku-prefix-input"
+                value={skuConfig.prefix}
+                onChange={(e) => updateSkuConfig({ prefix: e.target.value })}
+                placeholder="WINGS"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-xs font-mono-num uppercase"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Optional Suffix (<code className="font-mono-num">[SUFFIX]</code>)
+              </label>
+              <input
+                type="text"
+                data-testid="settings-sku-suffix-input"
+                value={skuConfig.suffix}
+                onChange={(e) => updateSkuConfig({ suffix: e.target.value })}
+                placeholder="e.g. LK or V2"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-xs font-mono-num uppercase"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                SKU Format Pattern
+              </label>
+              <input
+                type="text"
+                data-testid="settings-sku-pattern-input"
+                value={skuConfig.pattern}
+                onChange={(e) => updateSkuConfig({ pattern: e.target.value })}
+                placeholder="[PREFIX]-PROD-[RANDOM]-[DATE]"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-xs font-mono-num"
+              />
+              <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                {(['[PREFIX]', '[CAT]', '[RANDOM]', '[SEQ]', '[DATE]', '[YEAR]', '[SUFFIX]'] as const).map(
+                  (token) => (
+                    <button
+                      key={token}
+                      type="button"
+                      onClick={() =>
+                        updateSkuConfig({
+                          pattern: skuConfig.pattern
+                            ? `${skuConfig.pattern}-${token}`
+                            : token,
+                        })
+                      }
+                      className="px-2.5 py-1 rounded-full text-[10.5px] font-mono-num font-semibold bg-sky-500/12 text-sky-800 dark:text-sky-200 border border-sky-500/20 hover:bg-sky-500/20 cursor-pointer"
+                    >
+                      + {token}
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Random Segment Length ({skuConfig.randomLength} chars)
+              </label>
+              <input
+                type="range"
+                min={2}
+                max={8}
+                step={1}
+                value={skuConfig.randomLength}
+                onChange={(e) => updateSkuConfig({ randomLength: Number(e.target.value) })}
+                className="w-full accent-sky-600 cursor-pointer"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Date Token Format (<code className="font-mono-num">[DATE]</code>)
+              </label>
+              <LiquidSelect
+                ariaLabel="SKU Date Token Format"
+                size="sm"
+                value={skuConfig.dateFormat}
+                onChange={(val) => updateSkuConfig({ dateFormat: val as SkuDateFormat })}
+                options={[
+                  { value: 'YYMM', label: 'YYMM (e.g. 2612)' },
+                  { value: 'YYYYMM', label: 'YYYYMM (e.g. 202612)' },
+                  { value: 'YYMMDD', label: 'YYMMDD (e.g. 261203)' },
+                  { value: 'MMDD', label: 'MMDD (e.g. 1203)' },
+                ]}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            {SKU_PATTERN_PRESETS.map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => updateSkuConfig({ pattern: preset.pattern })}
+                className={`px-3 py-1.5 rounded-full text-[11px] font-semibold cursor-pointer border transition-all ${
+                  skuConfig.pattern === preset.pattern
+                    ? 'liquid-btn-primary border-white/60'
+                    : 'liquid-btn-ghost border-white/70 dark:border-sky-200/15'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Public QR & Cross-Device Link Origin */}
+        <div className="lg:col-span-5 liquid-glass rounded-[28px] p-6 space-y-4">
+          <div className="flex items-center gap-2 text-slate-900 dark:text-white">
+            <Globe className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <h2 className="text-base font-display font-bold">
+              Public QR &amp; Document Share URL
+            </h2>
+          </div>
+
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            All Quotation, Invoice, and Notice QR links are publicly accessible on phones, tablets, and laptops without sign-in. Private preview URLs are automatically upgraded to your public shared URL.
+          </p>
+
+          <div className="rounded-2xl p-3.5 bg-white/45 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 space-y-1">
+            <span className="block text-[10.5px] uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400">
+              Active Public QR Base URL
+            </span>
+            <p className="text-xs font-mono-num font-semibold text-sky-800 dark:text-sky-300 break-all">
+              {resolvePublicShareOrigin(
+                typeof window !== 'undefined' ? window.location.origin : '',
+                customShareOrigin
+              )}
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+              Custom Public Domain (Optional — e.g. Vercel or Company Domain)
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="url"
+                value={customShareOrigin}
+                onChange={(e) => setCustomShareOrigin(e.target.value)}
+                placeholder="https://quotes.wingsenterprises.lk"
+                className="liquid-input flex-1 px-3.5 py-2 rounded-full text-xs font-mono-num"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const saved = saveCustomPublicShareOrigin(customShareOrigin);
+                  setCustomShareOrigin(saved);
+                  setShareOriginNotice(
+                    saved ? `Saved public domain: ${saved}` : 'Reset to automatic public URL'
+                  );
+                  setTimeout(() => setShareOriginNotice(null), 2400);
+                }}
+                className="liquid-btn-primary px-3.5 py-2 rounded-full text-xs font-semibold cursor-pointer shrink-0"
+              >
+                Save
+              </button>
+            </div>
+            {shareOriginNotice && (
+              <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300 mt-1.5">
+                {shareOriginNotice}
+              </p>
+            )}
           </div>
         </div>
       </div>
@@ -803,19 +1133,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             value={backupPassphrase}
             onChange={(e) => setBackupPassphrase(e.target.value)}
             placeholder="Enter encryption passphrase (min 4 chars)…"
-            className="liquid-input px-4 py-2.5 rounded-xl text-xs w-72"
+            className="liquid-input px-4 py-2.5 rounded-full text-xs w-72"
           />
 
           <button
             type="button"
             onClick={() => void handleEncryptedExport()}
-            className="liquid-btn-primary px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            className="liquid-btn-primary px-4 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer"
           >
             <Download className="w-4 h-4" />
             <span>Export Encrypted Backup</span>
           </button>
 
-          <label className="liquid-btn-ghost px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer">
+          <label className="liquid-btn-ghost px-4 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer">
             <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400" />
             <span>Import &amp; Decrypt Backup</span>
             <input

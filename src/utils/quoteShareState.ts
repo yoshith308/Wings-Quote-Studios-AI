@@ -135,6 +135,81 @@ export function isInvoiceDocument(
   return resolveDocumentMode(documentMode, preset, quote) === 'invoice';
 }
 
+export const PUBLIC_SHARE_ORIGIN_STORAGE_KEY = 'wings_public_share_origin_v1';
+
+/**
+ * Loads an optional custom public share origin (e.g. a Vercel or custom domain) from localStorage.
+ */
+export function loadCustomPublicShareOrigin(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return (localStorage.getItem(PUBLIC_SHARE_ORIGIN_STORAGE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function saveCustomPublicShareOrigin(origin: string): string {
+  const cleaned = normalizeOriginString(origin);
+  if (typeof window !== 'undefined') {
+    try {
+      if (cleaned) {
+        localStorage.setItem(PUBLIC_SHARE_ORIGIN_STORAGE_KEY, cleaned);
+      } else {
+        localStorage.removeItem(PUBLIC_SHARE_ORIGIN_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage quota
+    }
+  }
+  return cleaned;
+}
+
+function normalizeOriginString(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(withProto);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Resolves a globally public, browser-accessible origin for QR codes and shared document links:
+ * 1. Uses an explicitly configured custom public domain if provided.
+ * 2. Automatically converts private AI Studio dev preview origins (`ais-dev-*.run.app`, which
+ *    require developer authentication and return "not allowed" on other devices) into their
+ *    public shared origin (`ais-pre-*.run.app`).
+ * 3. Preserves Vercel (`*.vercel.app`), custom domains, and localhost cleanly.
+ */
+export function resolvePublicShareOrigin(
+  currentOrigin?: string,
+  customOrigin?: string | null
+): string {
+  const explicit = normalizeOriginString(customOrigin ?? loadCustomPublicShareOrigin());
+  if (explicit) return explicit;
+
+  const fallbackRaw =
+    currentOrigin || (typeof window !== 'undefined' ? window.location.origin : '');
+  const normalized = normalizeOriginString(fallbackRaw);
+  if (!normalized) return (fallbackRaw || '').replace(/\/+$/, '');
+
+  try {
+    const url = new URL(normalized);
+    if (/^ais-dev-[a-z0-9.-]+\.run\.app$/i.test(url.hostname)) {
+      url.hostname = url.hostname.replace(/^ais-dev-/i, 'ais-pre-');
+      return `${url.protocol}//${url.host}`;
+    }
+    return `${url.protocol}//${url.host}`;
+  } catch {
+    return normalized;
+  }
+}
+
 /**
  * Builds the strictly isolated public verification URL for Quotation (`?quote=`),
  * Invoice (`?invoice=`), or standalone Notice (`?notice=`).
@@ -142,9 +217,10 @@ export function isInvoiceDocument(
 export function buildPublicShareUrl(
   origin: string,
   shareId: string,
-  documentMode: DocumentMode = 'quotation'
+  documentMode: DocumentMode = 'quotation',
+  customPublicOrigin?: string | null
 ): string {
-  const cleanOrigin = (origin || '').replace(/\/+$/, '');
+  const cleanOrigin = resolvePublicShareOrigin(origin, customPublicOrigin).replace(/\/+$/, '');
   const paramName =
     documentMode === 'invoice' ? 'invoice' : documentMode === 'note' ? 'notice' : 'quote';
   return `${cleanOrigin}/?${paramName}=${encodeURIComponent(shareId)}`;

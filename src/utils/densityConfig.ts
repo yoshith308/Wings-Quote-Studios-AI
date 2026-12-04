@@ -64,6 +64,15 @@ export const DENSITY_MODES: Record<DensityMode, DensityTokenSet> = {
   },
 };
 
+export const DENSITY_TRANSITION_SPRING = {
+  type: 'spring' as const,
+  stiffness: 360,
+  damping: 30,
+  mass: 0.75,
+};
+
+export const DENSITY_MORPH_DURATION_MS = 420;
+
 export function normalizeDensityMode(value: unknown): DensityMode {
   if (value === 'compact' || value === 'comfortable' || value === 'spacious') {
     return value;
@@ -71,6 +80,13 @@ export function normalizeDensityMode(value: unknown): DensityMode {
   return 'comfortable';
 }
 
-export function getDensityCssVariables(mode: DensityMode): DensityTokenSet['cssVars'] {
-  return DENSITY_MODES[normalizeDensityMode(mode)].cssVars;
+export function getDensityCssVariables(mode: DensityMode): DensityTokenSet['cssVars'] & {
+  '--ws-density-duration': string;
+  '--ws-density-ease': string;
+} {
+  return {
+    ...DENSITY_MODES[normalizeDensityMode(mode)].cssVars,
+    '--ws-density-duration': `${DENSITY_MORPH_DURATION_MS}ms`,
+    '--ws-density-ease': 'cubic-bezier(0.22, 1, 0.36, 1)',
+  };
 }

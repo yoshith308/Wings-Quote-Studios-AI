@@ -102,6 +102,25 @@ test('buildPublicShareUrl generates isolated ?quote=, ?invoice=, and ?notice= UR
     buildPublicShareUrl('https://wings.example', 'n_5678', 'note'),
     'https://wings.example/?notice=n_5678'
   );
+  // Automatically upgrades private AI Studio ais-dev-* origin to public ais-pre-* shared origin
+  assert.equal(
+    buildPublicShareUrl(
+      'https://ais-dev-abc123-273248.asia-southeast1.run.app',
+      'q_public_1',
+      'quotation'
+    ),
+    'https://ais-pre-abc123-273248.asia-southeast1.run.app/?quote=q_public_1'
+  );
+  // Respects explicit custom public domain override (e.g. Vercel deployment)
+  assert.equal(
+    buildPublicShareUrl(
+      'http://localhost:3000',
+      'inv_live_2',
+      'invoice',
+      'https://wings-erp.vercel.app/'
+    ),
+    'https://wings-erp.vercel.app/?invoice=inv_live_2'
+  );
 });
 
 test('resolveDynamicQrLabel transitions cleanly across Quote, Invoice, and Notice modes', () => {

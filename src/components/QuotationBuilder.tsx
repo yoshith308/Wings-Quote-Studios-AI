@@ -65,6 +65,7 @@ import type {
   CatalogItem,
   CurrencyCode,
   Customer,
+  DensityMode,
   DocumentMode,
   ElementTransform,
   EmailTemplate,
@@ -214,6 +215,8 @@ interface QuotationBuilderProps {
   onSaveSignatureAsset: (name: string, dataUrl: string) => Promise<void>;
   isPrintPreview: boolean;
   onTogglePrintPreview: () => void;
+  densityMode?: DensityMode;
+  onChangeDensityMode?: (mode: DensityMode) => void;
   externalModalTrigger?: 'export' | 'qr' | null;
   onClearModalTrigger?: () => void;
 }
@@ -299,6 +302,8 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   onSaveSignatureAsset,
   isPrintPreview,
   onTogglePrintPreview,
+  densityMode = 'comfortable',
+  onChangeDensityMode,
   externalModalTrigger,
   onClearModalTrigger,
 }) => {
@@ -1350,7 +1355,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
       {!isPrintPreview && (
         <div
           data-testid="builder-action-toolbar"
-          className="print-hide liquid-glass rounded-2xl ws-density-toolbar flex flex-wrap items-center justify-between gap-3"
+          className="print-hide liquid-glass rounded-[30px] ws-density-toolbar flex flex-wrap items-center justify-between gap-3"
         >
           <div className="flex flex-wrap items-center gap-3">
             <div>
@@ -1456,7 +1461,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   onClick={onRefreshRates}
                   title={`Exchange rates (${ratesSource})`}
                   aria-label="Refresh live currency exchange rates"
-                  className="liquid-btn-ghost p-1.5 rounded-lg cursor-pointer"
+                  className="liquid-btn-ghost p-1.5 rounded-full cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
                 </button>
@@ -1473,7 +1478,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
             <button
               type="button"
               onClick={() => setAiToolsOpen(true)}
-              className="liquid-btn-ghost px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer text-sky-700 dark:text-sky-300"
+              className="liquid-btn-ghost px-3 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer text-sky-700 dark:text-sky-300"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>AI Tools</span>
@@ -1484,7 +1489,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               onClick={() => window.print()}
               data-testid="builder-print-a4-btn"
               title="Print ONLY the isolated A4 document"
-              className="liquid-btn-ghost px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="liquid-btn-ghost px-3 py-2 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Print A4</span>
@@ -1493,7 +1498,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
             <button
               type="button"
               onClick={onTogglePrintPreview}
-              className="liquid-btn-ghost px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="liquid-btn-ghost px-3 py-2 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Eye className="w-3.5 h-3.5" />
               <span>Preview</span>
@@ -1504,7 +1509,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               data-cursor-target="builder-qr"
               data-testid="builder-live-qr-btn"
               onClick={() => void handleOpenQrModal()}
-              className="liquid-btn-ghost px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="liquid-btn-ghost px-3 py-2 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <QrCode className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
               <span>
@@ -1519,7 +1524,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
             <button
               type="button"
               onClick={handleOpenGmailModal}
-              className="liquid-btn-ghost px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="liquid-btn-ghost px-3 py-2 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Mail className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
               <span>Email via Gmail</span>
@@ -1535,7 +1540,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 }));
                 setExportModalOpen(true);
               }}
-              className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="liquid-btn-ghost px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
               <span>Download PDF / PNG</span>
@@ -1547,7 +1552,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               data-testid="builder-save-btn"
               disabled={saving}
               onClick={() => void handleSave()}
-              className="liquid-btn-primary px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
+              className="liquid-btn-primary px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
             >
               <Save className="w-3.5 h-3.5" />
               <span>
@@ -1574,7 +1579,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
             <button
               type="button"
               onClick={() => window.print()}
-              className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Print A4 Only</span>
@@ -1582,7 +1587,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
             <button
               type="button"
               onClick={() => setExportModalOpen(true)}
-              className="liquid-btn-primary px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="liquid-btn-primary px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export PDF / PNG</span>
@@ -1590,7 +1595,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
             <button
               type="button"
               onClick={onTogglePrintPreview}
-              className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-medium flex items-center gap-1.5 cursor-pointer"
             >
               <EyeOff className="w-3.5 h-3.5" />
               <span>Exit Preview</span>
@@ -1653,31 +1658,72 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
             </div>
           </div>
 
-          {/* 12-Column Enterprise Layout Snap Ratios */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-              Layout
-            </span>
-            {(['balanced', 'split', 'canvas-wide', 'stacked'] as BuilderGridRatio[]).map((ratio) => {
-              const meta = BUILDER_GRID_RATIO_META[ratio];
-              const active = gridRatio === ratio;
-              return (
-                <button
-                  key={ratio}
-                  type="button"
-                  data-testid={`builder-grid-ratio-${ratio}`}
-                  onClick={() => setGridRatio(ratio)}
-                  title={`Snap workspace panels to ${meta.label}`}
-                  className={`px-2.5 py-1 rounded-full text-[10px] font-mono-num font-semibold transition-all cursor-pointer ${
-                    active
-                      ? 'liquid-btn-primary'
-                      : 'liquid-btn-ghost text-slate-700 dark:text-slate-200'
-                  }`}
-                >
-                  {meta.label}
-                </button>
-              );
-            })}
+          {/* 12-Column Enterprise Layout Snap Ratios + Smooth Density Switcher */}
+          <div className="flex flex-wrap items-center gap-2">
+            {onChangeDensityMode && (
+              <div
+                data-testid="builder-density-toggle"
+                role="radiogroup"
+                aria-label="Workspace Density"
+                className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-white/45 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15"
+              >
+                {(['compact', 'comfortable'] as const).map((mode) => {
+                  const active = densityMode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-testid={`builder-density-${mode}`}
+                      onClick={() => onChangeDensityMode(mode)}
+                      className={`relative px-2.5 py-1 rounded-full text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'text-sky-900 dark:text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="builder-density-liquid-pill"
+                          transition={{ type: 'spring', stiffness: 380, damping: 28, mass: 0.72 }}
+                          className="absolute inset-0 rounded-full liquid-segmented-pill pointer-events-none"
+                        />
+                      )}
+                      <span className="relative z-10 capitalize">{mode}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="hidden sm:block h-4 w-px bg-slate-900/10 dark:bg-white/15" />
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                Layout
+              </span>
+              {(['balanced', 'split', 'canvas-wide', 'stacked'] as BuilderGridRatio[]).map((ratio) => {
+                const meta = BUILDER_GRID_RATIO_META[ratio];
+                const active = gridRatio === ratio;
+                return (
+                  <button
+                    key={ratio}
+                    type="button"
+                    data-testid={`builder-grid-ratio-${ratio}`}
+                    onClick={() => setGridRatio(ratio)}
+                    title={`Snap workspace panels to ${meta.label}`}
+                    className={`px-2.5 py-1 rounded-full text-[10px] font-mono-num font-semibold transition-all cursor-pointer ${
+                      active
+                        ? 'liquid-btn-primary'
+                        : 'liquid-btn-ghost text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {meta.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
@@ -1727,7 +1773,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   className="liquid-glass rounded-[28px] ws-density-container ws-density-stack"
                 >
             {/* Fluid Liquid Glass Segmented Control Sub-Tabs */}
-            <div className="liquid-segmented-track grid grid-cols-4 gap-1 p-1.5 rounded-2xl">
+            <div className="liquid-segmented-track grid grid-cols-4 gap-1 p-1.5 rounded-full">
               {(
                 [
                   ['details', 'Details', Building2],
@@ -1743,7 +1789,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     type="button"
                     data-liquid-interactive="true"
                     onClick={() => setSubTab(id)}
-                    className={`relative py-2 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                    className={`relative py-2 px-2 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                       isActive
                         ? 'text-sky-700 dark:text-sky-200'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -1755,7 +1801,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         initial={{ scaleX: 1.12, scaleY: 0.9 }}
                         animate={{ scaleX: 1, scaleY: 1 }}
                         transition={{ type: 'spring', stiffness: 460, damping: 20, mass: 0.65 }}
-                        className="liquid-segmented-pill absolute inset-0 rounded-xl"
+                        className="liquid-segmented-pill absolute inset-0 rounded-full"
                       />
                     )}
                     <Icon className="relative z-10 w-3.5 h-3.5" />
@@ -1833,7 +1879,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         onChange={(e) =>
                           setInlineClient((p) => ({ ...p, businessName: e.target.value }))
                         }
-                        className="liquid-input px-3 py-2 rounded-xl text-xs col-span-2"
+                        className="liquid-input px-3 py-2 rounded-full text-xs col-span-2"
                       />
                       <input
                         type="text"
@@ -1842,21 +1888,21 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         onChange={(e) =>
                           setInlineClient((p) => ({ ...p, contactPerson: e.target.value }))
                         }
-                        className="liquid-input px-3 py-2 rounded-xl text-xs"
+                        className="liquid-input px-3 py-2 rounded-full text-xs"
                       />
                       <input
                         type="email"
                         placeholder="Email Address"
                         value={inlineClient.email}
                         onChange={(e) => setInlineClient((p) => ({ ...p, email: e.target.value }))}
-                        className="liquid-input px-3 py-2 rounded-xl text-xs"
+                        className="liquid-input px-3 py-2 rounded-full text-xs"
                       />
                       <input
                         type="text"
                         placeholder="Phone"
                         value={inlineClient.phone}
                         onChange={(e) => setInlineClient((p) => ({ ...p, phone: e.target.value }))}
-                        className="liquid-input px-3 py-2 rounded-xl text-xs"
+                        className="liquid-input px-3 py-2 rounded-full text-xs"
                       />
                       <input
                         type="text"
@@ -1865,7 +1911,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         onChange={(e) =>
                           setInlineClient((p) => ({ ...p, taxNumber: e.target.value }))
                         }
-                        className="liquid-input px-3 py-2 rounded-xl text-xs"
+                        className="liquid-input px-3 py-2 rounded-full text-xs"
                       />
                       <input
                         type="text"
@@ -1874,12 +1920,12 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         onChange={(e) =>
                           setInlineClient((p) => ({ ...p, address: e.target.value }))
                         }
-                        className="liquid-input px-3 py-2 rounded-xl text-xs col-span-2"
+                        className="liquid-input px-3 py-2 rounded-full text-xs col-span-2"
                       />
                     </div>
                     <button
                       type="submit"
-                      className="liquid-btn-primary w-full py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      className="liquid-btn-primary w-full py-2 rounded-full text-xs font-semibold cursor-pointer"
                     >
                       Save Client &amp; Fill Quotation
                     </button>
@@ -1911,7 +1957,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           value={quotation.payload.title}
                           onChange={(e) => updatePayload({ title: e.target.value })}
                           placeholder="OFFICIAL NOTICE"
-                          className="liquid-input w-full px-3 py-2 rounded-xl text-sm"
+                          className="liquid-input w-full px-3 py-2 rounded-full text-sm"
                         />
                       </div>
                       <div>
@@ -1951,7 +1997,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                               payload: { ...quotation.payload, noteReference: e.target.value },
                             });
                           }}
-                          className="liquid-input w-full px-3 py-2 rounded-xl text-sm font-mono-num"
+                          className="liquid-input w-full px-3 py-2 rounded-full text-sm font-mono-num"
                         />
                       </div>
                     </div>
@@ -1987,7 +2033,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         value={quotation.payload.noteSubject || ''}
                         onChange={(e) => updatePayload({ noteSubject: e.target.value })}
                         placeholder="e.g. Updated Export Pricing & New Glove Stock Dispatch"
-                        className="liquid-input w-full px-3 py-2 rounded-xl text-sm font-medium"
+                        className="liquid-input w-full px-3 py-2 rounded-full text-sm font-medium"
                       />
                     </div>
 
@@ -2000,7 +2046,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         value={quotation.payload.noteSalutation || ''}
                         onChange={(e) => updatePayload({ noteSalutation: e.target.value })}
                         placeholder="Dear Valued Partner,"
-                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+                        className="liquid-input w-full px-3 py-2 rounded-full text-xs"
                       />
                     </div>
 
@@ -2035,7 +2081,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         value={quotation.payload.noteSignOff || ''}
                         onChange={(e) => updatePayload({ noteSignOff: e.target.value })}
                         placeholder="Yours sincerely,\nWings Enterprises Management"
-                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+                        className="liquid-input w-full px-3 py-2 rounded-[24px] text-xs"
                       />
                     </div>
                   </div>
@@ -2064,7 +2110,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           value={quotation.payload.title}
                           onChange={(e) => updatePayload({ title: e.target.value })}
                           placeholder="INVOICE"
-                          className="liquid-input w-full px-3 py-2 rounded-xl text-sm"
+                          className="liquid-input w-full px-3 py-2 rounded-full text-sm"
                         />
                       </div>
                       <div>
@@ -2104,7 +2150,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                               payload: { ...quotation.payload, invoiceNumber: e.target.value },
                             })
                           }
-                          className="liquid-input w-full px-3 py-2 rounded-xl text-sm font-mono-num"
+                          className="liquid-input w-full px-3 py-2 rounded-full text-sm font-mono-num"
                         />
                       </div>
 
@@ -2180,7 +2226,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         placeholder="Auto-generated PO-INV-..."
                         value={quotation.payload.invoicePoNumber || ''}
                         onChange={(e) => updatePayload({ invoicePoNumber: e.target.value })}
-                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs font-mono-num disabled:opacity-45"
+                        className="liquid-input w-full px-3 py-2 rounded-full text-xs font-mono-num disabled:opacity-45"
                       />
 
                       {/* Non-Destructive Optional Invoice Section Toggles */}
@@ -2261,7 +2307,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                                 },
                               })
                             }
-                            className="liquid-input px-2.5 py-1.5 rounded-xl text-xs"
+                            className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
                           />
                           <input
                             type="text"
@@ -2279,7 +2325,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                                 },
                               })
                             }
-                            className="liquid-input px-2.5 py-1.5 rounded-xl text-xs"
+                            className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
                           />
                           <input
                             type="text"
@@ -2297,7 +2343,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                                 },
                               })
                             }
-                            className="liquid-input px-2.5 py-1.5 rounded-xl text-xs"
+                            className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
                           />
                           <input
                             type="text"
@@ -2312,7 +2358,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                                 },
                               })
                             }
-                            className="liquid-input px-2.5 py-1.5 rounded-xl text-xs font-mono-num"
+                            className="liquid-input px-2.5 py-1.5 rounded-full text-xs font-mono-num"
                           />
                           <input
                             type="text"
@@ -2331,7 +2377,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                                 },
                               })
                             }
-                            className="liquid-input px-2.5 py-1.5 rounded-xl text-xs font-mono-num col-span-2"
+                            className="liquid-input px-2.5 py-1.5 rounded-full text-xs font-mono-num col-span-2"
                           />
                         </div>
                       </div>
@@ -2348,7 +2394,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           type="text"
                           value={quotation.payload.title}
                           onChange={(e) => updatePayload({ title: e.target.value })}
-                          className="liquid-input w-full px-3 py-2 rounded-xl text-sm"
+                          className="liquid-input w-full px-3 py-2 rounded-full text-sm"
                         />
                       </div>
                       <div>
@@ -2384,7 +2430,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           onChange={(e) =>
                             onChangeQuotation({ ...quotation, quoteNumber: e.target.value })
                           }
-                          className="liquid-input w-full px-3 py-2 rounded-xl text-sm font-mono-num"
+                          className="liquid-input w-full px-3 py-2 rounded-full text-sm font-mono-num"
                         />
                       </div>
                       <div>
@@ -2442,7 +2488,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           placeholder="e.g. PO-2026-88"
                           value={quotation.payload.referencePoNumber || ''}
                           onChange={(e) => updatePayload({ referencePoNumber: e.target.value })}
-                          className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs font-mono-num"
+                          className="liquid-input w-full px-2.5 py-1.5 rounded-full text-xs font-mono-num"
                         />
                       </div>
                       <div>
@@ -2454,7 +2500,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           placeholder="e.g. 7–10 Work Days"
                           value={quotation.payload.deliveryLeadTime || ''}
                           onChange={(e) => updatePayload({ deliveryLeadTime: e.target.value })}
-                          className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
+                          className="liquid-input w-full px-2.5 py-1.5 rounded-full text-xs"
                         />
                       </div>
                       <div>
@@ -2466,7 +2512,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           placeholder="e.g. ISO / EN388 QA"
                           value={quotation.payload.warrantyNote || ''}
                           onChange={(e) => updatePayload({ warrantyNote: e.target.value })}
-                          className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
+                          className="liquid-input w-full px-2.5 py-1.5 rounded-full text-xs"
                         />
                       </div>
                     </div>
@@ -2501,7 +2547,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           placeholder="e.g. 12 pairs/poly, 300/ctn"
                           value={quotation.payload.packingSpec || ''}
                           onChange={(e) => updatePayload({ packingSpec: e.target.value })}
-                          className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
+                          className="liquid-input w-full px-2.5 py-1.5 rounded-full text-xs"
                         />
                       </div>
                       <div>
@@ -2513,7 +2559,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           placeholder="e.g. Kasun Perera — Export Sales"
                           value={quotation.payload.preparedByName || ''}
                           onChange={(e) => updatePayload({ preparedByName: e.target.value })}
-                          className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
+                          className="liquid-input w-full px-2.5 py-1.5 rounded-full text-xs"
                         />
                       </div>
                       <div>
@@ -2525,7 +2571,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           placeholder="e.g. +94 77 248 9200"
                           value={quotation.payload.preparedByPhone || ''}
                           onChange={(e) => updatePayload({ preparedByPhone: e.target.value })}
-                          className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs font-mono-num"
+                          className="liquid-input w-full px-2.5 py-1.5 rounded-full text-xs font-mono-num"
                         />
                       </div>
                     </div>
@@ -2571,7 +2617,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                                     ),
                                   })
                                 }
-                                className="liquid-input w-2/5 px-2.5 py-1.5 rounded-xl text-xs"
+                                className="liquid-input w-2/5 px-2.5 py-1.5 rounded-full text-xs"
                               />
                               <input
                                 type="text"
@@ -2584,7 +2630,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                                     ),
                                   })
                                 }
-                                className="liquid-input flex-1 px-2.5 py-1.5 rounded-xl text-xs"
+                                className="liquid-input flex-1 px-2.5 py-1.5 rounded-full text-xs"
                               />
                               <button
                                 type="button"
@@ -2619,28 +2665,28 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       placeholder="Client Business Name"
                       value={quotation.payload.customerName}
                       onChange={(e) => updatePayload({ customerName: e.target.value })}
-                      className="liquid-input px-3 py-2 rounded-xl text-xs col-span-2"
+                      className="liquid-input px-3 py-2 rounded-full text-xs col-span-2"
                     />
                     <input
                       type="text"
                       placeholder="Contact Person"
                       value={quotation.payload.customerContact}
                       onChange={(e) => updatePayload({ customerContact: e.target.value })}
-                      className="liquid-input px-3 py-2 rounded-xl text-xs"
+                      className="liquid-input px-3 py-2 rounded-full text-xs"
                     />
                     <input
                       type="email"
                       placeholder="Client Email"
                       value={quotation.payload.customerEmail}
                       onChange={(e) => updatePayload({ customerEmail: e.target.value })}
-                      className="liquid-input px-3 py-2 rounded-xl text-xs"
+                      className="liquid-input px-3 py-2 rounded-full text-xs"
                     />
                     <input
                       type="text"
                       placeholder="Client Phone"
                       value={quotation.payload.customerPhone}
                       onChange={(e) => updatePayload({ customerPhone: e.target.value })}
-                      className="liquid-input px-3 py-2 rounded-xl text-xs"
+                      className="liquid-input px-3 py-2 rounded-full text-xs"
                     />
                     {!isNoticeWorkspace && (
                       <input
@@ -2648,7 +2694,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         placeholder="Client VAT / Tax Number"
                         value={quotation.payload.customerTaxNumber}
                         onChange={(e) => updatePayload({ customerTaxNumber: e.target.value })}
-                        className="liquid-input px-3 py-2 rounded-xl text-xs"
+                        className="liquid-input px-3 py-2 rounded-full text-xs"
                       />
                     )}
                     <input
@@ -2656,7 +2702,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       placeholder="Client Address"
                       value={quotation.payload.customerAddress}
                       onChange={(e) => updatePayload({ customerAddress: e.target.value })}
-                      className="liquid-input px-3 py-2 rounded-xl text-xs col-span-2"
+                      className="liquid-input px-3 py-2 rounded-full text-xs col-span-2"
                     />
                   </div>
                 </div>
@@ -2716,7 +2762,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         onChange={(e) =>
                           updatePayload({ taxRatePercent: Number(e.target.value) || 0 })
                         }
-                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs font-mono-num disabled:opacity-45"
+                        className="liquid-input w-full px-3 py-2 rounded-full text-xs font-mono-num disabled:opacity-45"
                       />
                     </div>
                     {!isInvoiceWorkspace && (
@@ -2733,7 +2779,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           onChange={(e) =>
                             updatePayload({ globalDiscountPercent: Number(e.target.value) || 0 })
                           }
-                          className="liquid-input w-full px-3 py-2 rounded-xl text-xs font-mono-num"
+                          className="liquid-input w-full px-3 py-2 rounded-full text-xs font-mono-num"
                         />
                       </div>
                     )}
@@ -2749,7 +2795,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         onChange={(e) =>
                           updatePayload({ freightChargeLkr: Number(e.target.value) || 0 })
                         }
-                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs font-mono-num"
+                        className="liquid-input w-full px-3 py-2 rounded-full text-xs font-mono-num"
                       />
                     </div>
                   </div>
@@ -2762,7 +2808,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       rows={2}
                       value={quotation.payload.paymentTerms}
                       onChange={(e) => updatePayload({ paymentTerms: e.target.value })}
-                      className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+                      className="liquid-input w-full px-3 py-2 rounded-[24px] text-xs"
                     />
                   </div>
                   <div>
@@ -2780,7 +2826,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           ? 'Bank reference instructions, dispatch note, or billing remarks…'
                           : 'Lead time, delivery destination, special packaging…'
                       }
-                      className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+                      className="liquid-input w-full px-3 py-2 rounded-full text-xs"
                     />
                   </div>
                 </div>
@@ -2816,12 +2862,12 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           type="button"
                           data-testid={`${isInvoiceWorkspace ? 'invoice' : 'notice'}-quick-glove-${tpl.sku}`}
                           onClick={() => addPhotorealisticGloveItem(tpl)}
-                          className="p-2 rounded-xl liquid-btn-ghost flex items-center gap-2 text-left cursor-pointer"
+                          className="p-2 rounded-full liquid-btn-ghost flex items-center gap-2 text-left cursor-pointer"
                         >
                           <img
                             src={tpl.imageDataUrl}
                             alt={tpl.name}
-                            className="w-9 h-9 rounded-lg object-cover border border-white/60 shrink-0"
+                            className="w-9 h-9 rounded-[22px] object-cover border border-white/60 shrink-0"
                           />
                           <div className="min-w-0 flex-1">
                             <p className="text-[11px] font-semibold truncate">{tpl.name}</p>
@@ -2863,7 +2909,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     value={itemSearch}
                     onChange={(e) => setItemSearch(e.target.value)}
                     placeholder="Search catalog by name, SKU, or category…"
-                    className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
+                    className="liquid-input w-full px-3.5 py-2 rounded-full text-xs"
                   />
                   {activeCatalogItems.length === 0 ? (
                     <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
@@ -2876,14 +2922,14 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           key={item.id}
                           type="button"
                           onClick={() => addCatalogItemToQuote(item)}
-                          className="w-full p-2.5 rounded-xl liquid-btn-ghost flex items-center justify-between gap-2 text-left cursor-pointer"
+                          className="w-full p-2.5 rounded-full liquid-btn-ghost flex items-center justify-between gap-2 text-left cursor-pointer"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             {item.imageDataUrl && (
                               <img
                                 src={item.imageDataUrl}
                                 alt={item.name}
-                                className="w-8 h-8 rounded-lg object-cover shrink-0"
+                                className="w-8 h-8 rounded-[22px] object-cover shrink-0"
                               />
                             )}
                             <div className="min-w-0">
@@ -2920,7 +2966,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                               <img
                                 src={li.imageDataUrl}
                                 alt={li.name}
-                                className="w-7 h-7 rounded-lg object-cover border border-slate-200/80"
+                                className="w-7 h-7 rounded-[22px] object-cover border border-slate-200/80"
                               />
                             )}
                             <span className="text-[11px] font-mono-num font-semibold text-sky-700 dark:text-sky-300">
@@ -2954,21 +3000,21 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                             value={li.name}
                             onChange={(e) => updateLineItem(li.id, { name: e.target.value })}
                             placeholder="Item Name"
-                            className="liquid-input px-2.5 py-1.5 rounded-lg text-xs col-span-2 font-medium"
+                            className="liquid-input px-2.5 py-1.5 rounded-full text-xs col-span-2 font-medium"
                           />
                           <input
                             type="text"
                             value={li.description || ''}
                             onChange={(e) => updateLineItem(li.id, { description: e.target.value })}
                             placeholder="Item Description / Material Specs"
-                            className="liquid-input px-2.5 py-1.5 rounded-lg text-xs col-span-2"
+                            className="liquid-input px-2.5 py-1.5 rounded-full text-xs col-span-2"
                           />
                           <input
                             type="text"
                             value={li.sku}
                             onChange={(e) => updateLineItem(li.id, { sku: e.target.value })}
                             placeholder="SKU"
-                            className="liquid-input px-2.5 py-1.5 rounded-lg text-xs font-mono-num"
+                            className="liquid-input px-2.5 py-1.5 rounded-full text-xs font-mono-num"
                           />
                           <LiquidSelect
                             size="xs"
@@ -2998,7 +3044,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                                   quantity: Math.max(0, Number(e.target.value) || 0),
                                 })
                               }
-                              className="liquid-input w-full px-2.5 py-1.5 rounded-lg text-xs font-mono-num"
+                              className="liquid-input w-full px-2.5 py-1.5 rounded-full text-xs font-mono-num"
                             />
                           </div>
                           <div>
@@ -3015,7 +3061,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                                   unitPriceLkr: Math.max(0, Number(e.target.value) || 0),
                                 })
                               }
-                              className="liquid-input w-full px-2.5 py-1.5 rounded-lg text-xs font-mono-num"
+                              className="liquid-input w-full px-2.5 py-1.5 rounded-full text-xs font-mono-num"
                             />
                           </div>
                           <div>
@@ -3035,7 +3081,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                                   ),
                                 })
                               }
-                              className="liquid-input w-full px-2.5 py-1.5 rounded-lg text-xs font-mono-num"
+                              className="liquid-input w-full px-2.5 py-1.5 rounded-full text-xs font-mono-num"
                             />
                           </div>
                         </div>
@@ -3164,7 +3210,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         updateOverride({ statusRibbonText: e.target.value }, 'Status ribbon text')
                       }
                       placeholder="e.g. OFFICIAL QUOTE · CONFIDENTIAL · REVISED"
-                      className="liquid-input w-full px-3 py-1.5 rounded-xl text-xs"
+                      className="liquid-input w-full px-3 py-1.5 rounded-full text-xs"
                     />
                   </div>
                 )}
@@ -3190,7 +3236,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                             },
                           })
                         }
-                        className="liquid-input px-2.5 py-1.5 rounded-xl text-xs"
+                        className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
                       />
                       <input
                         type="text"
@@ -3208,7 +3254,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                             },
                           })
                         }
-                        className="liquid-input px-2.5 py-1.5 rounded-xl text-xs"
+                        className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
                       />
                       <input
                         type="text"
@@ -3226,7 +3272,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                             },
                           })
                         }
-                        className="liquid-input px-2.5 py-1.5 rounded-xl text-xs"
+                        className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
                       />
                       <input
                         type="text"
@@ -3241,7 +3287,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                             },
                           })
                         }
-                        className="liquid-input px-2.5 py-1.5 rounded-xl text-xs font-mono-num"
+                        className="liquid-input px-2.5 py-1.5 rounded-full text-xs font-mono-num"
                       />
                       <input
                         type="text"
@@ -3260,7 +3306,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                             },
                           })
                         }
-                        className="liquid-input px-2.5 py-1.5 rounded-xl text-xs font-mono-num col-span-2"
+                        className="liquid-input px-2.5 py-1.5 rounded-full text-xs font-mono-num col-span-2"
                       />
                     </div>
                   </div>
@@ -3405,7 +3451,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         ]}
                       />
                     </div>
-                    <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
+                    <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[22px] bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
                       <span>Accent</span>
                       <input
                         type="color"
@@ -3416,7 +3462,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent"
                       />
                     </label>
-                    <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
+                    <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[22px] bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
                       <span>Secondary</span>
                       <input
                         type="color"
@@ -3430,7 +3476,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent"
                       />
                     </label>
-                    <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
+                    <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[22px] bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
                       <span>Paper Bg</span>
                       <input
                         type="color"
@@ -3441,7 +3487,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent"
                       />
                     </label>
-                    <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
+                    <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[22px] bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
                       <span>Table Head</span>
                       <input
                         type="color"
@@ -3459,7 +3505,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent"
                       />
                     </label>
-                    <label className="col-span-2 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
+                    <label className="col-span-2 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[22px] bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
                       <span>Body Text Ink Color</span>
                       <input
                         type="color"
@@ -3470,7 +3516,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent"
                       />
                     </label>
-                    <div className="col-span-2 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
+                    <div className="col-span-2 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[22px] bg-white/50 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
                       <span className="text-slate-600 dark:text-slate-300 font-medium">
                         Text Alignment
                       </span>
@@ -3539,7 +3585,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       value={quotation.payload.footerDisclaimer || mergedConfig.footerDisclaimer || ''}
                       onChange={(e) => updatePayload({ footerDisclaimer: e.target.value })}
                       placeholder="Custom footer disclaimer or legal validity clause…"
-                      className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
+                      className="liquid-input w-full px-2.5 py-1.5 rounded-[24px] text-xs"
                     />
                   </div>
 
@@ -3654,7 +3700,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                               `Renamed ${placeholder}`
                             )
                           }
-                          className="liquid-input w-full px-2.5 py-1.5 rounded-xl text-xs"
+                          className="liquid-input w-full px-2.5 py-1.5 rounded-full text-xs"
                         />
                       </div>
                     ))}
@@ -3696,7 +3742,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                             ? 'QR Caption (e.g. Scan for Live Notice)'
                             : 'QR Caption (e.g. Scan for Live Quote)'
                       }
-                      className="liquid-input w-full px-3 py-1.5 rounded-xl text-xs"
+                      className="liquid-input w-full px-3 py-1.5 rounded-full text-xs"
                     />
                     <input
                       type="url"
@@ -3709,7 +3755,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                             ? 'Leave blank to link automatically to this Live Notice (?notice=)'
                             : 'Leave blank to link automatically to this Live Quote (?quote=)'
                       }
-                      className="liquid-input w-full px-3 py-1.5 rounded-xl text-xs"
+                      className="liquid-input w-full px-3 py-1.5 rounded-full text-xs"
                     />
                   </div>
                 )}
@@ -3719,7 +3765,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   <button
                     type="button"
                     onClick={() => setSigModalOpen(true)}
-                    className="liquid-btn-ghost w-full py-2.5 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                    className="liquid-btn-ghost w-full py-2.5 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <PenTool className="w-4 h-4 text-sky-600 dark:text-sky-400" />
                     <span>Configure Drawn / PNG Signature ({quotation.payload.signature.mode})</span>
@@ -3816,7 +3862,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     value={mergedConfig.watermarkText}
                     onChange={(e) => updateOverride({ watermarkText: e.target.value })}
                     placeholder="Watermark text (used if no image)"
-                    className="liquid-input w-full px-3 py-1.5 rounded-xl text-xs"
+                    className="liquid-input w-full px-3 py-1.5 rounded-full text-xs"
                   />
                   <div className="grid grid-cols-2 gap-2 text-[11px]">
                     <label>
@@ -4010,7 +4056,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     {quotation.payload.auditLog.map((entry) => (
                       <div
                         key={entry.id}
-                        className="p-3 rounded-xl bg-white/55 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15"
+                        className="p-3 rounded-[22px] bg-white/55 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15"
                       >
                         <div className="flex items-center justify-between gap-2 text-[11px]">
                           <span className="font-semibold text-sky-700 dark:text-sky-300">
@@ -4303,7 +4349,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 type="button"
                 onClick={() => setExportModalOpen(false)}
                 aria-label="Close export dialog"
-                className="liquid-btn-ghost w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+                className="liquid-btn-ghost w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -4326,7 +4372,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       key={fmt}
                       type="button"
                       onClick={() => setExportOpts((p) => ({ ...p, format: fmt }))}
-                      className={`py-2.5 px-3 rounded-xl text-xs font-semibold cursor-pointer ${
+                      className={`py-2.5 px-3 rounded-full text-xs font-semibold cursor-pointer ${
                         exportOpts.format === fmt ? 'liquid-btn-primary' : 'liquid-btn-ghost'
                       }`}
                     >
@@ -4353,7 +4399,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           key={size}
                           type="button"
                           onClick={() => setExportOpts((p) => ({ ...p, paperSize: size }))}
-                          className={`py-2.5 px-3 rounded-xl text-xs font-semibold cursor-pointer ${
+                          className={`py-2.5 px-3 rounded-full text-xs font-semibold cursor-pointer ${
                             exportOpts.paperSize === size ? 'liquid-btn-primary' : 'liquid-btn-ghost'
                           }`}
                         >
@@ -4401,7 +4447,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       key={scale}
                       type="button"
                       onClick={() => setExportOpts((p) => ({ ...p, highResScale: scale }))}
-                      className={`py-2 px-2.5 rounded-xl text-xs font-semibold cursor-pointer ${
+                      className={`py-2 px-2.5 rounded-full text-xs font-semibold cursor-pointer ${
                         exportOpts.highResScale === scale
                           ? 'liquid-btn-primary'
                           : 'liquid-btn-ghost'
@@ -4424,7 +4470,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               <button
                 type="button"
                 onClick={() => setExportModalOpen(false)}
-                className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-medium cursor-pointer"
+                className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
               >
                 Cancel
               </button>
@@ -4432,7 +4478,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 type="button"
                 disabled={exporting}
                 onClick={() => void handleRunExport()}
-                className="liquid-btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                className="liquid-btn-primary px-5 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
               >
                 <Download className="w-4 h-4" />
                 <span>
@@ -4482,7 +4528,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 type="button"
                 onClick={() => setQrModalOpen(false)}
                 aria-label="Close QR dialog"
-                className="liquid-btn-ghost w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+                className="liquid-btn-ghost w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -4519,7 +4565,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   <button
                     type="button"
                     onClick={() => void publishAndRenderQr(qrConfigDraft)}
-                    className="liquid-btn-primary px-3 py-1 rounded-lg text-[11px] font-semibold shrink-0 cursor-pointer"
+                    className="liquid-btn-primary px-3 py-1 rounded-full text-[11px] font-semibold shrink-0 cursor-pointer"
                   >
                     Sync Now
                   </button>
@@ -4555,7 +4601,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   readOnly
                   type="text"
                   value={qrShareUrl}
-                  className="liquid-input flex-1 px-3 py-2 rounded-xl text-xs font-mono-num"
+                  className="liquid-input flex-1 px-3 py-2 rounded-full text-xs font-mono-num"
                 />
                 <button
                   type="button"
@@ -4564,7 +4610,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     setCopiedUrl(true);
                     setTimeout(() => setCopiedUrl(false), 2000);
                   }}
-                  className="liquid-btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  className="liquid-btn-primary px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
                 >
                   {copiedUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>{copiedUrl ? 'Copied' : 'Copy'}</span>
@@ -4598,7 +4644,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         setQrConfigDraft((p) => ({ ...p, portalTitle: e.target.value }))
                       }
                       placeholder="Portal Title"
-                      className="liquid-input px-3 py-1.5 rounded-xl text-xs col-span-2"
+                      className="liquid-input px-3 py-1.5 rounded-full text-xs col-span-2"
                     />
                     <input
                       type="text"
@@ -4607,9 +4653,9 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         setQrConfigDraft((p) => ({ ...p, verifiedBadgeText: e.target.value }))
                       }
                       placeholder="Verified Badge Text"
-                      className="liquid-input px-3 py-1.5 rounded-xl text-xs"
+                      className="liquid-input px-3 py-1.5 rounded-full text-xs"
                     />
-                    <label className="flex items-center justify-between gap-2 px-3 py-1 rounded-xl liquid-input text-xs">
+                    <label className="flex items-center justify-between gap-2 px-3 py-1 rounded-full liquid-input text-xs">
                       <span className="text-slate-500 dark:text-slate-400">Badge Color</span>
                       <input
                         type="color"
@@ -4627,7 +4673,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         setQrConfigDraft((p) => ({ ...p, contactPhone: e.target.value }))
                       }
                       placeholder="Direct Sales Phone"
-                      className="liquid-input px-3 py-1.5 rounded-xl text-xs"
+                      className="liquid-input px-3 py-1.5 rounded-full text-xs"
                     />
                     <input
                       type="email"
@@ -4636,7 +4682,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         setQrConfigDraft((p) => ({ ...p, contactEmail: e.target.value }))
                       }
                       placeholder="Direct Sales Email"
-                      className="liquid-input px-3 py-1.5 rounded-xl text-xs"
+                      className="liquid-input px-3 py-1.5 rounded-full text-xs"
                     />
                     <input
                       type="text"
@@ -4645,7 +4691,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         setQrConfigDraft((p) => ({ ...p, contactWhatsApp: e.target.value }))
                       }
                       placeholder="WhatsApp Business # (e.g. +94772489200)"
-                      className="liquid-input px-3 py-1.5 rounded-xl text-xs"
+                      className="liquid-input px-3 py-1.5 rounded-full text-xs"
                     />
                     <LiquidSelect
                       size="xs"
@@ -4735,7 +4781,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         setQrConfigDraft((p) => ({ ...p, announcementBanner: e.target.value }))
                       }
                       placeholder="Top Announcement Banner (e.g. Priority Dispatch Available)"
-                      className="liquid-input px-3 py-1.5 rounded-xl text-xs col-span-2"
+                      className="liquid-input px-3 py-1.5 rounded-full text-xs col-span-2"
                     />
                     <input
                       type="text"
@@ -4744,7 +4790,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         setQrConfigDraft((p) => ({ ...p, customHeroBadge: e.target.value }))
                       }
                       placeholder="Hero Quality Badge (e.g. ISO 9001:2015 Certified)"
-                      className="liquid-input px-3 py-1.5 rounded-xl text-xs col-span-2"
+                      className="liquid-input px-3 py-1.5 rounded-full text-xs col-span-2"
                     />
                     <input
                       type="text"
@@ -4753,7 +4799,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         setQrConfigDraft((p) => ({ ...p, customCtaLabel: e.target.value }))
                       }
                       placeholder="Custom Action Button Label (e.g. Download Spec Sheet)"
-                      className="liquid-input px-3 py-1.5 rounded-xl text-xs"
+                      className="liquid-input px-3 py-1.5 rounded-full text-xs"
                     />
                     <input
                       type="url"
@@ -4762,7 +4808,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         setQrConfigDraft((p) => ({ ...p, customCtaUrl: e.target.value }))
                       }
                       placeholder="Custom Button URL (https://…)"
-                      className="liquid-input px-3 py-1.5 rounded-xl text-xs"
+                      className="liquid-input px-3 py-1.5 rounded-full text-xs"
                     />
                     <input
                       type="text"
@@ -4771,7 +4817,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         setQrConfigDraft((p) => ({ ...p, supportNote: e.target.value }))
                       }
                       placeholder="Portal Footer Support Note"
-                      className="liquid-input px-3 py-1.5 rounded-xl text-xs col-span-2"
+                      className="liquid-input px-3 py-1.5 rounded-full text-xs col-span-2"
                     />
                   </div>
 
@@ -4921,7 +4967,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       await publishAndRenderQr(qrConfigDraft);
                       setQrCustomizeOpen(false);
                     }}
-                    className="liquid-btn-primary w-full py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-60"
+                    className="liquid-btn-primary w-full py-2 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
                     {qrPublishing ? 'Updating Portal…' : 'Save & Republish QR Portal'}
                   </button>
@@ -4965,7 +5011,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               <button
                 type="button"
                 onClick={() => setQrModalOpen(false)}
-                className="px-5 py-2 rounded-xl bg-slate-900 dark:bg-sky-500 text-white text-xs font-semibold cursor-pointer"
+                className="px-5 py-2 rounded-full bg-slate-900 dark:bg-sky-500 text-white text-xs font-semibold cursor-pointer"
               >
                 Done
               </button>
@@ -4996,7 +5042,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 type="button"
                 onClick={() => setGmailModalOpen(false)}
                 aria-label="Close Gmail dialog"
-                className="liquid-btn-ghost w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+                className="liquid-btn-ghost w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -5030,7 +5076,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               <button
                 type="button"
                 onClick={() => setEmailTemplatesOpen(true)}
-                className="liquid-btn-ghost px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                className="liquid-btn-ghost px-3 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
               >
                 <FileText className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                 <span>Manage Templates</span>
@@ -5047,7 +5093,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   value={gmailTo}
                   onChange={(e) => setGmailTo(e.target.value)}
                   placeholder="client@company.com"
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
                 />
               </div>
               <div>
@@ -5058,7 +5104,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   type="text"
                   value={gmailSubject}
                   onChange={(e) => setGmailSubject(e.target.value)}
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
                 />
               </div>
               <div>
@@ -5069,7 +5115,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   rows={5}
                   value={gmailBody}
                   onChange={(e) => setGmailBody(e.target.value)}
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs leading-relaxed"
+                  className="liquid-input w-full px-3.5 py-2 rounded-[24px] text-xs leading-relaxed"
                 />
               </div>
               <div className="p-3 rounded-2xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
@@ -5118,7 +5164,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 <button
                   type="button"
                   onClick={() => setGmailModalOpen(false)}
-                  className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-medium cursor-pointer"
+                  className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -5126,7 +5172,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   type="button"
                   disabled={gmailSending}
                   onClick={() => void handleConfirmSendGmail()}
-                  className="liquid-btn-primary px-5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  className="liquid-btn-primary px-5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <Mail className="w-3.5 h-3.5" />
                   <span>{gmailSending ? 'Sending via Gmail…' : 'Confirm & Send Email'}</span>

@@ -63,7 +63,13 @@ test('evaluateSquircleBevel keeps flat center neutral (128,128) and bends smooth
 test('computeGlassTintVariables scales fill, blur (<=28px), and edge dark smoothly from 0 to 1', () => {
   assert.equal(clampGlassTint(-2), 0);
   assert.equal(clampGlassTint(5), 1);
-  assert.equal(clampGlassTint('bad'), 0.35);
+  assert.equal(clampGlassTint('bad'), 0.25);
+
+  const defaultLight = computeGlassTintVariables(0.25, false);
+  const defaultDark = computeGlassTintVariables(0.25, true);
+  assert.equal(defaultLight['--glass-fill'], 'rgba(255, 255, 255, 0.18)');
+  assert.equal(defaultDark['--glass-fill'], 'rgba(30, 30, 32, 0.35)');
+  assert.equal(defaultLight['--glass-blur'], '20px');
 
   const clearLight = computeGlassTintVariables(0, false);
   const tintedLight = computeGlassTintVariables(1, false);

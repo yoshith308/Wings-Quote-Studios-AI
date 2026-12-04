@@ -23,5 +23,7 @@ test('getDensityCssVariables scales container padding and grid gaps monotonicall
   assert.ok(parseInt(comfortable['--ws-container-pad'], 10) < parseInt(spacious['--ws-container-pad'], 10));
   assert.ok(parseInt(compact['--ws-grid-gap'], 10) < parseInt(comfortable['--ws-grid-gap'], 10));
   assert.ok(parseInt(comfortable['--ws-grid-gap'], 10) < parseInt(spacious['--ws-grid-gap'], 10));
+  assert.equal(compact['--ws-density-duration'], '420ms');
+  assert.ok(comfortable['--ws-density-ease'].includes('cubic-bezier'));
   assert.equal(Object.keys(DENSITY_MODES).length, 3);
 });

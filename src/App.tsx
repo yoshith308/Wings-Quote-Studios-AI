@@ -22,7 +22,11 @@ import type {
   TemplatePreset,
   UserProfile,
 } from './types';
-import { getDensityCssVariables, normalizeDensityMode } from './utils/densityConfig';
+import {
+  DENSITY_MORPH_DURATION_MS,
+  getDensityCssVariables,
+  normalizeDensityMode,
+} from './utils/densityConfig';
 import {
   calculateQuotationTotals,
   createSafeId,
@@ -308,29 +312,53 @@ function WingsAppContent() {
     }
   });
 
-  const [glassOpacity, setGlassOpacity] = useState<number>(() => {
-    try {
-      const saved = parseFloat(localStorage.getItem(GLASS_OPACITY_KEY) || '');
-      if (!Number.isNaN(saved) && saved >= 0.25 && saved <= 0.95) {
-        return Number(saved.toFixed(2));
-      }
-      return 0.54;
-    } catch {
-      return 0.54;
-    }
-  });
-
   const [glassTint, setGlassTint] = useState<number>(() => {
     try {
       const saved = parseFloat(localStorage.getItem(GLASS_TINT_KEY) || '');
       if (!Number.isNaN(saved)) {
         return clampGlassTint(saved);
       }
-      return 0.35;
+      return 0.25;
     } catch {
-      return 0.35;
+      return 0.25;
     }
   });
+
+  const [glassOpacity, setGlassOpacity] = useState<number>(() => {
+    try {
+      const saved = parseFloat(localStorage.getItem(GLASS_OPACITY_KEY) || '');
+      if (!Number.isNaN(saved) && saved >= 0.25 && saved <= 0.95) {
+        return Number(saved.toFixed(2));
+      }
+      return 0.43;
+    } catch {
+      return 0.43;
+    }
+  });
+
+  const handleSetGlassOpacity = (nextOpacity: number) => {
+    const clampedOp = Number(Math.min(0.95, Math.max(0.25, nextOpacity)).toFixed(2));
+    setGlassOpacity(clampedOp);
+    const mappedTint = clampGlassTint((clampedOp - 0.25) / 0.7);
+    setGlassTint(mappedTint);
+    try {
+      localStorage.setItem(GLASS_OPACITY_KEY, clampedOp.toFixed(2));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSetGlassTint = (nextTint: number) => {
+    const clampedT = clampGlassTint(nextTint);
+    setGlassTint(clampedT);
+    const mappedOp = Number((0.25 + clampedT * 0.7).toFixed(2));
+    setGlassOpacity(mappedOp);
+    try {
+      localStorage.setItem(GLASS_OPACITY_KEY, mappedOp.toFixed(2));
+    } catch {
+      // ignore
+    }
+  };
 
   const [densityMode, setDensityMode] = useState<DensityMode>(() => {
     try {
@@ -368,36 +396,7 @@ function WingsAppContent() {
     }
   }, [glassMode]);
 
-  useEffect(() => {
-    const clamped = Math.min(0.95, Math.max(0.25, glassOpacity));
-    const rootStyle = document.documentElement.style;
-    const clampAlpha = (v: number) => Math.min(0.96, Math.max(0.08, v)).toFixed(3);
-    rootStyle.setProperty('--glass-opacity', clamped.toFixed(2));
-    // Light mode precomputed alphas for standard rgba() — 100% production & cross-browser safe
-    rootStyle.setProperty('--glass-alpha-hi', clampAlpha(clamped * 0.96));
-    rootStyle.setProperty('--glass-alpha-mid', clampAlpha(clamped * 0.58));
-    rootStyle.setProperty('--glass-alpha-lo', clampAlpha(clamped * 0.82));
-    rootStyle.setProperty('--glass-alpha-strong-hi', clampAlpha(clamped + 0.16));
-    rootStyle.setProperty('--glass-alpha-strong-mid', clampAlpha(clamped + 0.04));
-    rootStyle.setProperty('--glass-alpha-subtle-hi', clampAlpha(clamped * 0.78));
-    rootStyle.setProperty('--glass-alpha-subtle-lo', clampAlpha(clamped * 0.46));
-    rootStyle.setProperty('--glass-alpha-dock-top', clampAlpha(clamped * 0.88));
-    rootStyle.setProperty('--glass-alpha-dock-mid', clampAlpha(clamped * 0.46));
-    rootStyle.setProperty('--glass-alpha-dock-bot', clampAlpha(clamped * 0.78));
-    // Dark mode precomputed alphas
-    rootStyle.setProperty('--glass-alpha-dark-hi', clampAlpha(clamped * 0.92));
-    rootStyle.setProperty('--glass-alpha-dark-mid', clampAlpha(clamped * 0.68));
-    rootStyle.setProperty('--glass-alpha-dark-strong-hi', clampAlpha(clamped + 0.2));
-    rootStyle.setProperty('--glass-alpha-dark-strong-mid', clampAlpha(clamped + 0.08));
-    rootStyle.setProperty('--glass-alpha-dark-dock-top', clampAlpha(clamped * 0.92));
-    rootStyle.setProperty('--glass-alpha-dark-dock-mid', clampAlpha(clamped * 0.68));
-    try {
-      localStorage.setItem(GLASS_OPACITY_KEY, clamped.toFixed(2));
-    } catch {
-      // ignore
-    }
-  }, [glassOpacity]);
-
+  // Single authoritative iOS 27 Liquid Glass optics synchronization (zero conflicting overwrites)
   useEffect(() => {
     const clamped = clampGlassTint(glassTint);
     const rootStyle = document.documentElement.style;
@@ -469,10 +468,26 @@ function WingsAppContent() {
     };
   }, []);
 
+  const hasMountedDensityRef = useRef(false);
+
   useEffect(() => {
     const normalized = normalizeDensityMode(densityMode);
     const root = document.documentElement;
     const vars = getDensityCssVariables(normalized);
+    let morphTimer: number | undefined;
+
+    if (hasMountedDensityRef.current) {
+      root.classList.remove('ws-density-morphing');
+      // Force single reflow so repeated rapid switches restart the liquid settle cleanly
+      void root.offsetWidth;
+      root.classList.add('ws-density-morphing');
+      morphTimer = window.setTimeout(() => {
+        root.classList.remove('ws-density-morphing');
+      }, DENSITY_MORPH_DURATION_MS + 60);
+    } else {
+      hasMountedDensityRef.current = true;
+    }
+
     (Object.entries(vars) as Array<[string, string]>).forEach(([key, value]) => {
       root.style.setProperty(key, value);
     });
@@ -482,6 +497,12 @@ function WingsAppContent() {
     } catch {
       // ignore
     }
+
+    return () => {
+      if (morphTimer !== undefined) {
+        window.clearTimeout(morphTimer);
+      }
+    };
   }, [densityMode]);
 
   // Onboarding & Auth lifecycle
@@ -1849,6 +1870,8 @@ function WingsAppContent() {
             }
             isPrintPreview={isPrintPreview}
             onTogglePrintPreview={() => setIsPrintPreview((v) => !v)}
+            densityMode={densityMode}
+            onChangeDensityMode={setDensityMode}
             externalModalTrigger={builderModalTrigger}
             onClearModalTrigger={() => setBuilderModalTrigger(null)}
           />
@@ -2023,13 +2046,12 @@ function WingsAppContent() {
             glassMode={glassMode}
             onChangeGlassMode={(mode) => {
               setGlassMode(mode);
-              setGlassOpacity(mode === 'tinted' ? 0.86 : 0.62);
-              setGlassTint(mode === 'tinted' ? 0.85 : 0.25);
+              handleSetGlassTint(mode === 'tinted' ? 0.85 : 0.25);
             }}
             glassOpacity={glassOpacity}
-            onChangeGlassOpacity={setGlassOpacity}
+            onChangeGlassOpacity={handleSetGlassOpacity}
             glassTint={glassTint}
-            onChangeGlassTint={setGlassTint}
+            onChangeGlassTint={handleSetGlassTint}
             densityMode={densityMode}
             onChangeDensityMode={setDensityMode}
             pendingOfflineCount={pendingOfflineCount}

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Sparkles,
   Upload,
@@ -16,6 +16,12 @@ import {
   FileCheck2,
   Layers,
   FileText,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  ChevronDown,
+  Wrench,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type {
   A4SectionId,
@@ -44,6 +50,14 @@ import {
   QR_SECTION_META,
   normalizeSectionOrder,
 } from '../utils/layoutEngine';
+import {
+  getAllAvailableFolders,
+  groupPresetsByFolder,
+  loadCustomFolders,
+  normalizeFolderName,
+  resolvePresetFolder,
+  saveCustomFolders,
+} from '../utils/presetFolders';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidToggleSwitch } from './LiquidToggleSwitch';
 import { LiquidSelect } from './LiquidSelect';
@@ -83,6 +97,12 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<StudioSubTab>('templates');
   const [tagFilter, setTagFilter] = useState<string>('All');
+  const [folderFilter, setFolderFilter] = useState<string>('All');
+  const [customFolders, setCustomFolders] = useState<string[]>(() => loadCustomFolders());
+  const [showNewFolderInput, setShowNewFolderInput] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [movingPresetId, setMovingPresetId] = useState<string | null>(null);
   const [selectedPresetId, setSelectedPresetId] = useState<string>(
     presets[0]?.id || 'preset_wings_official'
   );
@@ -118,6 +138,11 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
   const [savingQrCfg, setSavingQrCfg] = useState(false);
   const [qrSavedNote, setQrSavedNote] = useState<string | null>(null);
 
+  const availableFolders = useMemo(
+    () => getAllAvailableFolders(presets, customFolders),
+    [presets, customFolders]
+  );
+
   const allTags = useMemo(() => {
     const set = new Set<string>(['All', 'Note', 'Official', 'Formal', 'Draft', 'Client-specific', 'Liquid Glass']);
     presets.forEach((p) => p.tags?.forEach((t) => set.add(t)));
@@ -125,14 +150,107 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
   }, [presets]);
 
   const filteredPresets = useMemo(() => {
-    if (tagFilter === 'All') return presets;
-    return presets.filter(
-      (p) =>
+    return presets.filter((p) => {
+      const matchesTag =
+        tagFilter === 'All' ||
         p.tags?.includes(tagFilter) ||
         p.category === tagFilter ||
-        (tagFilter === 'Note' && p.config?.documentMode === 'note')
+        (tagFilter === 'Note' && p.config?.documentMode === 'note');
+      if (!matchesTag) return false;
+      if (folderFilter === 'All') return true;
+      return resolvePresetFolder(p).toLowerCase() === folderFilter.toLowerCase();
+    });
+  }, [presets, tagFilter, folderFilter]);
+
+  const folderGroups = useMemo(() => {
+    const allGrouped = groupPresetsByFolder(
+      filteredPresets,
+      folderFilter === 'All' ? customFolders : [],
+      folderFilter === 'All'
     );
-  }, [presets, tagFilter]);
+    if (folderFilter === 'All') return allGrouped;
+    return allGrouped.filter(
+      (g) => g.name.toLowerCase() === folderFilter.toLowerCase()
+    );
+  }, [filteredPresets, customFolders, folderFilter]);
+
+  const allFolderCounts = useMemo(() => {
+    const counts: Record<string, number> = { All: presets.length };
+    for (const folder of availableFolders) {
+      counts[folder] = 0;
+    }
+    for (const preset of presets) {
+      const folder = resolvePresetFolder(preset);
+      counts[folder] = (counts[folder] || 0) + 1;
+    }
+    return counts;
+  }, [presets, availableFolders]);
+
+  const handleCreateCustomFolder = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = normalizeFolderName(newFolderName);
+    if (!cleaned) return;
+    if (!availableFolders.some((f) => f.toLowerCase() === cleaned.toLowerCase())) {
+      const updated = saveCustomFolders([...customFolders, cleaned]);
+      setCustomFolders(updated);
+    }
+    setFolderFilter(cleaned);
+    setCollapsedFolders((prev) => ({ ...prev, [cleaned]: false }));
+    setNewFolderName('');
+    setShowNewFolderInput(false);
+  };
+
+  const handleDeleteCustomFolder = async (folderName: string) => {
+    const updatedCustom = saveCustomFolders(
+      customFolders.filter((f) => f.toLowerCase() !== folderName.toLowerCase())
+    );
+    setCustomFolders(updatedCustom);
+    // Reassign any presets inside this deleted custom folder back to 'Custom'
+    const affected = presets.filter(
+      (p) => resolvePresetFolder(p).toLowerCase() === folderName.toLowerCase()
+    );
+    for (const preset of affected) {
+      await onSavePreset(
+        {
+          ...preset,
+          config: { ...preset.config, folder: 'Custom' },
+          updatedAt: new Date().toISOString(),
+        },
+        false
+      );
+    }
+    if (folderFilter.toLowerCase() === folderName.toLowerCase()) {
+      setFolderFilter('All');
+    }
+  };
+
+  const handleMovePresetToFolder = async (preset: TemplatePreset, targetFolder: string) => {
+    const clean = normalizeFolderName(targetFolder) || 'Custom';
+    if (resolvePresetFolder(preset).toLowerCase() === clean.toLowerCase()) return;
+    setMovingPresetId(preset.id);
+    try {
+      await onSavePreset(
+        {
+          ...preset,
+          config: {
+            ...preset.config,
+            folder: clean,
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        false
+      );
+    } finally {
+      setMovingPresetId(null);
+    }
+  };
+
+  const toggleFolderCollapsed = (folderName: string) => {
+    setCollapsedFolders((prev) => ({
+      ...prev,
+      [folderName]: !prev[folderName],
+    }));
+  };
 
   const handleCreateNotePreset = () => {
     const now = new Date().toISOString();
@@ -178,6 +296,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
         footerDisclaimer: 'Official correspondence issued by Wings Enterprises (Pvt) Ltd.',
         documentTitle: 'OFFICIAL NOTE',
         documentMode: 'note',
+        folder: folderFilter !== 'All' ? folderFilter : 'Custom',
         showCertificateBadge: false,
         certificateBadgeText: '',
         autoArrangeLayout: true,
@@ -328,6 +447,10 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
           footerDisclaimer:
             data.footerDisclaimer || 'Valid for 14 days from date of quotation issuance.',
           documentTitle: 'QUOTATION',
+          folder:
+            /engineer|technical|spec|industrial|proforma/i.test(`${aiPrompt} ${aiStyleHint}`)
+              ? 'Engineering'
+              : 'Custom',
         },
         createdAt: now,
         updatedAt: now,
@@ -489,9 +612,9 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
   };
 
   return (
-    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pb-28 space-y-5">
+    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pb-28 ws-density-stack">
       {/* Studio Top Bar */}
-      <div className="liquid-glass rounded-[28px] p-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="liquid-glass rounded-[30px] ws-density-card flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-display font-bold text-slate-900 dark:text-white">
             A4 Template Presets &amp; Asset Studio
@@ -542,13 +665,13 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
 
       {/* SUB-TAB 1: TEMPLATES LIBRARY + AI GENERATE + EDITOR */}
       {subTab === 'templates' && (
-        <div className="grid lg:grid-cols-12 gap-6 items-start">
-          {/* Left Column: AI Generator + Filter + List / Editor */}
-          <div className="lg:col-span-6 space-y-5">
+        <div className="grid lg:grid-cols-12 ws-density-grid items-start">
+          {/* Left Column: AI Generator + Filter + Folder Groups / Editor */}
+          <div className="lg:col-span-6 ws-density-stack">
             {/* AI Generate Preset Box */}
             <form
               onSubmit={handleGenerateAiPreset}
-              className="liquid-glass rounded-[26px] p-5 space-y-3"
+              className="liquid-glass rounded-[28px] ws-density-card space-y-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -578,12 +701,12 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                   value={aiPrompt}
                   onChange={(e) => setAiPrompt(e.target.value)}
                   placeholder="Describe your layout (e.g. Deep ocean blue industrial glove export quote with geometric bottom wave)…"
-                  className="liquid-input flex-1 px-3.5 py-2 rounded-xl text-xs"
+                  className="liquid-input flex-1 px-4 py-2 rounded-full text-xs"
                 />
                 <button
                   type="submit"
                   disabled={aiGenerating}
-                  className="liquid-btn-primary px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  className="liquid-btn-primary px-5 py-2 rounded-full text-xs font-semibold whitespace-nowrap cursor-pointer disabled:opacity-60"
                 >
                   {aiGenerating ? 'Designing…' : 'Generate'}
                 </button>
@@ -606,7 +729,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setEditingPreset(null)}
-                    className="liquid-btn-ghost p-2 rounded-xl cursor-pointer"
+                    className="liquid-btn-ghost p-2 rounded-full cursor-pointer"
                     aria-label="Close preset editor"
                   >
                     <X className="w-4 h-4" />
@@ -625,7 +748,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                         onChange={(e) =>
                           setEditingPreset((p) => (p ? { ...p, name: e.target.value } : null))
                         }
-                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+                        className="liquid-input w-full px-3 py-2 rounded-full text-xs"
                       />
                     </div>
                     <div>
@@ -638,10 +761,26 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                         onChange={(e) =>
                           setEditingPreset((p) => (p ? { ...p, category: e.target.value } : null))
                         }
-                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+                        className="liquid-input w-full px-3.5 py-2 rounded-full text-xs"
                       />
                     </div>
                     <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Preset Folder
+                      </label>
+                      <LiquidSelect
+                        ariaLabel="Preset Folder"
+                        size="sm"
+                        className="w-full"
+                        value={resolvePresetFolder(editingPreset)}
+                        onChange={(val) => updateEditConfig({ folder: val })}
+                        options={availableFolders.map((folderName) => ({
+                          value: folderName,
+                          label: folderName,
+                        }))}
+                      />
+                    </div>
+                    <div className="col-span-2">
                       <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
                         Header Style
                       </label>
@@ -675,7 +814,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                             p ? { ...p, accentColor: e.target.value } : null
                           )
                         }
-                        className="w-full h-9 rounded-xl cursor-pointer bg-transparent"
+                        className="w-full h-9 rounded-full cursor-pointer bg-transparent"
                       />
                     </div>
                     <div>
@@ -690,7 +829,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                             p ? { ...p, secondaryColor: e.target.value } : null
                           )
                         }
-                        className="w-full h-9 rounded-xl cursor-pointer bg-transparent"
+                        className="w-full h-9 rounded-full cursor-pointer bg-transparent"
                       />
                     </div>
                     <div>
@@ -741,7 +880,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                         value={editingPreset.config.documentTitle || ''}
                         onChange={(e) => updateEditConfig({ documentTitle: e.target.value })}
                         placeholder="QUOTATION, INVOICE, or OFFICIAL NOTICE"
-                        className="liquid-input w-full px-3 py-2 rounded-xl text-xs"
+                        className="liquid-input w-full px-3 py-2 rounded-full text-xs"
                       />
                     </div>
                     <div>
@@ -855,7 +994,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                         type="color"
                         value={editingPreset.config.paperBgColor || '#ffffff'}
                         onChange={(e) => updateEditConfig({ paperBgColor: e.target.value })}
-                        className="w-full h-8 rounded-xl cursor-pointer bg-transparent"
+                        className="w-full h-8 rounded-full cursor-pointer bg-transparent"
                       />
                     </div>
                     <div>
@@ -866,7 +1005,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                         type="color"
                         value={editingPreset.config.textColorOverride || '#0f172a'}
                         onChange={(e) => updateEditConfig({ textColorOverride: e.target.value })}
-                        className="w-full h-8 rounded-xl cursor-pointer bg-transparent"
+                        className="w-full h-8 rounded-full cursor-pointer bg-transparent"
                       />
                     </div>
                   </div>
@@ -906,7 +1045,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                           updateEditConfig({ certificateBadgeText: e.target.value })
                         }
                         placeholder="Leave blank to hide badge (e.g. ISO 9001:2015 Certified)"
-                        className="liquid-input w-full px-3 py-1.5 rounded-xl text-xs"
+                        className="liquid-input w-full px-3 py-1.5 rounded-full text-xs"
                       />
                     )}
                   </div>
@@ -926,7 +1065,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                               p ? { ...p, tags: p.tags.filter((t) => t !== tag) } : null
                             )
                           }
-                          className="text-[11px] px-2.5 py-1 rounded-lg bg-sky-500/12 text-sky-800 dark:text-sky-200 flex items-center gap-1 cursor-pointer"
+                          className="text-[11px] px-2.5 py-1 rounded-full bg-sky-500/12 text-sky-800 dark:text-sky-200 flex items-center gap-1 cursor-pointer"
                         >
                           <span>{tag}</span>
                           <X className="w-3 h-3" />
@@ -939,7 +1078,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                         value={newTagText}
                         onChange={(e) => setNewTagText(e.target.value)}
                         placeholder="Add tag (e.g. Note, Formal, Draft, Client-specific)"
-                        className="liquid-input flex-1 px-3 py-1.5 rounded-xl text-xs"
+                        className="liquid-input flex-1 px-3 py-1.5 rounded-full text-xs"
                       />
                       <button
                         type="button"
@@ -951,7 +1090,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                           );
                           setNewTagText('');
                         }}
-                        className="liquid-btn-ghost px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer"
+                        className="liquid-btn-ghost px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer"
                       >
                         Add Tag
                       </button>
@@ -995,7 +1134,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                     ).map(([key, label]) => (
                       <div
                         key={key}
-                        className="px-3 py-2 rounded-xl bg-white/40 dark:bg-slate-900/35 border border-white/65 dark:border-sky-200/10"
+                        className="px-3 py-2 rounded-[22px] bg-white/40 dark:bg-slate-900/35 border border-white/65 dark:border-sky-200/10"
                       >
                         <LiquidToggleSwitch
                           size="sm"
@@ -1015,20 +1154,20 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
 
                   {/* Custom QR URL inside Preset */}
                   {editingPreset.config.showQrCodeFooter && (
-                    <div className="space-y-2 p-3 rounded-xl bg-sky-500/8 border border-sky-500/20">
+                    <div className="space-y-2 p-3 rounded-[24px] bg-sky-500/8 border border-sky-500/20">
                       <input
                         type="text"
                         value={editingPreset.config.qrLabel}
                         onChange={(e) => updateEditConfig({ qrLabel: e.target.value })}
                         placeholder="QR Caption (e.g. Scan for Live Quote)"
-                        className="liquid-input w-full px-3 py-1.5 rounded-xl text-xs"
+                        className="liquid-input w-full px-3 py-1.5 rounded-full text-xs"
                       />
                       <input
                         type="url"
                         value={editingPreset.config.customQrUrl}
                         onChange={(e) => updateEditConfig({ customQrUrl: e.target.value })}
                         placeholder="Optional custom QR target URL (blank = auto quote link)"
-                        className="liquid-input w-full px-3 py-1.5 rounded-xl text-xs"
+                        className="liquid-input w-full px-3 py-1.5 rounded-full text-xs"
                       />
                     </div>
                   )}
@@ -1162,7 +1301,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                     type="button"
                     disabled={savingPreset}
                     onClick={() => void handleSaveEdited(true)}
-                    className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                    className="liquid-btn-ghost px-3.5 py-2 rounded-full text-xs font-semibold cursor-pointer"
                   >
                     Save as New Copy
                   </button>
@@ -1170,23 +1309,141 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                     type="button"
                     disabled={savingPreset}
                     onClick={() => void handleSaveEdited(false)}
-                    className="liquid-btn-primary px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                    className="liquid-btn-primary px-5 py-2 rounded-full text-xs font-semibold cursor-pointer"
                   >
                     {savingPreset ? 'Saving…' : 'Save Preset Changes'}
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="space-y-4">
-                {/* Tag Filter Bar + Quick New Note Template CTA */}
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              <div className="ws-density-stack">
+                {/* Categorized Folder Filter Bar + New Folder Creator */}
+                <div
+                  data-testid="preset-folder-bar"
+                  className="liquid-glass rounded-[28px] ws-density-card space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <FolderOpen className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                      <h2 className="text-xs font-display font-bold text-slate-900 dark:text-white">
+                        Preset Folders
+                      </h2>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                        {availableFolders.length} folders · {presets.length} presets
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="create-folder-btn"
+                        onClick={() => setShowNewFolderInput((v) => !v)}
+                        className="liquid-btn-ghost px-3 py-1.5 rounded-full text-xs font-semibold text-sky-700 dark:text-sky-300 flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <FolderPlus className="w-3.5 h-3.5" />
+                        <span>New Folder</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCreateNotePreset}
+                        className="liquid-btn-ghost px-3 py-1.5 rounded-full text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>+ Note Preset</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Folder Pill Switcher */}
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {(['All', ...availableFolders] as string[]).map((folderName) => {
+                      const active = folderFilter.toLowerCase() === folderName.toLowerCase();
+                      const count = allFolderCounts[folderName] ?? 0;
+                      const FolderIcon =
+                        folderName === 'Engineering'
+                          ? Wrench
+                          : folderName === 'Custom'
+                            ? SlidersHorizontal
+                            : folderName === 'A4 Standard'
+                              ? Layers
+                              : Folder;
+                      return (
+                        <button
+                          key={folderName}
+                          type="button"
+                          data-testid={`preset-folder-tab-${folderName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+                          onClick={() => setFolderFilter(folderName)}
+                          className={`relative px-3.5 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-all ${
+                            active
+                              ? 'liquid-btn-primary text-white shadow-sm'
+                              : 'liquid-btn-ghost text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          <FolderIcon className="w-3.5 h-3.5 shrink-0" />
+                          <span>{folderName === 'All' ? 'All Folders' : folderName}</span>
+                          <span
+                            className={`text-[10.5px] font-mono-num ${
+                              active ? 'text-white/90' : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Inline New Custom Folder Creator */}
+                  <AnimatePresence initial={false}>
+                    {showNewFolderInput && (
+                      <motion.form
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        exit={{ opacity: 0, height: 0 }}
+                        transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                        onSubmit={handleCreateCustomFolder}
+                        className="overflow-hidden"
+                      >
+                        <div className="pt-2 flex items-center gap-2">
+                          <input
+                            type="text"
+                            data-testid="new-folder-name-input"
+                            value={newFolderName}
+                            onChange={(e) => setNewFolderName(e.target.value)}
+                            placeholder="Folder name (e.g. Export Tenders, Client VIP, ISO QA)…"
+                            className="liquid-input flex-1 px-4 py-2 rounded-full text-xs"
+                          />
+                          <button
+                            type="submit"
+                            data-testid="confirm-create-folder-btn"
+                            className="liquid-btn-primary px-4 py-2 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Create Folder
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowNewFolderInput(false);
+                              setNewFolderName('');
+                            }}
+                            className="liquid-btn-ghost p-2 rounded-full cursor-pointer"
+                            aria-label="Cancel folder creation"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </motion.form>
+                    )}
+                  </AnimatePresence>
+
+                  {/* Secondary Tag Filter Strip */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto pt-1 border-t border-slate-900/10 dark:border-sky-200/10">
+                    <Tag className="w-3.5 h-3.5 text-slate-400 shrink-0 mr-0.5" />
                     {allTags.map((tag) => (
                       <button
                         key={tag}
                         type="button"
                         onClick={() => setTagFilter(tag)}
-                        className={`px-2.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        className={`px-3 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                           tagFilter === tag
                             ? 'bg-sky-600 text-white shadow-sm'
                             : 'liquid-btn-ghost text-slate-600 dark:text-slate-300'
@@ -1196,87 +1453,198 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                       </button>
                     ))}
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleCreateNotePreset}
-                    className="liquid-btn-ghost px-3 py-1.5 rounded-full text-xs font-semibold text-sky-700 dark:text-sky-300 flex items-center gap-1.5 cursor-pointer shrink-0"
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>+ New Note Preset</span>
-                  </button>
                 </div>
 
-                {/* Preset Cards */}
-                <div className="space-y-3">
-                  {filteredPresets.map((preset) => {
-                    const isSelected = activePreviewPreset?.id === preset.id;
+                {/* Categorized Collapsible Preset Folder Groups */}
+                <div data-testid="preset-folder-groups" className="ws-density-stack">
+                  {folderGroups.map((group) => {
+                    const isCollapsed = Boolean(collapsedFolders[group.name]);
+                    const GroupIcon =
+                      group.name === 'Engineering'
+                        ? Wrench
+                        : group.name === 'Custom'
+                          ? SlidersHorizontal
+                          : group.name === 'A4 Standard'
+                            ? Layers
+                            : isCollapsed
+                              ? Folder
+                              : FolderOpen;
+
                     return (
                       <div
-                        key={preset.id}
-                        className={`liquid-glass rounded-[22px] p-4 transition-all ${
-                          isSelected ? 'ring-2 ring-sky-500/60' : ''
-                        }`}
+                        key={group.id}
+                        data-testid={`preset-folder-group-${group.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+                        className="liquid-glass rounded-[28px] overflow-hidden"
                       >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className="w-3 h-3 rounded-full shrink-0"
-                                style={{ backgroundColor: preset.accentColor }}
-                              />
-                              <h3 className="text-sm font-display font-bold text-slate-900 dark:text-white truncate">
-                                {preset.name}
-                              </h3>
-                              {preset.isOfficial && (
-                                <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-300">
-                                  · Official
+                        {/* Folder Accordion Header */}
+                        <div className="px-4 py-3.5 flex items-center justify-between gap-3 border-b border-slate-900/8 dark:border-sky-200/12">
+                          <button
+                            type="button"
+                            onClick={() => toggleFolderCollapsed(group.name)}
+                            className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer group"
+                          >
+                            <span className="w-9 h-9 rounded-full bg-sky-500/15 dark:bg-sky-400/15 border border-sky-500/20 flex items-center justify-center text-sky-700 dark:text-sky-300 shrink-0 transition-transform group-hover:scale-105">
+                              <GroupIcon className="w-4 h-4" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <h3 className="text-sm font-display font-bold text-slate-900 dark:text-white truncate">
+                                  {group.name}
+                                </h3>
+                                <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
+                                  · {group.presets.length}{' '}
+                                  {group.presets.length === 1 ? 'preset' : 'presets'}
                                 </span>
-                              )}
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                {group.description}
+                              </p>
                             </div>
-                            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                              {preset.category} ·{' '}
-                              {(preset.tags || []).join(' / ') || 'Standard'}
-                            </p>
-                          </div>
+                          </button>
 
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedPresetId(preset.id)}
-                              title="Preview template"
-                              aria-label={`Preview ${preset.name}`}
-                              className="liquid-btn-ghost p-2 rounded-xl cursor-pointer"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => startEditPreset(preset)}
-                              title="Edit preset"
-                              aria-label={`Edit ${preset.name}`}
-                              className="liquid-btn-ghost p-2 rounded-xl cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onApplyPresetToBuilder(preset.id)}
-                              className="liquid-btn-primary px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
-                            >
-                              Use
-                            </button>
-                            {!preset.isOfficial && (
+                            {!group.isSystem && (
                               <button
                                 type="button"
-                                onClick={() => void onDeletePreset(preset.id)}
-                                aria-label={`Delete ${preset.name}`}
-                                className="liquid-btn-ghost p-2 rounded-xl text-red-600 cursor-pointer"
+                                onClick={() => void handleDeleteCustomFolder(group.name)}
+                                title={`Remove "${group.name}" folder (presets move to Custom)`}
+                                aria-label={`Delete folder ${group.name}`}
+                                className="liquid-btn-ghost p-2 rounded-full text-red-600 cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => toggleFolderCollapsed(group.name)}
+                              aria-label={isCollapsed ? `Expand ${group.name}` : `Collapse ${group.name}`}
+                              className="liquid-btn-ghost p-2 rounded-full cursor-pointer"
+                            >
+                              <ChevronDown
+                                className={`w-4 h-4 transition-transform duration-300 ${
+                                  isCollapsed ? '-rotate-90' : 'rotate-0'
+                                }`}
+                              />
+                            </button>
                           </div>
                         </div>
+
+                        {/* Folder Contents */}
+                        <AnimatePresence initial={false}>
+                          {!isCollapsed && (
+                            <motion.div
+                              initial={{ opacity: 0, height: 0 }}
+                              animate={{ opacity: 1, height: 'auto' }}
+                              exit={{ opacity: 0, height: 0 }}
+                              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                              className="overflow-hidden"
+                            >
+                              <div className="ws-density-card space-y-2.5">
+                                {group.presets.length === 0 ? (
+                                  <div className="py-5 px-4 rounded-[22px] bg-white/30 dark:bg-white/5 border border-dashed border-slate-900/12 dark:border-sky-200/15 text-center text-xs text-slate-500 dark:text-slate-400">
+                                    No presets in <span className="font-semibold">{group.name}</span>{' '}
+                                    yet. Move any preset here using its folder menu or create a new
+                                    preset.
+                                  </div>
+                                ) : (
+                                  group.presets.map((preset) => {
+                                    const isSelected = activePreviewPreset?.id === preset.id;
+                                    const currentFolder = resolvePresetFolder(preset);
+                                    return (
+                                      <div
+                                        key={preset.id}
+                                        data-testid={`preset-card-${preset.id}`}
+                                        className={`rounded-[24px] p-3.5 transition-all bg-white/45 dark:bg-white/[0.06] border ${
+                                          isSelected
+                                            ? 'border-sky-500/70 ring-2 ring-sky-500/35 shadow-[0_6px_18px_rgba(2,132,199,0.14)]'
+                                            : 'border-slate-900/8 dark:border-white/10 hover:bg-white/65 dark:hover:bg-white/10'
+                                        }`}
+                                      >
+                                        <div className="flex items-start justify-between gap-3">
+                                          <div className="min-w-0 flex-1">
+                                            <div className="flex items-center gap-2">
+                                              <span
+                                                className="w-3 h-3 rounded-full shrink-0"
+                                                style={{ backgroundColor: preset.accentColor }}
+                                              />
+                                              <h4 className="text-sm font-display font-bold text-slate-900 dark:text-white truncate">
+                                                {preset.name}
+                                              </h4>
+                                              {preset.isOfficial && (
+                                                <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 shrink-0">
+                                                  · Official
+                                                </span>
+                                              )}
+                                            </div>
+                                            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 truncate">
+                                              {preset.category} ·{' '}
+                                              {(preset.tags || []).join(' / ') || 'Standard'}
+                                            </p>
+                                          </div>
+
+                                          <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                                            <div className="w-[126px]">
+                                              <LiquidSelect
+                                                ariaLabel={`Move ${preset.name} to folder`}
+                                                size="xs"
+                                                align="right"
+                                                minMenuWidth={155}
+                                                disabled={movingPresetId === preset.id}
+                                                value={currentFolder}
+                                                onChange={(targetFolder) =>
+                                                  void handleMovePresetToFolder(preset, targetFolder)
+                                                }
+                                                options={availableFolders.map((f) => ({
+                                                  value: f,
+                                                  label: f,
+                                                }))}
+                                              />
+                                            </div>
+                                            <button
+                                              type="button"
+                                              onClick={() => setSelectedPresetId(preset.id)}
+                                              title="Preview template"
+                                              aria-label={`Preview ${preset.name}`}
+                                              className="liquid-btn-ghost p-2 rounded-full cursor-pointer"
+                                            >
+                                              <Eye className="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => startEditPreset(preset)}
+                                              title="Edit preset"
+                                              aria-label={`Edit ${preset.name}`}
+                                              className="liquid-btn-ghost p-2 rounded-full cursor-pointer"
+                                            >
+                                              <Edit3 className="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => onApplyPresetToBuilder(preset.id)}
+                                              className="liquid-btn-primary px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
+                                            >
+                                              Use
+                                            </button>
+                                            {!preset.isOfficial && (
+                                              <button
+                                                type="button"
+                                                onClick={() => void onDeletePreset(preset.id)}
+                                                aria-label={`Delete ${preset.name}`}
+                                                className="liquid-btn-ghost p-2 rounded-full text-red-600 cursor-pointer"
+                                              >
+                                                <Trash2 className="w-3.5 h-3.5" />
+                                              </button>
+                                            )}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    );
+                                  })
+                                )}
+                              </div>
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
                       </div>
                     );
                   })}
@@ -1376,14 +1744,14 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                       await onSavePreset(letterheadResult.preset, true);
                       onApplyPresetToBuilder(letterheadResult.preset.id);
                     }}
-                    className="liquid-btn-primary flex-1 py-2 px-4 rounded-xl text-xs font-semibold cursor-pointer"
+                    className="liquid-btn-primary flex-1 py-2 px-4 rounded-full text-xs font-semibold cursor-pointer"
                   >
                     Save Preset &amp; Open in Quotation Builder
                   </button>
                   <button
                     type="button"
                     onClick={() => setLetterheadResult(null)}
-                    className="liquid-btn-ghost px-3 py-2 rounded-xl text-xs cursor-pointer"
+                    className="liquid-btn-ghost px-3 py-2 rounded-full text-xs cursor-pointer"
                   >
                     Discard
                   </button>
@@ -1454,7 +1822,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 value={assetName}
                 onChange={(e) => setAssetName(e.target.value)}
                 placeholder="e.g. Wings Gold Watermark"
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-xs"
               />
             </div>
             <div className="w-44">
@@ -1471,7 +1839,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 className="w-full accent-sky-600"
               />
             </div>
-            <label className="liquid-btn-primary px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer">
+            <label className="liquid-btn-primary px-4 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer">
               <Plus className="w-4 h-4" />
               <span>Upload Asset</span>
               <input
@@ -1495,7 +1863,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                   key={asset.id}
                   className="liquid-glass rounded-[22px] p-4 flex flex-col justify-between gap-3"
                 >
-                  <div className="h-28 rounded-xl bg-white border border-slate-200 p-3 flex items-center justify-center overflow-hidden">
+                  <div className="h-28 rounded-[22px] bg-white border border-slate-200 p-3 flex items-center justify-center overflow-hidden">
                     <img
                       src={asset.dataUrl}
                       alt={asset.name}
@@ -1515,7 +1883,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleApplyAssetToEditing(asset)}
-                      className="liquid-btn-primary flex-1 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                      className="liquid-btn-primary flex-1 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
                     >
                       Apply to Preset
                     </button>
@@ -1523,7 +1891,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                       type="button"
                       onClick={() => void onDeleteAsset(asset.id)}
                       aria-label={`Delete asset ${asset.name}`}
-                      className="liquid-btn-ghost p-1.5 rounded-xl text-red-600 cursor-pointer"
+                      className="liquid-btn-ghost p-1.5 rounded-full text-red-600 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -1557,7 +1925,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 type="text"
                 value={qrDraft.portalTitle}
                 onChange={(e) => setQrDraft((p) => ({ ...p, portalTitle: e.target.value }))}
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
               />
             </div>
 
@@ -1569,7 +1937,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 type="text"
                 value={qrDraft.verifiedBadgeText}
                 onChange={(e) => setQrDraft((p) => ({ ...p, verifiedBadgeText: e.target.value }))}
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
               />
             </div>
 
@@ -1581,7 +1949,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 type="color"
                 value={qrDraft.accentColor}
                 onChange={(e) => setQrDraft((p) => ({ ...p, accentColor: e.target.value }))}
-                className="w-full h-10 rounded-xl cursor-pointer bg-transparent"
+                className="w-full h-10 rounded-full cursor-pointer bg-transparent"
               />
             </div>
 
@@ -1593,7 +1961,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 rows={2}
                 value={qrDraft.supportNote}
                 onChange={(e) => setQrDraft((p) => ({ ...p, supportNote: e.target.value }))}
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
+                className="liquid-input w-full px-3.5 py-2 rounded-[24px] text-xs"
               />
             </div>
 
@@ -1605,7 +1973,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 rows={2}
                 value={qrDraft.aiGreeting}
                 onChange={(e) => setQrDraft((p) => ({ ...p, aiGreeting: e.target.value }))}
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
+                className="liquid-input w-full px-3.5 py-2 rounded-[24px] text-xs"
               />
             </div>
 
@@ -1618,7 +1986,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 value={qrDraft.contactWhatsApp || ''}
                 onChange={(e) => setQrDraft((p) => ({ ...p, contactWhatsApp: e.target.value }))}
                 placeholder="+94772489200"
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs font-mono-num"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-xs font-mono-num"
               />
             </div>
 
@@ -1943,7 +2311,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 setQrSavedNote('Saved verification branding to database.');
                 setTimeout(() => setQrSavedNote(null), 3000);
               }}
-              className="liquid-btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+              className="liquid-btn-primary px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer"
             >
               {savingQrCfg ? 'Saving…' : 'Save Portal Customization'}
             </button>
@@ -1976,7 +2344,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 type="button"
                 onClick={() => void handleConfirmSaveAiCandidate(false)}
                 aria-label="Close AI preset preview"
-                className="liquid-btn-ghost w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+                className="liquid-btn-ghost w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2003,14 +2371,14 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               <button
                 type="button"
                 onClick={() => void handleConfirmSaveAiCandidate(false)}
-                className="liquid-btn-ghost px-5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+                className="liquid-btn-ghost px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer"
               >
                 No, Discard Design
               </button>
               <button
                 type="button"
                 onClick={() => void handleConfirmSaveAiCandidate(true)}
-                className="liquid-btn-primary px-6 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer"
+                className="liquid-btn-primary px-6 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer"
               >
                 <Check className="w-4 h-4" />
                 <span>Yes, Save to Templates Tab</span>

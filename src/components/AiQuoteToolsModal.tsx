@@ -397,7 +397,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close AI Quote Tools"
-            className="liquid-btn-ghost w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+            className="liquid-btn-ghost w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -419,7 +419,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
                 setTab(id);
                 setError(null);
               }}
-              className={`py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              className={`py-2.5 px-3 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
                 tab === id ? 'liquid-btn-primary' : 'liquid-btn-ghost'
               }`}
             >
@@ -438,7 +438,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
               <button
                 type="button"
                 onClick={toggleVoiceDictation}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                className={`px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
                   listening
                     ? 'bg-red-600 text-white shadow-lg shadow-red-500/30 animate-pulse'
                     : 'liquid-btn-ghost text-sky-700 dark:text-sky-300'
@@ -460,7 +460,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={() => void runVoiceToQuote()}
-                className="liquid-btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                className="liquid-btn-primary px-5 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
               >
                 {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mic className="w-4 h-4" />}
                 <span>{busy ? 'Parsing Voice…' : 'Convert Voice to Quotation'}</span>
@@ -486,7 +486,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={() => void runCompose()}
-                className="liquid-btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                className="liquid-btn-primary px-5 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
               >
                 {busy ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -512,7 +512,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
               className="liquid-input w-full p-3.5 rounded-2xl text-xs leading-relaxed"
             />
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <label className="liquid-btn-ghost px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2 cursor-pointer">
+              <label className="liquid-btn-ghost px-3.5 py-2 rounded-full text-xs font-medium flex items-center gap-2 cursor-pointer">
                 <Upload className="w-3.5 h-3.5" />
                 <span>{rfqImage ? rfqImage.name : 'Upload RFQ / PO Image'}</span>
                 <input
@@ -527,7 +527,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={() => void runRfqScan()}
-                className="liquid-btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                className="liquid-btn-primary px-5 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
               >
                 {busy ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -551,7 +551,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={() => void runAudit()}
-                className="liquid-btn-primary px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
+                className="liquid-btn-primary px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
               >
                 {busy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -565,19 +565,19 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
             {audit && (
               <div className="space-y-3 rounded-2xl p-4 bg-white/60 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15">
                 <div className="grid grid-cols-3 gap-3 text-center">
-                  <div className="rounded-xl p-3 bg-sky-500/10">
+                  <div className="rounded-[22px] p-3 bg-sky-500/10">
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">Est. Margin</p>
                     <p className="text-lg font-mono-num font-bold text-sky-700 dark:text-sky-300">
                       {audit.estimatedMarginPercent}%
                     </p>
                   </div>
-                  <div className="rounded-xl p-3 bg-amber-500/10">
+                  <div className="rounded-[22px] p-3 bg-amber-500/10">
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">Risk Score</p>
                     <p className="text-lg font-mono-num font-bold text-amber-700 dark:text-amber-300">
                       {audit.riskScore}/100
                     </p>
                   </div>
-                  <div className="rounded-xl p-3 bg-emerald-500/10">
+                  <div className="rounded-[22px] p-3 bg-emerald-500/10">
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">Risk Tier</p>
                     <p className="text-lg font-display font-bold text-emerald-700 dark:text-emerald-300">
                       {audit.riskLevel}

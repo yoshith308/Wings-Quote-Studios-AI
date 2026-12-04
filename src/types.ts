@@ -238,6 +238,7 @@ export interface PresetLayoutConfig {
     >
   >;
   documentMode?: DocumentMode;
+  folder?: string;
   textAlignment?: 'left' | 'center' | 'right';
   showCertificateBadge?: boolean;
   certificateBadgeText?: string;

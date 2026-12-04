@@ -27,37 +27,42 @@ export const IOS27_MOTION = {
 
 export const IOS27_BASE_TOKENS: Record<'light' | 'dark', LiquidGlassThemeTokens> = {
   light: {
-    fill: 'rgba(255,255,255,0.14)',
-    blurPx: 18,
-    saturatePct: 170,
-    brightness: 1.06,
-    borderTop: 'rgba(255,255,255,0.75)',
-    borderBottom: 'rgba(255,255,255,0.18)',
-    edgeDark: 'rgba(0,0,0,0.10)',
-    shadow: '0 10px 40px rgba(20,30,60,0.18)',
+    fill: 'rgba(255,255,255,0.18)',
+    blurPx: 20,
+    saturatePct: 180,
+    brightness: 1.04,
+    borderTop: 'rgba(255,255,255,0.72)',
+    borderBottom: 'rgba(255,255,255,0.20)',
+    edgeDark: 'rgba(0,0,0,0.18)',
+    shadow: '0 8px 32px rgba(0,0,0,0.18)',
   },
   dark: {
-    fill: 'rgba(30,32,40,0.28)',
-    blurPx: 22,
-    saturatePct: 160,
-    brightness: 0.95,
-    borderTop: 'rgba(255,255,255,0.40)',
-    borderBottom: 'rgba(255,255,255,0.08)',
-    edgeDark: 'rgba(0,0,0,0.35)',
-    shadow: '0 12px 44px rgba(0,0,0,0.45)',
+    fill: 'rgba(30,30,32,0.35)',
+    blurPx: 20,
+    saturatePct: 180,
+    brightness: 0.96,
+    borderTop: 'rgba(255,255,255,0.42)',
+    borderBottom: 'rgba(255,255,255,0.10)',
+    edgeDark: 'rgba(0,0,0,0.36)',
+    shadow: '0 8px 32px rgba(0,0,0,0.38)',
   },
 };
 
 export function clampGlassTint(raw: unknown): number {
   const n = typeof raw === 'number' ? raw : Number(raw);
-  if (!Number.isFinite(n)) return 0.35;
+  if (!Number.isFinite(n)) return 0.25;
   return Math.round(Math.min(1, Math.max(0, n)) * 100) / 100;
 }
 
 /**
  * Computes all iOS 27 Liquid Glass CSS variables from a single --glass-tint (0..1)
- * slider value and active theme. Keeps blur strictly within 12–24px (light) /
- * 14–26px (dark) — never heavy frosted bathroom glass (>30px).
+ * slider value and active theme. Default (0.25) matches the exact iOS 27 Liquid Glass
+ * material specification:
+ * - Light translucent fill: rgba(255,255,255,0.18)
+ * - Dark translucent fill:  rgba(30,30,32,0.35)
+ * - Backdrop: blur(20px) saturate(180%)
+ * - Outer rim: rgba(0,0,0,0.18), shadow: 0 8px 32px rgba(0,0,0,0.18)
+ * Scales smoothly from ultra-clear (0.0) to heavy frosted tint (1.0).
  */
 export function computeGlassTintVariables(
   tintRaw: number,
@@ -65,22 +70,28 @@ export function computeGlassTintVariables(
 ): Record<string, string> {
   const t = clampGlassTint(tintRaw);
 
-  // Light mode interpolates from ultra-clear (0.10 fill, 14px blur) to tinted (0.68 fill, 24px blur)
-  const lightFillAlpha = Number((0.10 + t * 0.58).toFixed(3));
-  const darkFillAlpha = Number((0.20 + t * 0.56).toFixed(3));
-  const blurPx = isDark
-    ? Math.round(16 + t * 10) // 16px..26px
-    : Math.round(14 + t * 10); // 14px..24px
-  const saturatePct = isDark
-    ? Math.round(175 - t * 25) // 175%..150%
-    : Math.round(180 - t * 25); // 180%..155%
+  // Piece-wise smooth curve anchored cleanly at t=0.25 -> light 0.18 / dark 0.35
+  const lightFillAlpha =
+    t <= 0.25
+      ? Number((0.10 + (t / 0.25) * 0.08).toFixed(3)) // 0.10..0.18
+      : Number((0.18 + ((t - 0.25) / 0.75) * 0.50).toFixed(3)); // 0.18..0.68
+  const darkFillAlpha =
+    t <= 0.25
+      ? Number((0.22 + (t / 0.25) * 0.13).toFixed(3)) // 0.22..0.35
+      : Number((0.35 + ((t - 0.25) / 0.75) * 0.43).toFixed(3)); // 0.35..0.78
+
+  const blurPx =
+    t <= 0.25
+      ? Math.round(16 + (t / 0.25) * 4) // 16px..20px
+      : Math.round(20 + ((t - 0.25) / 0.75) * 6); // 20px..26px
+  const saturatePct = Math.round(188 - t * 28); // ~180% at default t=0.25
   const brightness = isDark
     ? Number((0.98 - t * 0.06).toFixed(2))
-    : Number((1.07 - t * 0.04).toFixed(2));
-  const lightEdgeDarkAlpha = Number((0.08 + t * 0.14).toFixed(3));
-  const darkEdgeDarkAlpha = Number((0.30 + t * 0.22).toFixed(3));
+    : Number((1.05 - t * 0.04).toFixed(2));
+  const lightEdgeDarkAlpha = Number((0.14 + t * 0.12).toFixed(3)); // ~0.17-0.18 at default
+  const darkEdgeDarkAlpha = Number((0.32 + t * 0.20).toFixed(3));
 
-  const clampA = (v: number) => Math.min(0.95, Math.max(0.06, v)).toFixed(3);
+  const clampA = (v: number) => Math.min(0.92, Math.max(0.04, v)).toFixed(3);
 
   return {
     '--glass-tint': t.toFixed(2),
@@ -92,28 +103,34 @@ export function computeGlassTintVariables(
     '--glass-saturate': `${saturatePct}%`,
     '--glass-brightness': `${brightness}`,
     '--glass-fill': isDark
-      ? `rgba(30, 32, 40, ${darkFillAlpha})`
+      ? `rgba(30, 30, 32, ${darkFillAlpha})`
       : `rgba(255, 255, 255, ${lightFillAlpha})`,
+    '--glass-fill-subtle': isDark
+      ? `rgba(30, 30, 32, ${clampA(darkFillAlpha * 0.78)})`
+      : `rgba(255, 255, 255, ${clampA(lightFillAlpha * 0.78)})`,
+    '--glass-fill-strong': isDark
+      ? `rgba(24, 24, 28, ${clampA(darkFillAlpha + 0.22)})`
+      : `rgba(255, 255, 255, ${clampA(lightFillAlpha + 0.26)})`,
     '--glass-edge-dark': isDark
       ? `rgba(0, 0, 0, ${darkEdgeDarkAlpha})`
       : `rgba(0, 0, 0, ${lightEdgeDarkAlpha})`,
-    // Precomputed gradient alphas kept in sync for legacy utility classes
-    '--glass-alpha-hi': clampA(0.18 + t * 0.64),
-    '--glass-alpha-mid': clampA(0.09 + t * 0.52),
-    '--glass-alpha-lo': clampA(0.14 + t * 0.58),
-    '--glass-alpha-strong-hi': clampA(0.46 + t * 0.44),
-    '--glass-alpha-strong-mid': clampA(0.36 + t * 0.44),
-    '--glass-alpha-subtle-hi': clampA(0.14 + t * 0.48),
-    '--glass-alpha-subtle-lo': clampA(0.08 + t * 0.38),
-    '--glass-alpha-dock-top': clampA(0.18 + t * 0.56),
-    '--glass-alpha-dock-mid': clampA(0.10 + t * 0.44),
-    '--glass-alpha-dock-bot': clampA(0.16 + t * 0.52),
-    '--glass-alpha-dark-hi': clampA(0.24 + t * 0.54),
-    '--glass-alpha-dark-mid': clampA(0.18 + t * 0.46),
-    '--glass-alpha-dark-strong-hi': clampA(0.52 + t * 0.36),
-    '--glass-alpha-dark-strong-mid': clampA(0.42 + t * 0.36),
-    '--glass-alpha-dark-dock-top': clampA(0.26 + t * 0.50),
-    '--glass-alpha-dark-dock-mid': clampA(0.20 + t * 0.42),
+    // Synchronized gradient stops kept subtle so surfaces never turn milky opaque
+    '--glass-alpha-hi': clampA(lightFillAlpha * 1.15),
+    '--glass-alpha-mid': clampA(lightFillAlpha * 0.75),
+    '--glass-alpha-lo': clampA(lightFillAlpha * 0.95),
+    '--glass-alpha-strong-hi': clampA(lightFillAlpha + 0.26),
+    '--glass-alpha-strong-mid': clampA(lightFillAlpha + 0.18),
+    '--glass-alpha-subtle-hi': clampA(lightFillAlpha * 0.85),
+    '--glass-alpha-subtle-lo': clampA(lightFillAlpha * 0.55),
+    '--glass-alpha-dock-top': clampA(lightFillAlpha * 1.10),
+    '--glass-alpha-dock-mid': clampA(lightFillAlpha * 0.78),
+    '--glass-alpha-dock-bot': clampA(lightFillAlpha * 0.96),
+    '--glass-alpha-dark-hi': clampA(darkFillAlpha * 1.08),
+    '--glass-alpha-dark-mid': clampA(darkFillAlpha * 0.88),
+    '--glass-alpha-dark-strong-hi': clampA(darkFillAlpha + 0.22),
+    '--glass-alpha-dark-strong-mid': clampA(darkFillAlpha + 0.14),
+    '--glass-alpha-dark-dock-top': clampA(darkFillAlpha * 1.06),
+    '--glass-alpha-dark-dock-mid': clampA(darkFillAlpha * 0.86),
   };
 }
 

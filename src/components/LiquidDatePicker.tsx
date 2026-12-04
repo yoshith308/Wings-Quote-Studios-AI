@@ -459,14 +459,14 @@ export const LiquidDatePicker: React.FC<LiquidDatePickerProps> = ({
                           onClick={() =>
                             applyQuickOffset(opt.daysFromToday, opt.daysFromCompanion)
                           }
-                          className="px-2.5 py-1 rounded-xl text-[11px] font-semibold bg-white/55 dark:bg-white/14 text-slate-800 dark:text-white border border-white/70 dark:border-white/18 hover:bg-white/80 dark:hover:bg-white/22 transition-colors cursor-pointer"
+                          className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-white/55 dark:bg-white/14 text-slate-800 dark:text-white border border-white/70 dark:border-white/18 hover:bg-white/80 dark:hover:bg-white/22 transition-colors cursor-pointer"
                         >
                           {opt.label}
                         </button>
                       ))}
                     </div>
                   ) : (
-                    <span className="px-2.5 py-1 rounded-xl text-[11px] font-mono-num font-semibold bg-white/55 dark:bg-white/14 text-slate-800 dark:text-white border border-white/70 dark:border-white/18">
+                    <span className="px-2.5 py-1 rounded-[22px] text-[11px] font-mono-num font-semibold bg-white/55 dark:bg-white/14 text-slate-800 dark:text-white border border-white/70 dark:border-white/18">
                       {draftIso}
                     </span>
                   )}

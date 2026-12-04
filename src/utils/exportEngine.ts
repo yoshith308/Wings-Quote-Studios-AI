@@ -1,6 +1,7 @@
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import type { ExportOptions, Quotation } from '../types';
+import { sanitizeClonedDocumentForHtml2Canvas } from './colorSanitizer';
 
 const A4_WIDTH_PX = 794;
 const A4_HEIGHT_PX = 1123;
@@ -26,6 +27,8 @@ async function waitForImages(root: HTMLElement): Promise<void> {
 /**
  * Captures a single DOM sheet cleanly into an isolated off-screen 794px A4 stage
  * so CSS preview transforms/scaling never distort exported pixels.
+ * Uses `sanitizeClonedDocumentForHtml2Canvas` inside `onclone` to convert all
+ * Tailwind v4 `oklab()`/`oklch()`/`color-mix()` styles to standard sRGB `rgb()`/`rgba()`.
  */
 async function captureSheetCanvas(
   sheetElement: HTMLElement,
@@ -45,6 +48,7 @@ async function captureSheetCanvas(
   stage.style.top = '0';
   stage.style.width = `${A4_WIDTH_PX}px`;
   stage.style.background = '#ffffff';
+  stage.style.color = '#0f172a';
   stage.style.zIndex = '-1';
   stage.style.pointerEvents = 'none';
 
@@ -78,6 +82,10 @@ async function captureSheetCanvas(
       windowHeight: captureHeight,
       scrollX: 0,
       scrollY: 0,
+      ignoreElements: (el) => el.getAttribute?.('data-export-ignore') === 'true',
+      onclone: (clonedDoc, clonedEl) => {
+        sanitizeClonedDocumentForHtml2Canvas(clonedDoc, clonedEl);
+      },
     });
 
     if (!canvas || canvas.width === 0 || canvas.height === 0) {

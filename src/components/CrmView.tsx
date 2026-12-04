@@ -219,7 +219,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
         <button
           type="button"
           onClick={openCreate}
-          className="liquid-btn-primary px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer"
+          className="liquid-btn-primary px-4 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>Add Client / CRM</span>
@@ -260,7 +260,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                       {sig.quoteNumber}
                     </span>
                     <span
-                      className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-lg ${
+                      className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-[22px] ${
                         sig.urgency === 'high'
                           ? 'bg-red-500/15 text-red-700 dark:text-red-300'
                           : sig.urgency === 'medium'
@@ -286,7 +286,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                   type="button"
                   disabled={draftingId === sig.quotationId}
                   onClick={() => void handleAiFollowUpDraft(sig)}
-                  className="liquid-btn-ghost w-full py-1.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 text-sky-700 dark:text-sky-300 cursor-pointer disabled:opacity-60"
+                  className="liquid-btn-ghost w-full py-1.5 px-3 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 text-sky-700 dark:text-sky-300 cursor-pointer disabled:opacity-60"
                 >
                   {draftingId === sig.quotationId ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -327,7 +327,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
           <button
             type="button"
             onClick={openCreate}
-            className="mt-5 liquid-btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+            className="mt-5 liquid-btn-primary px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer"
           >
             Add First Client
           </button>
@@ -391,7 +391,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onAutoFillQuote(client)}
-                    className="liquid-btn-primary flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="liquid-btn-primary flex-1 py-2 px-3 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <FilePlus2 className="w-3.5 h-3.5" />
                     <span>Auto-Fill Quote</span>
@@ -401,7 +401,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                     onClick={() => void openQrVCard(client)}
                     aria-label={`QR vCard for ${client.businessName}`}
                     title="CRM QR vCard"
-                    className="liquid-btn-ghost p-2 rounded-xl cursor-pointer"
+                    className="liquid-btn-ghost p-2 rounded-full cursor-pointer"
                   >
                     <QrCode className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                   </button>
@@ -409,7 +409,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                     type="button"
                     onClick={() => openEdit(client)}
                     aria-label={`Edit ${client.businessName}`}
-                    className="liquid-btn-ghost p-2 rounded-xl cursor-pointer"
+                    className="liquid-btn-ghost p-2 rounded-full cursor-pointer"
                   >
                     <Edit3 className="w-3.5 h-3.5" />
                   </button>
@@ -417,7 +417,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                     type="button"
                     onClick={() => void onDeleteCustomer(client.id)}
                     aria-label={`Delete ${client.businessName}`}
-                    className="liquid-btn-ghost p-2 rounded-xl text-red-600 cursor-pointer"
+                    className="liquid-btn-ghost p-2 rounded-full text-red-600 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -451,7 +451,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                 type="button"
                 onClick={() => setQrClient(null)}
                 aria-label="Close QR vCard"
-                className="liquid-btn-ghost w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+                className="liquid-btn-ghost w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -490,7 +490,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                 type="button"
                 onClick={() => setFollowUpDraft(null)}
                 aria-label="Close email draft"
-                className="liquid-btn-ghost w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+                className="liquid-btn-ghost w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -507,7 +507,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                   onChange={(e) =>
                     setFollowUpDraft((p) => (p ? { ...p, subject: e.target.value } : null))
                   }
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
                 />
               </div>
               <div>
@@ -520,7 +520,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                   onChange={(e) =>
                     setFollowUpDraft((p) => (p ? { ...p, body: e.target.value } : null))
                   }
-                  className="liquid-input w-full px-3.5 py-2.5 rounded-xl text-xs leading-relaxed"
+                  className="liquid-input w-full px-3.5 py-2.5 rounded-[24px] text-xs leading-relaxed"
                 />
               </div>
             </div>
@@ -528,7 +528,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
             <div className="flex flex-wrap justify-end gap-2.5 pt-2">
               <a
                 href={`mailto:${encodeURIComponent(followUpDraft.signal.customerEmail)}?subject=${encodeURIComponent(followUpDraft.subject)}&body=${encodeURIComponent(followUpDraft.body)}`}
-                className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5"
               >
                 <Mail className="w-3.5 h-3.5" />
                 <span>Open Mail App</span>
@@ -537,7 +537,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                 href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(followUpDraft.signal.customerEmail)}&su=${encodeURIComponent(followUpDraft.subject)}&body=${encodeURIComponent(followUpDraft.body)}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="liquid-btn-primary px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                className="liquid-btn-primary px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>Send via Gmail Web</span>
@@ -567,7 +567,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                 type="button"
                 onClick={() => setModalOpen(false)}
                 aria-label="Close client form"
-                className="liquid-btn-ghost w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+                className="liquid-btn-ghost w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -584,7 +584,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                   value={form.businessName}
                   onChange={(e) => setForm((p) => ({ ...p, businessName: e.target.value }))}
                   placeholder="e.g. Lanka Safety Distributors (Pvt) Ltd"
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
                 />
               </div>
 
@@ -597,7 +597,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                   value={form.contactPerson}
                   onChange={(e) => setForm((p) => ({ ...p, contactPerson: e.target.value }))}
                   placeholder="Procurement Manager"
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
                 />
               </div>
 
@@ -610,7 +610,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                   value={form.email}
                   onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))}
                   placeholder="orders@client.lk"
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
                 />
               </div>
 
@@ -623,7 +623,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                   value={form.phone}
                   onChange={(e) => setForm((p) => ({ ...p, phone: e.target.value }))}
                   placeholder="+94 77 000 0000"
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm font-mono-num"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm font-mono-num"
                 />
               </div>
 
@@ -636,7 +636,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                   value={form.taxNumber}
                   onChange={(e) => setForm((p) => ({ ...p, taxNumber: e.target.value }))}
                   placeholder="VAT-LK-..."
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm font-mono-num"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm font-mono-num"
                 />
               </div>
 
@@ -649,7 +649,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                   value={form.address}
                   onChange={(e) => setForm((p) => ({ ...p, address: e.target.value }))}
                   placeholder="Colombo 03, Western Province, Sri Lanka"
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
                 />
               </div>
 
@@ -662,7 +662,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                   value={form.notes}
                   onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
                   placeholder="Preferred credit terms, delivery warehouse…"
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
+                  className="liquid-input w-full px-3.5 py-2 rounded-[24px] text-xs"
                 />
               </div>
             </div>
@@ -673,14 +673,14 @@ export const CrmView: React.FC<CrmViewProps> = ({
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-medium cursor-pointer"
+                className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="liquid-btn-primary px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-60"
+                className="liquid-btn-primary px-5 py-2 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
                 {saving ? 'Saving…' : editingId ? 'Save Client Changes' : 'Add Client'}
               </button>

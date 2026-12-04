@@ -154,7 +154,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close signature dialog"
-            className="liquid-btn-ghost w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer"
+            className="liquid-btn-ghost w-9 h-9 rounded-full flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -175,7 +175,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
                 key={mode}
                 type="button"
                 onClick={() => setDraft((prev) => ({ ...prev, mode }))}
-                className={`px-3.5 py-2 rounded-xl text-xs font-medium cursor-pointer transition-all ${
+                className={`px-3.5 py-2 rounded-full text-xs font-medium cursor-pointer transition-all ${
                   draft.mode === mode ? 'liquid-btn-primary' : 'liquid-btn-ghost'
                 }`}
               >
@@ -216,7 +216,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
                 <button
                   type="button"
                   onClick={clearCanvas}
-                  className="liquid-btn-ghost px-2.5 py-1.5 rounded-lg text-xs flex items-center gap-1 cursor-pointer"
+                  className="liquid-btn-ghost px-2.5 py-1.5 rounded-full text-xs flex items-center gap-1 cursor-pointer"
                 >
                   <Eraser className="w-3.5 h-3.5" />
                   <span>Clear</span>
@@ -243,13 +243,13 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
                 value={assetName}
                 onChange={(e) => setAssetName(e.target.value)}
                 placeholder="Signature name"
-                className="liquid-input px-3 py-1.5 rounded-xl text-xs flex-1 min-w-[160px]"
+                className="liquid-input px-3 py-1.5 rounded-full text-xs flex-1 min-w-[160px]"
               />
               <button
                 type="button"
                 disabled={!hasStroke && !draft.uploadedDataUrl}
                 onClick={saveToLibrary}
-                className="liquid-btn-ghost px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                className="liquid-btn-ghost px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
               >
                 <BookmarkPlus className="w-3.5 h-3.5" />
                 <span>Save to Asset Library</span>
@@ -258,7 +258,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
                 type="button"
                 disabled={!hasStroke}
                 onClick={downloadDrawnPng}
-                className="liquid-btn-ghost px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                className="liquid-btn-ghost px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Download PNG</span>
@@ -272,7 +272,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
               <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                 Upload Signature PNG
               </p>
-              <label className="mt-2.5 flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-dashed border-sky-500/45 text-xs font-medium text-sky-700 dark:text-sky-300 cursor-pointer hover:bg-sky-500/10 transition-colors">
+              <label className="mt-2.5 flex items-center justify-center gap-2 px-4 py-3 rounded-full border border-dashed border-sky-500/45 text-xs font-medium text-sky-700 dark:text-sky-300 cursor-pointer hover:bg-sky-500/10 transition-colors">
                 <Upload className="w-4 h-4" />
                 <span>Choose Transparent PNG</span>
                 <input
@@ -283,7 +283,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
                 />
               </label>
               {draft.uploadedDataUrl && (
-                <div className="mt-3 p-2 bg-white rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                <div className="mt-3 p-2 bg-white rounded-[22px] border border-slate-200 flex items-center justify-between gap-2">
                   <img
                     src={draft.uploadedDataUrl}
                     alt="Uploaded signature preview"
@@ -322,7 +322,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
                           mode: prev.mode === 'none' ? 'uploaded' : prev.mode,
                         }))
                       }
-                      className="p-2 rounded-xl bg-white border border-slate-200 hover:border-sky-500 transition-colors text-left cursor-pointer"
+                      className="p-2 rounded-full bg-white border border-slate-200 hover:border-sky-500 transition-colors text-left cursor-pointer"
                     >
                       <img
                         src={asset.dataUrl}
@@ -349,7 +349,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
                 type="text"
                 value={draft.signerName}
                 onChange={(e) => setDraft((prev) => ({ ...prev, signerName: e.target.value }))}
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
                 placeholder="Authorized Signatory"
               />
             </div>
@@ -361,7 +361,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
                 type="text"
                 value={draft.signerTitle}
                 onChange={(e) => setDraft((prev) => ({ ...prev, signerTitle: e.target.value }))}
-                className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
                 placeholder="Sales Director · Wings Enterprises"
               />
             </div>
@@ -372,7 +372,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="liquid-btn-ghost px-4 py-2 rounded-xl text-sm font-medium cursor-pointer"
+            className="liquid-btn-ghost px-4 py-2 rounded-full text-sm font-medium cursor-pointer"
           >
             Cancel
           </button>
@@ -382,7 +382,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
               onApply(draft);
               onClose();
             }}
-            className="liquid-btn-primary px-5 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 cursor-pointer"
+            className="liquid-btn-primary px-5 py-2 rounded-full text-sm font-semibold flex items-center gap-2 cursor-pointer"
           >
             <Check className="w-4 h-4" />
             <span>Apply to Quotation</span>

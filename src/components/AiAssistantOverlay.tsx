@@ -117,14 +117,30 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
   const [pickerSearch, setPickerSearch] = useState('');
   const [selectedItemQtys, setSelectedItemQtys] = useState<Record<string, number>>({});
 
-  // Virtual Cursor animation state
+  // Virtual Cursor animation state — anchored at TOP of page when enabled
   const [cursor, setCursor] = useState<VirtualCursorState>({
     visible: false,
     x: 420,
-    y: 260,
+    y: 88,
     label: '',
     clicking: false,
   });
+
+  // Immediately present the glowing AI cursor at the TOP of the page when enabled
+  useEffect(() => {
+    if (open) {
+      const topX = typeof window !== 'undefined' ? Math.round(window.innerWidth * 0.5) : 480;
+      setCursor({
+        visible: true,
+        x: topX,
+        y: 86,
+        label: 'AI Cursor Active · Ready',
+        clicking: false,
+      });
+    } else {
+      setCursor((prev) => ({ ...prev, visible: false, clicking: false }));
+    }
+  }, [open]);
 
   // Voice dictation (MediaRecorder -> /api/ai/transcribe)
   const [recording, setRecording] = useState(false);
@@ -194,8 +210,8 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
 
   const runVirtualCursorSequence = async (actions: CursorAction[]) => {
     if (!actions.length) return;
-    const startX = typeof window !== 'undefined' ? window.innerWidth * 0.55 : 460;
-    const startY = typeof window !== 'undefined' ? window.innerHeight * 0.45 : 320;
+    const startX = typeof window !== 'undefined' ? window.innerWidth * 0.52 : 460;
+    const startY = 88;
     setCursor({ visible: true, x: startX, y: startY, label: 'Initializing cursor…', clicking: false });
 
     for (const action of actions) {
@@ -558,7 +574,10 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
             }}
             className="fixed top-0 left-0 z-[100] pointer-events-none select-none"
           >
-            <div className="relative -translate-x-2 -translate-y-2">
+            <div
+              data-testid="ai-virtual-cursor"
+              className="relative -translate-x-2 -translate-y-2"
+            >
               {/* Click ripple */}
               {cursor.clicking && (
                 <motion.span
@@ -573,7 +592,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                 <MousePointer2 className="w-4 h-4 fill-white" />
               </div>
               {cursor.label && (
-                <div className="mt-2 ml-4 px-3 py-1 rounded-xl bg-slate-900/90 text-white text-[11px] font-medium whitespace-nowrap shadow-lg border border-sky-400/40">
+                <div className="mt-2 ml-4 px-3 py-1 rounded-[22px] bg-slate-900/90 text-white text-[11px] font-medium whitespace-nowrap shadow-lg border border-sky-400/40">
                   {cursor.label}
                 </div>
               )}
@@ -582,16 +601,18 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Floating Liquid Glass AI Operations Drawer */}
+      {/* Top-Anchored Floating Liquid Glass AI Operations Drawer (NEVER anchored to bottom) */}
       <AnimatePresence>
         {open && (
           <motion.aside
-            initial={{ opacity: 0, x: 32, scale: 0.98 }}
-            animate={{ opacity: 1, x: 0, scale: 1 }}
-            exit={{ opacity: 0, x: 32, scale: 0.98 }}
+            data-testid="ai-cursor-drawer"
+            initial={{ opacity: 0, y: -24, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -24, scale: 0.98 }}
             transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
             aria-label="Autonomous AI Assistant"
-            className="fixed top-20 right-4 bottom-24 z-50 w-[min(430px,calc(100vw-2rem))] liquid-glass-strong rounded-[28px] flex flex-col overflow-hidden"
+            style={{ position: 'fixed' }}
+            className="fixed top-[72px] right-4 left-4 sm:left-auto z-[70] sm:w-[440px] max-h-[min(520px,calc(100vh-112px))] liquid-glass-strong rounded-[28px] flex flex-col overflow-hidden"
           >
             {/* Header */}
             <div className="px-4 py-3.5 border-b border-slate-900/10 dark:border-sky-200/15 flex items-center justify-between gap-2 shrink-0">
@@ -614,7 +635,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                   type="button"
                   onClick={() => setHighThinking((v) => !v)}
                   title={highThinking ? 'High Thinking enabled' : 'Enable High Thinking'}
-                  className={`h-8 px-2 rounded-xl text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+                  className={`h-8 px-2 rounded-full text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
                     highThinking
                       ? 'bg-sky-600 text-white'
                       : 'liquid-btn-ghost text-slate-600 dark:text-slate-300'
@@ -629,7 +650,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                   onClick={() => setAutoSpeak((v) => !v)}
                   title={autoSpeak ? 'TTS Voice Feedback On' : 'TTS Voice Feedback Off'}
                   aria-label="Toggle voice feedback"
-                  className={`h-8 w-8 rounded-xl flex items-center justify-center cursor-pointer ${
+                  className={`h-8 w-8 rounded-full flex items-center justify-center cursor-pointer ${
                     autoSpeak
                       ? 'bg-sky-600 text-white'
                       : 'liquid-btn-ghost text-slate-600 dark:text-slate-300'
@@ -642,7 +663,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                   type="button"
                   onClick={toggleLiveVoice}
                   title="Real-time Gemini Live Voice"
-                  className={`h-8 px-2.5 rounded-xl text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
+                  className={`h-8 px-2.5 rounded-full text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
                     liveActive
                       ? 'bg-emerald-600 text-white'
                       : 'liquid-btn-ghost text-sky-800 dark:text-sky-200'
@@ -656,7 +677,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                   type="button"
                   onClick={onClose}
                   aria-label="Close AI Assistant"
-                  className="liquid-btn-ghost h-8 w-8 rounded-xl flex items-center justify-center cursor-pointer"
+                  className="liquid-btn-ghost h-8 w-8 rounded-full flex items-center justify-center cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -686,7 +707,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                   setPickerSearch('');
                   setActivePicker((p) => (p === 'select_crm' ? 'none' : 'select_crm'));
                 }}
-                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                className={`px-2.5 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   activePicker === 'select_crm'
                     ? 'bg-sky-600 text-white'
                     : 'liquid-btn-ghost text-sky-800 dark:text-sky-200'
@@ -701,7 +722,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                   setPickerSearch('');
                   setActivePicker((p) => (p === 'select_items' ? 'none' : 'select_items'));
                 }}
-                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                className={`px-2.5 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   activePicker === 'select_items'
                     ? 'bg-sky-600 text-white'
                     : 'liquid-btn-ghost text-sky-800 dark:text-sky-200'
@@ -718,7 +739,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                     { type: 'save_quote', label: 'Saving Live Quotation' },
                   ])
                 }
-                className="liquid-btn-ghost px-2.5 py-1.5 rounded-xl text-[11px] font-medium whitespace-nowrap cursor-pointer"
+                className="liquid-btn-ghost px-2.5 py-1.5 rounded-full text-[11px] font-medium whitespace-nowrap cursor-pointer"
               >
                 Save Quote
               </button>
@@ -730,7 +751,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                     { type: 'open_qr', label: 'Opening Live QR Modal' },
                   ])
                 }
-                className="liquid-btn-ghost px-2.5 py-1.5 rounded-xl text-[11px] font-medium whitespace-nowrap cursor-pointer"
+                className="liquid-btn-ghost px-2.5 py-1.5 rounded-full text-[11px] font-medium whitespace-nowrap cursor-pointer"
               >
                 Share QR
               </button>
@@ -782,7 +803,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                       value={pickerSearch}
                       onChange={(e) => setPickerSearch(e.target.value)}
                       placeholder="Filter CRM clients…"
-                      className="liquid-input w-full h-8 rounded-xl pl-8 pr-3 text-xs"
+                      className="liquid-input w-full h-8 rounded-full pl-8 pr-3 text-xs"
                     />
                   </div>
 
@@ -797,7 +818,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                           key={c.id}
                           type="button"
                           onClick={() => handlePickCrmClient(c)}
-                          className="w-full text-left p-2.5 rounded-xl bg-sky-50/70 dark:bg-slate-800/75 hover:bg-sky-100/90 dark:hover:bg-sky-900/50 border border-sky-500/15 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                          className="w-full text-left p-2.5 rounded-full bg-sky-50/70 dark:bg-slate-800/75 hover:bg-sky-100/90 dark:hover:bg-sky-900/50 border border-sky-500/15 transition-colors flex items-center justify-between gap-2 cursor-pointer"
                         >
                           <div className="min-w-0">
                             <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
@@ -844,7 +865,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                       value={pickerSearch}
                       onChange={(e) => setPickerSearch(e.target.value)}
                       placeholder="Filter by product name or SKU…"
-                      className="liquid-input w-full h-8 rounded-xl pl-8 pr-3 text-xs"
+                      className="liquid-input w-full h-8 rounded-full pl-8 pr-3 text-xs"
                     />
                   </div>
 
@@ -860,7 +881,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                         return (
                           <div
                             key={item.id}
-                            className={`p-2.5 rounded-xl border transition-colors flex items-center justify-between gap-2 ${
+                            className={`p-2.5 rounded-[22px] border transition-colors flex items-center justify-between gap-2 ${
                               checked
                                 ? 'bg-sky-500/15 border-sky-500/40'
                                 : 'bg-sky-50/60 dark:bg-slate-800/70 border-sky-500/15'
@@ -877,7 +898,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                               className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer"
                             >
                               <span
-                                className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
+                                className={`w-4 h-4 rounded-[22px] border flex items-center justify-center shrink-0 ${
                                   checked
                                     ? 'bg-sky-600 border-sky-600 text-white'
                                     : 'border-slate-400 dark:border-slate-500'
@@ -907,7 +928,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                                   }))
                                 }
                                 aria-label={`Quantity for ${item.name}`}
-                                className="liquid-input w-16 h-7 rounded-lg px-2 text-xs font-mono-num text-right shrink-0"
+                                className="liquid-input w-16 h-7 rounded-full px-2 text-xs font-mono-num text-right shrink-0"
                               />
                             )}
                           </div>
@@ -920,7 +941,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                     <button
                       type="button"
                       onClick={handleInsertPickedItems}
-                      className="mt-2.5 w-full liquid-btn-primary py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      className="mt-2.5 w-full liquid-btn-primary py-2 rounded-full text-xs font-semibold cursor-pointer"
                     >
                       Insert Selected Items via Virtual Cursor
                     </button>
@@ -949,7 +970,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                 type="button"
                 onClick={toggleDictation}
                 aria-label={recording ? 'Stop voice recording' : 'Start voice dictation'}
-                className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 cursor-pointer ${
+                className={`h-10 w-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer ${
                   recording
                     ? 'bg-red-600 text-white animate-pulse'
                     : 'liquid-btn-ghost text-sky-800 dark:text-sky-200'
@@ -963,14 +984,14 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 placeholder="Tell the AI cursor what to build…"
-                className="liquid-input flex-1 h-10 rounded-xl px-3.5 text-xs"
+                className="liquid-input flex-1 h-10 rounded-full px-3.5 text-xs"
               />
 
               <button
                 type="submit"
                 disabled={busy || !input.trim()}
                 aria-label="Send command to AI agent"
-                className="liquid-btn-primary h-10 w-10 rounded-xl flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
+                className="liquid-btn-primary h-10 w-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
               >
                 <Send className="w-4 h-4" />
               </button>

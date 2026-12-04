@@ -1746,7 +1746,7 @@ export const Studio3DView: React.FC<Studio3DViewProps> = ({
                   const pairVal = pricingUnitMode === 'pair' ? val : val * 2;
                   setCustomPriceOverridesLkr((prev) => ({ ...prev, [activeSpec.id]: pairVal }));
                 }}
-                className="w-20 px-2 py-0.5 rounded-lg text-xs font-mono-num font-bold text-right bg-slate-50 dark:bg-slate-800 border border-slate-300/80 dark:border-white/15 text-slate-900 dark:text-white"
+                className="w-20 px-2 py-0.5 rounded-[22px] text-xs font-mono-num font-bold text-right bg-slate-50 dark:bg-slate-800 border border-slate-300/80 dark:border-white/15 text-slate-900 dark:text-white"
               />
               {currency !== 'LKR' && (
                 <span className="text-[10px] font-mono-num font-semibold text-sky-700 dark:text-sky-300">
@@ -1849,7 +1849,7 @@ export const Studio3DView: React.FC<Studio3DViewProps> = ({
                           : 'bg-slate-50/90 dark:bg-slate-800/80 border-slate-200/80 dark:border-white/10 hover:border-sky-300'
                       }`}
                     >
-                      <div className="w-10 h-10 rounded-xl bg-white border border-slate-200/80 overflow-hidden shrink-0 flex items-center justify-center">
+                      <div className="w-10 h-10 rounded-[22px] bg-white border border-slate-200/80 overflow-hidden shrink-0 flex items-center justify-center">
                         <img
                           src={model.referenceImage}
                           alt={model.shortLabel}

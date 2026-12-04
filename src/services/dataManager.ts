@@ -1145,8 +1145,8 @@ export async function publishPublicQuoteSnapshot(
 
   let firestoreSynced = false;
 
-  try {
-    await currentUser.getIdToken(false).catch(() => {});
+  const writePublicDocToFirestore = async (forceRefreshToken: boolean): Promise<boolean> => {
+    await currentUser.getIdToken(forceRefreshToken).catch(() => {});
 
     let ref = doc(db, 'public_quotes', finalShareId);
     let existingSnap = await getDoc(ref);
@@ -1170,31 +1170,39 @@ export async function publishPublicQuoteSnapshot(
       },
     };
 
-    if (!foreignOwnership) {
-      if (existingSnap.exists()) {
-        await updateDoc(ref, {
-          quoteNumber: finalSnapshot.quoteNumber.slice(0, 64),
-          quoteData: stripUndefined(finalSnapshot.quoteData),
-          presetData: stripUndefined(finalSnapshot.presetData),
-          verificationConfig: stripUndefined(finalSnapshot.verificationConfig),
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await setDoc(ref, {
-          shareId: finalShareId,
-          ownerId: activeUid,
-          quoteNumber: finalSnapshot.quoteNumber.slice(0, 64),
-          quoteData: stripUndefined(finalSnapshot.quoteData),
-          presetData: stripUndefined(finalSnapshot.presetData),
-          verificationConfig: stripUndefined(finalSnapshot.verificationConfig),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      firestoreSynced = true;
+    if (foreignOwnership) return false;
+
+    if (existingSnap.exists()) {
+      await updateDoc(ref, {
+        quoteNumber: finalSnapshot.quoteNumber.slice(0, 64),
+        quoteData: stripUndefined(finalSnapshot.quoteData),
+        presetData: stripUndefined(finalSnapshot.presetData),
+        verificationConfig: stripUndefined(finalSnapshot.verificationConfig),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        shareId: finalShareId,
+        ownerId: activeUid,
+        quoteNumber: finalSnapshot.quoteNumber.slice(0, 64),
+        quoteData: stripUndefined(finalSnapshot.quoteData),
+        presetData: stripUndefined(finalSnapshot.presetData),
+        verificationConfig: stripUndefined(finalSnapshot.verificationConfig),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     }
+    return true;
+  };
+
+  try {
+    firestoreSynced = await writePublicDocToFirestore(false);
   } catch {
-    firestoreSynced = false;
+    try {
+      firestoreSynced = await writePublicDocToFirestore(true);
+    } catch {
+      firestoreSynced = false;
+    }
   }
 
   // Always cache locally and mirror to our server so scanning QR works across browsers & devices with zero errors
@@ -1236,7 +1244,7 @@ export async function fetchPublicQuoteSnapshot(
   const fetchServerMirror = async (): Promise<PublicQuoteSnapshot | null> => {
     try {
       const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 3000);
+      const timer = window.setTimeout(() => controller.abort(), 3500);
       const res = await fetch(`/api/public-quotes/${encodeURIComponent(safeId)}`, {
         signal: controller.signal,
         cache: 'no-store',
@@ -1255,7 +1263,7 @@ export async function fetchPublicQuoteSnapshot(
       if (!/^[a-zA-Z0-9_-]{1,128}$/.test(safeId)) return null;
       const fetchPromise = getDoc(doc(db, 'public_quotes', safeId));
       const timeoutPromise = new Promise<null>((resolve) => {
-        window.setTimeout(() => resolve(null), 2600);
+        window.setTimeout(() => resolve(null), 7000);
       });
       const snap = await Promise.race([fetchPromise, timeoutPromise]);
 

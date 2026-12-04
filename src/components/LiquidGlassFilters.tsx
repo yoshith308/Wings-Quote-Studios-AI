@@ -43,8 +43,11 @@ export const LiquidGlassFilters: React.FC = () => {
     const updateMaps = () => {
       const vw = Math.max(320, window.innerWidth || 1280);
       const pillW = Math.min(384, Math.max(192, Math.round(vw * 0.25)));
-      setMapUri(getCachedSquircleDisplacementMap(pillW, 64, 0.18));
-      setCardMapUri(getCachedSquircleDisplacementMap(320, 224, 0.15));
+      const nextPillMap = getCachedSquircleDisplacementMap(pillW, 64, 0.18);
+      const nextCardMap = getCachedSquircleDisplacementMap(320, 224, 0.15);
+      setMapUri(nextPillMap);
+      setCardMapUri(nextCardMap);
+      root.classList.toggle('lg-refract-ready', supported && Boolean(nextPillMap && nextCardMap));
     };
 
     updateMaps();
@@ -60,6 +63,7 @@ export const LiquidGlassFilters: React.FC = () => {
     return () => {
       ro?.disconnect();
       window.removeEventListener('resize', updateMaps);
+      root.classList.remove('lg-refract-ready');
     };
   }, []);
 

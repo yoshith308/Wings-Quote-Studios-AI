@@ -158,7 +158,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 setError(null);
                 setInfoNotice(null);
               }}
-              className={`py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              className={`py-2 rounded-full text-xs font-semibold transition-all cursor-pointer ${
                 mode === 'signin'
                   ? 'liquid-jelly-pill text-slate-950 dark:text-white'
                   : 'text-slate-600 dark:text-slate-300'
@@ -173,7 +173,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 setError(null);
                 setInfoNotice(null);
               }}
-              className={`py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              className={`py-2 rounded-full text-xs font-semibold transition-all cursor-pointer ${
                 mode === 'signup'
                   ? 'liquid-jelly-pill text-slate-950 dark:text-white'
                   : 'text-slate-600 dark:text-slate-300'

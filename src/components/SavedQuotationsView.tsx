@@ -322,7 +322,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
               type="button"
               disabled={bulkExporting}
               onClick={() => void handleBulkPdfExport()}
-              className="liquid-btn-ghost lg-pressable px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+              className="liquid-btn-ghost lg-pressable px-4 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
             >
               <FileDown className="w-4 h-4 text-sky-600 dark:text-sky-400" />
               <span>
@@ -337,7 +337,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
             type="button"
             data-testid="quotes-new-document-btn"
             onClick={() => onNewQuotation(activeWorkspaceMode)}
-            className="liquid-btn-primary lg-pressable px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            className="liquid-btn-primary lg-pressable px-4 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>{activeMeta.newCta}</span>
@@ -395,7 +395,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
               <button
                 type="button"
                 onClick={() => onNewQuotation(activeWorkspaceMode)}
-                className="mt-5 liquid-btn-primary lg-pressable px-5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+                className="mt-5 liquid-btn-primary lg-pressable px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer"
               >
                 {activeMeta.newCta}
               </button>
@@ -528,7 +528,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
                               onClick={() => onOpenQuotation(q)}
                               title="Edit in Builder"
                               aria-label={`Edit ${q.quoteNumber}`}
-                              className="liquid-btn-ghost lg-pressable p-2 rounded-xl cursor-pointer"
+                              className="liquid-btn-ghost lg-pressable p-2 rounded-full cursor-pointer"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
@@ -537,7 +537,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
                               onClick={() => void onDuplicateQuotation(q)}
                               title="Duplicate"
                               aria-label={`Duplicate ${q.quoteNumber}`}
-                              className="liquid-btn-ghost lg-pressable p-2 rounded-xl cursor-pointer"
+                              className="liquid-btn-ghost lg-pressable p-2 rounded-full cursor-pointer"
                             >
                               <Copy className="w-3.5 h-3.5" />
                             </button>
@@ -546,7 +546,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
                               onClick={() => void onShareQr(q)}
                               title="Live QR Share"
                               aria-label={`Open QR link for ${q.quoteNumber}`}
-                              className="liquid-btn-ghost lg-pressable p-2 rounded-xl cursor-pointer"
+                              className="liquid-btn-ghost lg-pressable p-2 rounded-full cursor-pointer"
                             >
                               <QrCode className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                             </button>
@@ -562,7 +562,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
                                       : 'Open Live Public Quotation'
                                 }
                                 aria-label={`Open public portal for ${q.quoteNumber}`}
-                                className="liquid-btn-ghost lg-pressable p-2 rounded-xl cursor-pointer"
+                                className="liquid-btn-ghost lg-pressable p-2 rounded-full cursor-pointer"
                               >
                                 <ExternalLink className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                               </button>
@@ -572,7 +572,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
                               onClick={() => void onDeleteQuotation(q.id)}
                               title="Delete"
                               aria-label={`Delete ${q.quoteNumber}`}
-                              className="liquid-btn-ghost lg-pressable p-2 rounded-xl text-red-600 hover:bg-red-500/10 cursor-pointer"
+                              className="liquid-btn-ghost lg-pressable p-2 rounded-full text-red-600 hover:bg-red-500/10 cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>

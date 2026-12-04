@@ -14,10 +14,12 @@ import {
   Minus,
   AlertTriangle,
   Loader2,
+  RefreshCw,
 } from 'lucide-react';
 import type { CatalogItem } from '../types';
 import { formatMoney } from '../utils/calculations';
 import { hasDuplicateActiveSku, parseCatalogCsv } from '../utils/crmRadar';
+import { generateUniqueSku, loadSkuFormatConfig } from '../utils/skuGenerator';
 import { MagneticGlassCard } from './MagneticGlassCard';
 import { LiquidSelect } from './LiquidSelect';
 
@@ -66,6 +68,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [skuManuallyEdited, setSkuManuallyEdited] = useState(false);
   const [saving, setSaving] = useState(false);
   const [enriching, setEnriching] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -107,15 +110,34 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     return sorted;
   }, [items, showArchived, categoryFilter, lowStockOnly, search, sortBy]);
 
+  const mintUniqueSku = (category?: string) => {
+    const skuCfg = loadSkuFormatConfig();
+    return generateUniqueSku({
+      config: skuCfg,
+      existingSkus: items.map((i) => i.sku),
+      category: category ?? EMPTY_FORM.category,
+    });
+  };
+
   const openCreateModal = () => {
+    const skuCfg = loadSkuFormatConfig();
+    const initialSku = skuCfg.autoGenerateOnCreate
+      ? generateUniqueSku({
+          config: skuCfg,
+          existingSkus: items.map((i) => i.sku),
+          category: EMPTY_FORM.category,
+        })
+      : '';
     setEditingId(undefined);
-    setForm(EMPTY_FORM);
+    setSkuManuallyEdited(false);
+    setForm({ ...EMPTY_FORM, sku: initialSku });
     setFormError(null);
     setModalOpen(true);
   };
 
   const openEditModal = (item: CatalogItem) => {
     setEditingId(item.id);
+    setSkuManuallyEdited(true);
     setForm({
       name: item.name,
       sku: item.sku,
@@ -212,12 +234,23 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     setCsvImporting(true);
     setCsvNotice(null);
     let imported = 0;
+    const skuCfg = loadSkuFormatConfig();
+    const takenSkus = new Set<string>(items.map((i) => i.sku.trim().toUpperCase()).filter(Boolean));
     try {
       for (const row of rows) {
-        if (hasDuplicateActiveSku(items, row.sku)) continue;
+        const rawSku = (row.sku || '').trim();
+        const resolvedSku =
+          rawSku && !takenSkus.has(rawSku.toUpperCase())
+            ? rawSku
+            : generateUniqueSku({
+                config: skuCfg,
+                existingSkus: takenSkus,
+                category: row.category,
+              });
+        takenSkus.add(resolvedSku.toUpperCase());
         await onSaveItem({
           name: row.name,
-          sku: row.sku,
+          sku: resolvedSku,
           category: row.category,
           unitPrice: row.unitPrice,
           unit: row.unit,
@@ -232,7 +265,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         imported += 1;
       }
       setCsvNotice(
-        `Imported ${imported} catalog item(s)${errors.length ? ` (${errors.length} row(s) skipped)` : ''}.`
+        `Imported ${imported} catalog item(s) with unique SKUs${errors.length ? ` (${errors.length} row(s) skipped)` : ''}.`
       );
       if (imported > 0) {
         setTimeout(() => {
@@ -249,13 +282,17 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.name.trim() || !form.sku.trim()) {
-      setFormError('Product name and SKU are required.');
+    const finalSku = form.sku.trim() || mintUniqueSku(form.category);
+    if (!form.name.trim()) {
+      setFormError('Product name is required.');
       return;
     }
-    if (hasDuplicateActiveSku(items, form.sku, editingId)) {
-      setFormError(`An active catalog item with SKU "${form.sku.trim()}" already exists.`);
+    if (hasDuplicateActiveSku(items, finalSku, editingId)) {
+      setFormError(`An active catalog item with SKU "${finalSku}" already exists.`);
       return;
+    }
+    if (finalSku !== form.sku) {
+      setForm((p) => ({ ...p, sku: finalSku }));
     }
     setSaving(true);
     setFormError(null);
@@ -310,7 +347,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               setCsvNotice(null);
               setCsvModalOpen(true);
             }}
-            className="liquid-btn-ghost px-3.5 py-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+            className="liquid-btn-ghost px-3.5 py-2.5 rounded-full text-xs font-medium flex items-center gap-1.5 cursor-pointer"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
             <span>Batch CSV Import</span>
@@ -318,14 +355,14 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           <button
             type="button"
             onClick={() => setShowArchived((v) => !v)}
-            className="liquid-btn-ghost px-3.5 py-2.5 rounded-xl text-xs font-medium cursor-pointer"
+            className="liquid-btn-ghost px-3.5 py-2.5 rounded-full text-xs font-medium cursor-pointer"
           >
             {showArchived ? 'View Active Catalog' : 'View Archived'}
           </button>
           <button
             type="button"
             onClick={openCreateModal}
-            className="liquid-btn-primary px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            className="liquid-btn-primary px-4 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>Add Catalog Item</span>
@@ -403,14 +440,14 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               <button
                 type="button"
                 onClick={openCreateModal}
-                className="liquid-btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+                className="liquid-btn-primary px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer"
               >
                 Add Your First Product
               </button>
               <button
                 type="button"
                 onClick={() => setCsvModalOpen(true)}
-                className="liquid-btn-ghost px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+                className="liquid-btn-ghost px-4 py-2.5 rounded-full text-xs font-semibold cursor-pointer"
               >
                 Batch CSV Import
               </button>
@@ -477,7 +514,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                           type="button"
                           onClick={() => void handleAdjustStock(item, -1)}
                           aria-label={`Decrease stock for ${item.name}`}
-                          className="liquid-btn-ghost w-6 h-6 rounded-lg flex items-center justify-center cursor-pointer"
+                          className="liquid-btn-ghost w-6 h-6 rounded-full flex items-center justify-center cursor-pointer"
                         >
                           <Minus className="w-3 h-3" />
                         </button>
@@ -490,7 +527,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                           type="button"
                           onClick={() => void handleAdjustStock(item, 1)}
                           aria-label={`Increase stock for ${item.name}`}
-                          className="liquid-btn-ghost w-6 h-6 rounded-lg flex items-center justify-center cursor-pointer"
+                          className="liquid-btn-ghost w-6 h-6 rounded-full flex items-center justify-center cursor-pointer"
                         >
                           <Plus className="w-3 h-3" />
                         </button>
@@ -514,7 +551,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onAddToQuotation(item)}
-                        className="liquid-btn-primary flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                        className="liquid-btn-primary flex-1 py-2 px-3 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <ShoppingCart className="w-3.5 h-3.5" />
                         <span>Add to Quote</span>
@@ -523,7 +560,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                         type="button"
                         onClick={() => openEditModal(item)}
                         aria-label={`Edit ${item.name}`}
-                        className="liquid-btn-ghost p-2 rounded-xl cursor-pointer"
+                        className="liquid-btn-ghost p-2 rounded-full cursor-pointer"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
@@ -531,7 +568,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                         type="button"
                         onClick={() => void onSoftDeleteItem(item.id, true)}
                         aria-label={`Archive ${item.name}`}
-                        className="liquid-btn-ghost p-2 rounded-xl text-red-600 cursor-pointer"
+                        className="liquid-btn-ghost p-2 rounded-full text-red-600 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -540,7 +577,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     <button
                       type="button"
                       onClick={() => void onSoftDeleteItem(item.id, false)}
-                      className="liquid-btn-ghost w-full py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="liquid-btn-ghost w-full py-2 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       <span>Restore to Active Catalog</span>
@@ -575,7 +612,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   type="button"
                   disabled={enriching}
                   onClick={() => void handleAiEnrichSpecs()}
-                  className="liquid-btn-ghost px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 text-sky-700 dark:text-sky-300 cursor-pointer disabled:opacity-60"
+                  className="liquid-btn-ghost px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 text-sky-700 dark:text-sky-300 cursor-pointer disabled:opacity-60"
                 >
                   {enriching ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -588,7 +625,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   type="button"
                   onClick={() => setModalOpen(false)}
                   aria-label="Close item form"
-                  className="liquid-btn-ghost w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+                  className="liquid-btn-ghost w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -606,21 +643,40 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   value={form.name}
                   onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
                   placeholder="e.g. Heavy-Duty Nitrile Palm Coated Gloves"
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  SKU *
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    SKU * <span className="text-[10px] text-sky-600 dark:text-sky-400">(Auto-Unique)</span>
+                  </label>
+                  <button
+                    type="button"
+                    data-testid="catalog-regenerate-sku-btn"
+                    onClick={() => {
+                      setSkuManuallyEdited(false);
+                      setForm((p) => ({ ...p, sku: mintUniqueSku(p.category) }));
+                    }}
+                    title="Generate a fresh unique SKU code"
+                    className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>New SKU</span>
+                  </button>
+                </div>
                 <input
                   required
                   type="text"
+                  data-testid="catalog-sku-input"
                   value={form.sku}
-                  onChange={(e) => setForm((p) => ({ ...p, sku: e.target.value }))}
-                  placeholder="WE-NIT-400"
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm font-mono-num"
+                  onChange={(e) => {
+                    setSkuManuallyEdited(true);
+                    setForm((p) => ({ ...p, sku: e.target.value }));
+                  }}
+                  placeholder="WINGS-PROD-A7K2-2612"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm font-mono-num"
                 />
               </div>
 
@@ -631,9 +687,21 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 <input
                   type="text"
                   value={form.category}
-                  onChange={(e) => setForm((p) => ({ ...p, category: e.target.value }))}
+                  onChange={(e) => {
+                    const nextCat = e.target.value;
+                    setForm((p) => {
+                      const cfg = loadSkuFormatConfig();
+                      const shouldRefresh =
+                        !editingId && !skuManuallyEdited && /\[CAT\]/i.test(cfg.pattern);
+                      return {
+                        ...p,
+                        category: nextCat,
+                        sku: shouldRefresh ? mintUniqueSku(nextCat) : p.sku,
+                      };
+                    });
+                  }}
                   placeholder="Nitrile Gloves / Knitted / Cotton / PPE"
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
                 />
               </div>
 
@@ -648,7 +716,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   step={1}
                   value={form.unitPrice}
                   onChange={(e) => setForm((p) => ({ ...p, unitPrice: Number(e.target.value) }))}
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm font-mono-num"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm font-mono-num"
                 />
               </div>
 
@@ -661,7 +729,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   value={form.unit}
                   onChange={(e) => setForm((p) => ({ ...p, unit: e.target.value }))}
                   placeholder="Pair / Box / Carton / Kg"
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
                 />
               </div>
 
@@ -674,7 +742,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   value={form.material}
                   onChange={(e) => setForm((p) => ({ ...p, material: e.target.value }))}
                   placeholder="100% Nitrile / 13G Nylon Liner"
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
                 />
               </div>
 
@@ -687,7 +755,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   value={form.weight}
                   onChange={(e) => setForm((p) => ({ ...p, weight: e.target.value }))}
                   placeholder="65g/pair · 6 mil"
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
                 />
               </div>
 
@@ -700,7 +768,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   min={0}
                   value={form.stockLevel}
                   onChange={(e) => setForm((p) => ({ ...p, stockLevel: Number(e.target.value) }))}
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm font-mono-num"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm font-mono-num"
                 />
               </div>
 
@@ -715,7 +783,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   onChange={(e) =>
                     setForm((p) => ({ ...p, reorderPoint: Number(e.target.value) }))
                   }
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-sm font-mono-num"
+                  className="liquid-input w-full px-3.5 py-2 rounded-full text-sm font-mono-num"
                 />
               </div>
 
@@ -728,7 +796,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   value={form.description}
                   onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))}
                   placeholder="EN388 cut level, chemical resistance, carton packing details…"
-                  className="liquid-input w-full px-3.5 py-2 rounded-xl text-xs"
+                  className="liquid-input w-full px-3.5 py-2 rounded-[24px] text-xs"
                 />
               </div>
 
@@ -737,7 +805,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   Product Image
                 </span>
                 <div className="flex items-center gap-3">
-                  <label className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-medium flex items-center gap-2 cursor-pointer">
+                  <label className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-medium flex items-center gap-2 cursor-pointer">
                     <Upload className="w-3.5 h-3.5" />
                     <span>Upload Product Photo</span>
                     <input
@@ -752,7 +820,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                       <img
                         src={form.imageDataUrl}
                         alt="Preview"
-                        className="w-10 h-10 rounded-xl object-cover border border-slate-200"
+                        className="w-10 h-10 rounded-[22px] object-cover border border-slate-200"
                       />
                       <button
                         type="button"
@@ -773,14 +841,14 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-medium cursor-pointer"
+                className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="liquid-btn-primary px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-60"
+                className="liquid-btn-primary px-5 py-2 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
                 {saving ? 'Saving…' : editingId ? 'Save Changes' : 'Add Item to Account'}
               </button>
@@ -812,7 +880,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 type="button"
                 onClick={() => setCsvModalOpen(false)}
                 aria-label="Close CSV import dialog"
-                className="liquid-btn-ghost w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+                className="liquid-btn-ghost w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -833,7 +901,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               <button
                 type="button"
                 onClick={() => setCsvModalOpen(false)}
-                className="liquid-btn-ghost px-4 py-2 rounded-xl text-xs font-medium cursor-pointer"
+                className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
               >
                 Cancel
               </button>
@@ -841,7 +909,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 type="button"
                 disabled={csvImporting}
                 onClick={() => void handleBatchCsvImport()}
-                className="liquid-btn-primary px-5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                className="liquid-btn-primary px-5 py-2 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
               >
                 {csvImporting ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
