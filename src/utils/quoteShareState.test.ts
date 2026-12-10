@@ -8,8 +8,10 @@ import {
   resolveAppRouteLock,
   resolveDocumentMode,
   resolveDynamicQrLabel,
+  resolvePublicShareOrigin,
   resolvePublicUnavailableState,
   resolveStrictPersistentShareId,
+  setVerifiedPublicShareOrigin,
 } from './quoteShareState';
 
 test('resolveStrictPersistentShareId strictly preserves saved shareId across edits', () => {
@@ -57,7 +59,7 @@ test('resolveStrictPersistentShareId generates fresh id only when none exists', 
   assert.equal(generated, 1);
 });
 
-test('resolveAppRouteLock isolates ?quote=, ?invoice=, and ?notice= routes and rejects invalid ids', () => {
+test('resolveAppRouteLock isolates ?quote=, ?invoice=, ?notice= and clean /quote/:id paths and rejects invalid ids', () => {
   assert.deepEqual(resolveAppRouteLock('?quote=share_mx78_abc'), {
     isPublicQuotePortal: true,
     routeKind: 'quote',
@@ -76,6 +78,24 @@ test('resolveAppRouteLock isolates ?quote=, ?invoice=, and ?notice= routes and r
     lockedShareId: 'notice_xyz_901',
   });
 
+  assert.deepEqual(resolveAppRouteLock('', '/quote/share_path_01'), {
+    isPublicQuotePortal: true,
+    routeKind: 'quote',
+    lockedShareId: 'share_path_01',
+  });
+
+  assert.deepEqual(resolveAppRouteLock('', '/invoice/inv_path_02/'), {
+    isPublicQuotePortal: true,
+    routeKind: 'invoice',
+    lockedShareId: 'inv_path_02',
+  });
+
+  assert.deepEqual(resolveAppRouteLock('', '/notice/notice_path_03'), {
+    isPublicQuotePortal: true,
+    routeKind: 'notice',
+    lockedShareId: 'notice_path_03',
+  });
+
   assert.deepEqual(resolveAppRouteLock('?quote=bad/id<>'), {
     isPublicQuotePortal: false,
     routeKind: null,
@@ -89,7 +109,9 @@ test('resolveAppRouteLock isolates ?quote=, ?invoice=, and ?notice= routes and r
   });
 });
 
-test('buildPublicShareUrl generates isolated ?quote=, ?invoice=, and ?notice= URLs', () => {
+test('buildPublicShareUrl generates isolated ?quote=, ?invoice=, and ?notice= URLs without blindly rewriting to dead 404 ais-pre URLs', () => {
+  setVerifiedPublicShareOrigin(null, null);
+
   assert.equal(
     buildPublicShareUrl('https://wings.example/', 'q_1234', 'quotation'),
     'https://wings.example/?quote=q_1234'
@@ -102,25 +124,38 @@ test('buildPublicShareUrl generates isolated ?quote=, ?invoice=, and ?notice= UR
     buildPublicShareUrl('https://wings.example', 'n_5678', 'note'),
     'https://wings.example/?notice=n_5678'
   );
-  // Automatically upgrades private AI Studio ais-dev-* origin to public ais-pre-* shared origin
+
+  // Keeps active ais-dev-* origin by default so unpublished ais-pre-* hosts NEVER cause 404s
+  const devOrigin = 'https://ais-dev-abc123-273248.asia-southeast1.run.app';
+  const preOrigin = 'https://ais-pre-abc123-273248.asia-southeast1.run.app';
+  assert.equal(resolvePublicShareOrigin(devOrigin), devOrigin);
   assert.equal(
-    buildPublicShareUrl(
-      'https://ais-dev-abc123-273248.asia-southeast1.run.app',
-      'q_public_1',
-      'quotation'
-    ),
-    'https://ais-pre-abc123-273248.asia-southeast1.run.app/?quote=q_public_1'
+    buildPublicShareUrl(devOrigin, 'q_public_1', 'quotation'),
+    `${devOrigin}/?quote=q_public_1`
   );
-  // Respects explicit custom public domain override (e.g. Vercel deployment)
+
+  // Upgrades to ais-pre-* ONLY after server reachability probe verifies it is live (2xx/3xx)
+  setVerifiedPublicShareOrigin(devOrigin, preOrigin);
+  assert.equal(resolvePublicShareOrigin(devOrigin), preOrigin);
+  assert.equal(
+    buildPublicShareUrl(devOrigin, 'q_public_1', 'quotation'),
+    `${preOrigin}/?quote=q_public_1`
+  );
+
+  // Explicit custom public domain (e.g. Vercel deployment) always takes precedence
   assert.equal(
     buildPublicShareUrl(
-      'http://localhost:3000',
+      devOrigin,
       'inv_live_2',
       'invoice',
       'https://wings-erp.vercel.app/'
     ),
     'https://wings-erp.vercel.app/?invoice=inv_live_2'
   );
+
+  // Clean up runtime verified state
+  setVerifiedPublicShareOrigin(null, null);
+  assert.equal(resolvePublicShareOrigin(devOrigin), devOrigin);
 });
 
 test('resolveDynamicQrLabel transitions cleanly across Quote, Invoice, and Notice modes', () => {

@@ -14,8 +14,18 @@ import {
   browserLocalPersistence,
   type User,
 } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import {
+  initializeFirestore,
+  getFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  memoryLocalCache,
+  doc,
+  getDocFromServer,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { formatFriendlyFirestoreError } from '../utils/firestoreErrors';
 
 export interface FirebaseConfigValidation {
   valid: boolean;
@@ -71,7 +81,40 @@ export const firebaseConfigStatus = validateFirebaseConfig();
 
 const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+function createResilientFirestore(): Firestore {
+  const databaseId = firebaseConfig.firestoreDatabaseId;
+  // Force HTTPS long-polling so proxied/sandboxed/iframe networks never stall on
+  // buffered WebChannel streams for 10 seconds and drop into offline mode.
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        ignoreUndefinedProperties: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      databaseId
+    );
+  } catch {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalForceLongPolling: true,
+          ignoreUndefinedProperties: true,
+          localCache: memoryLocalCache(),
+        },
+        databaseId
+      );
+    } catch {
+      return getFirestore(app, databaseId);
+    }
+  }
+}
+
+export const db = createResilientFirestore();
 export const auth = getAuth(app);
 
 // Reinforce browserLocalPersistence non-blockingly so signed-in sessions survive reloads
@@ -150,20 +193,7 @@ export function handleFirestoreError(
 }
 
 export function extractFriendlyErrorMessage(error: unknown, fallback: string): string {
-  const raw = error instanceof Error ? error.message : String(error || '');
-  if (!raw) return fallback;
-  try {
-    const parsed = JSON.parse(raw) as { error?: string; operationType?: string; path?: string };
-    if (parsed?.error) {
-      if (parsed.error.toLowerCase().includes('permission')) {
-        return `Permission denied while syncing ${parsed.path || 'workspace'}. Please sign out and sign in with Google again.`;
-      }
-      return parsed.error;
-    }
-  } catch {
-    // Not structured JSON
-  }
-  return raw;
+  return formatFriendlyFirestoreError(error, fallback);
 }
 
 export function formatFirebaseAuthError(error: unknown): string {

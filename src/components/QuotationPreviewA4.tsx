@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import QRCode from 'qrcode';
 import {
   DndContext,
   closestCenter,
@@ -20,6 +19,7 @@ import type {
   ElementTransform,
   PdfBrandingConfig,
   PresetLayoutConfig,
+  QrLogoBrandingStyle,
   Quotation,
   TemplatePreset,
 } from '../types';
@@ -34,6 +34,10 @@ import {
 } from '../utils/defaultPresets';
 import { amountToWords } from '../utils/publicQuoteNormalizer';
 import {
+  computeAuthenticityFingerprint,
+  renderBrandedQrDataUrl,
+} from '../utils/qrCodeGenerator';
+import {
   A4_SECTION_META,
   DEFAULT_A4_SECTION_ORDER,
   DEFAULT_SECTION_LABELS,
@@ -45,9 +49,18 @@ import {
   reorderSectionList,
 } from '../utils/layoutEngine';
 import {
+  formatItemQtyUnitDisplay,
+  resolveDefaultStatusRibbonText,
+  resolveItemVisibility,
+  resolveNoticeTypographyClasses,
+  resolveTextAlignmentClass,
+  shouldShowHeaderCurrency,
+} from '../utils/workspaceCustomization';
+import {
   buildPublicShareUrl,
   resolveDocumentMode,
   resolveDynamicQrLabel,
+  subscribePublicShareOriginChanges,
 } from '../utils/quoteShareState';
 import {
   computeAutoLayoutMetrics,
@@ -62,6 +75,9 @@ interface QuotationPreviewA4Props {
   preset: TemplatePreset;
   pdfBranding: PdfBrandingConfig;
   publicShareUrl?: string;
+  qrDarkColor?: string;
+  qrErrorCorrectionLevel?: 'M' | 'Q' | 'H';
+  qrLogoStyle?: QrLogoBrandingStyle;
   forceShowThumbnails?: boolean;
   elementId?: string;
   interactiveDragMode?: boolean;
@@ -276,6 +292,9 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
   preset,
   pdfBranding,
   publicShareUrl,
+  qrDarkColor = '#0369a1',
+  qrErrorCorrectionLevel = 'Q',
+  qrLogoStyle = 'classic',
   forceShowThumbnails,
   elementId = 'quotation-a4-preview',
   interactiveDragMode = false,
@@ -285,6 +304,10 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
   onReorderSections,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const authenticityFingerprint = useMemo(
+    () => computeAuthenticityFingerprint(quotation, quotation.publicShareId || quotation.id),
+    [quotation]
+  );
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } })
@@ -355,13 +378,22 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
   const isNoteMode = activeDocumentMode === 'note';
   const isInvoiceMode = activeDocumentMode === 'invoice';
 
+  const [originVersion, setOriginVersion] = useState(0);
+  useEffect(() => {
+    return subscribePublicShareOriginChanges(() => {
+      setOriginVersion((v) => v + 1);
+    });
+  }, []);
+
   const qrTargetUrl = useMemo(() => {
+    void originVersion;
     if (mergedConfig.customQrUrl?.trim()) return mergedConfig.customQrUrl.trim();
     if (publicShareUrl) return publicShareUrl;
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const shareId = quotation.publicShareId || quotation.id;
     return buildPublicShareUrl(origin, shareId, activeDocumentMode);
   }, [
+    originVersion,
     mergedConfig.customQrUrl,
     publicShareUrl,
     quotation.publicShareId,
@@ -369,20 +401,31 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
     activeDocumentMode,
   ]);
 
+  const effectiveQrLogoUrl =
+    mergedConfig.logoUrl || pdfBranding.defaultLogoUrl || OFFICIAL_WINGS_LOGO_PATH;
+  const effectiveQrMonogram = (
+    quotation.payload.companyName ||
+    pdfBranding.companyName ||
+    'W'
+  )
+    .trim()
+    .slice(0, 2);
+
   useEffect(() => {
     if (!mergedConfig.showQrCodeFooter) {
       setQrDataUrl('');
       return;
     }
     let active = true;
-    QRCode.toDataURL(qrTargetUrl, {
-      width: 240,
-      margin: 1,
-      color: {
-        dark: '#0369a1',
-        light: '#ffffff',
-      },
-      errorCorrectionLevel: 'M',
+    renderBrandedQrDataUrl({
+      url: qrTargetUrl,
+      width: 280,
+      darkColor: qrDarkColor || '#0369a1',
+      lightColor: '#ffffff',
+      errorCorrectionLevel: qrErrorCorrectionLevel || 'Q',
+      logoStyle: qrLogoStyle,
+      logoUrl: effectiveQrLogoUrl,
+      monogram: effectiveQrMonogram,
     })
       .then((url) => {
         if (active) setQrDataUrl(url);
@@ -393,7 +436,15 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
     return () => {
       active = false;
     };
-  }, [mergedConfig.showQrCodeFooter, qrTargetUrl]);
+  }, [
+    mergedConfig.showQrCodeFooter,
+    qrTargetUrl,
+    qrDarkColor,
+    qrErrorCorrectionLevel,
+    qrLogoStyle,
+    effectiveQrLogoUrl,
+    effectiveQrMonogram,
+  ]);
 
   const accent = mergedConfig.accentColorOverride || preset.accentColor || '#0284c7';
   const secondary = mergedConfig.secondaryColorOverride || preset.secondaryColor || '#0c4a6e';
@@ -470,8 +521,29 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
     (sig.mode === 'uploaded' || sig.mode === 'both') && Boolean(sig.uploadedDataUrl);
   const paperFrameStyle = mergedConfig.paperFrameStyle || 'none';
   const cornerStyle = mergedConfig.cornerStyle || 'rounded';
-  const showItemNumbers = mergedConfig.showItemNumbers !== false;
-  const showSkuColumn = mergedConfig.showSkuColumn !== false;
+  const itemVis = resolveItemVisibility(
+    { ...mergedConfig, showProductThumbnails: showThumbnails },
+    activeDocumentMode
+  );
+  const textAlignClass = resolveTextAlignmentClass(mergedConfig.textAlignment);
+  const noticeTypo = resolveNoticeTypographyClasses(
+    mergedConfig.noticeLineSpacing || 'comfortable',
+    mergedConfig.layoutDensity || 'balanced'
+  );
+  const showCompanyContact = mergedConfig.showCompanyContactHeader !== false;
+  const showClientBlock = mergedConfig.showClientAddressBlock !== false;
+  const showSpecsRow = mergedConfig.showCommercialSpecsRow !== false;
+  const showNotesBlock = mergedConfig.showNotesBlock !== false;
+  const showNoticeRecipient = mergedConfig.showNoticeRecipientBlock !== false;
+  const noticeSubjectStyle = mergedConfig.noticeSubjectStyle || 'accent-left';
+  const noticeCategoryBadge = (mergedConfig.noticeCategoryBadge || '').trim();
+  const noticeItemsLayout = mergedConfig.noticeItemsLayout || 'cards';
+  const invoiceStamp = mergedConfig.invoicePaymentStamp || 'none';
+  const showHeaderCurrency = shouldShowHeaderCurrency(
+    activeDocumentMode,
+    itemVis,
+    quotation.payload.lineItems.length
+  );
   const cardRadiusClass =
     cornerStyle === 'sharp' ? 'rounded-none' : cornerStyle === 'pill-headers' ? 'rounded-2xl' : 'rounded-xl';
   const bankDetails = quotation.payload.bankDetails;
@@ -703,7 +775,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                   >
                     {companyName}
                   </h1>
-                  {companyAddress && (
+                  {showCompanyContact && companyAddress && (
                     <p
                       className={`mt-1 leading-snug ${
                         mergedConfig.headerBannerStyle === 'top-band'
@@ -715,16 +787,18 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                       {companyAddress}
                     </p>
                   )}
-                  <p
-                    className={`mt-1 ${
-                      mergedConfig.headerBannerStyle === 'top-band'
-                        ? 'text-sky-100/90'
-                        : 'text-slate-600'
-                    }`}
-                    style={{ fontSize: `${11 * tScale}px` }}
-                  >
-                    {[companyPhone, companyEmail].filter(Boolean).join('  ·  ')}
-                  </p>
+                  {showCompanyContact && (companyPhone || companyEmail) && (
+                    <p
+                      className={`mt-1 ${
+                        mergedConfig.headerBannerStyle === 'top-band'
+                          ? 'text-sky-100/90'
+                          : 'text-slate-600'
+                      }`}
+                      style={{ fontSize: `${11 * tScale}px` }}
+                    >
+                      {[companyPhone, companyEmail].filter(Boolean).join('  ·  ')}
+                    </p>
+                  )}
                   {mergedConfig.showCompanyTaxDetails &&
                     mergedConfig.showVatNumber &&
                     quotation.payload.vatEnabled &&
@@ -744,18 +818,39 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
               </div>
 
               <div className="text-right shrink-0">
-                <div
-                  className="font-display font-bold tracking-tight"
-                  style={{
-                    fontSize: `${24 * tScale}px`,
-                    color: mergedConfig.headerBannerStyle === 'top-band' ? '#7dd3fc' : accent,
-                  }}
-                >
-                  {isInvoiceMode
-                    ? quotation.payload.title || 'INVOICE'
-                    : isNoteMode
-                      ? quotation.payload.title || 'OFFICIAL NOTICE'
-                      : quotation.payload.title || mergedConfig.documentTitle || 'QUOTATION'}
+                <div className="flex items-center justify-end gap-2">
+                  {isInvoiceMode && invoiceStamp !== 'none' && (
+                    <span
+                      data-testid="a4-invoice-payment-stamp"
+                      className={`px-2 py-0.5 rounded-md border-2 font-mono-num font-extrabold uppercase tracking-widest ${
+                        invoiceStamp === 'PAID'
+                          ? 'border-emerald-600 text-emerald-700 bg-emerald-50/90'
+                          : invoiceStamp === 'OVERDUE'
+                            ? 'border-rose-600 text-rose-700 bg-rose-50/90'
+                            : invoiceStamp === 'PARTIAL'
+                              ? 'border-amber-600 text-amber-800 bg-amber-50/90'
+                              : invoiceStamp === 'PROFORMA'
+                                ? 'border-sky-600 text-sky-700 bg-sky-50/90'
+                                : 'border-slate-600 text-slate-700 bg-slate-100/90'
+                      }`}
+                      style={{ fontSize: `${10 * tScale}px` }}
+                    >
+                      {invoiceStamp}
+                    </span>
+                  )}
+                  <div
+                    className="font-display font-bold tracking-tight"
+                    style={{
+                      fontSize: `${24 * tScale}px`,
+                      color: mergedConfig.headerBannerStyle === 'top-band' ? '#7dd3fc' : accent,
+                    }}
+                  >
+                    {isInvoiceMode
+                      ? quotation.payload.title || 'INVOICE'
+                      : isNoteMode
+                        ? quotation.payload.title || 'OFFICIAL NOTICE'
+                        : quotation.payload.title || mergedConfig.documentTitle || 'QUOTATION'}
+                  </div>
                 </div>
                 <div
                   className={`mt-2 space-y-0.5 font-mono-num ${
@@ -776,15 +871,26 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                         <span>{quotation.payload.issueDate}</span>
                       </p>
                       {quotation.payload.showDueDateOnInvoice !== false && (
-                        <p>
-                          <span className="opacity-70">Due Date: </span>
+                        <p
+                          data-testid="a4-invoice-due-date"
+                          className={
+                            mergedConfig.showInvoiceDueHighlight
+                              ? 'inline-block mt-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 font-semibold'
+                              : ''
+                          }
+                        >
+                          <span className={mergedConfig.showInvoiceDueHighlight ? '' : 'opacity-70'}>
+                            Due Date:{' '}
+                          </span>
                           <span>{quotation.payload.invoiceDueDate || quotation.payload.validUntil}</span>
                         </p>
                       )}
-                      <p>
-                        <span className="opacity-70">Currency: </span>
-                        <span className="font-semibold">{quotation.currency}</span>
-                      </p>
+                      {showHeaderCurrency && (
+                        <p>
+                          <span className="opacity-70">Currency: </span>
+                          <span className="font-semibold">{quotation.currency}</span>
+                        </p>
+                      )}
                     </>
                   ) : isNoteMode ? (
                     <>
@@ -798,7 +904,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                         <span className="opacity-70">Notice Date: </span>
                         <span>{quotation.payload.issueDate}</span>
                       </p>
-                      {quotation.payload.lineItems.length > 0 && (
+                      {showHeaderCurrency && (
                         <p>
                           <span className="opacity-70">Currency: </span>
                           <span className="font-semibold">{quotation.currency}</span>
@@ -815,14 +921,37 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                         <span className="opacity-70">Date: </span>
                         <span>{quotation.payload.issueDate}</span>
                       </p>
-                      <p>
-                        <span className="opacity-70">Valid Until: </span>
+                      <p
+                        data-testid="a4-quote-validity-badge"
+                        className={
+                          mergedConfig.showQuoteValidityBadge
+                            ? 'inline-block mt-1 px-2 py-0.5 rounded-md border font-semibold'
+                            : ''
+                        }
+                        style={
+                          mergedConfig.showQuoteValidityBadge
+                            ? {
+                                backgroundColor: `${accent}18`,
+                                borderColor: `${accent}66`,
+                                color:
+                                  mergedConfig.headerBannerStyle === 'top-band'
+                                    ? '#e0f2fe'
+                                    : secondary,
+                              }
+                            : undefined
+                        }
+                      >
+                        <span className={mergedConfig.showQuoteValidityBadge ? '' : 'opacity-70'}>
+                          Valid Until:{' '}
+                        </span>
                         <span>{quotation.payload.validUntil}</span>
                       </p>
-                      <p>
-                        <span className="opacity-70">Currency: </span>
-                        <span className="font-semibold">{quotation.currency}</span>
-                      </p>
+                      {showHeaderCurrency && (
+                        <p>
+                          <span className="opacity-70">Currency: </span>
+                          <span className="font-semibold">{quotation.currency}</span>
+                        </p>
+                      )}
                     </>
                   )}
                 </div>
@@ -832,6 +961,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
         );
 
       case 'client':
+        if (!showClientBlock) return null;
         return (
           <div
             className={`grid grid-cols-2 gap-6 mb-5 p-4 ${cardRadiusClass} bg-slate-50/90 border border-slate-200/80`}
@@ -891,7 +1021,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
         );
 
       case 'specs':
-        if (metadataBadges.length === 0) return null;
+        if (!showSpecsRow || metadataBadges.length === 0) return null;
         return (
           <div className="grid grid-cols-3 gap-2.5 mb-5">
             {metadataBadges.map((badge, i) => (
@@ -919,11 +1049,27 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
       case 'items':
         return renderItemsTable(quotation.payload.lineItems, 0);
 
-      case 'totals':
+      case 'totals': {
+        const hasNotes = showNotesBlock && Boolean(quotation.payload.notes);
+        const hasTerms =
+          mergedConfig.showPaymentTerms &&
+          Boolean(quotation.payload.paymentTerms || mergedConfig.paymentTerms);
+        const hasPreparedBy =
+          mergedConfig.showPreparedBy &&
+          Boolean(quotation.payload.preparedByName || quotation.payload.preparedByPhone);
+
+        if (!itemVis.showFinancialSummary && !hasNotes && !hasTerms && !hasPreparedBy) {
+          return null;
+        }
+
         return (
           <div className="grid grid-cols-12 gap-6 items-start mb-5">
-            <div className="col-span-7 space-y-3">
-              {quotation.payload.notes && (
+            <div
+              className={`${
+                itemVis.showFinancialSummary ? 'col-span-7' : hasPreparedBy ? 'col-span-8' : 'col-span-12'
+              } space-y-3`}
+            >
+              {hasNotes && (
                 <div className={`p-3.5 ${cardRadiusClass} bg-slate-50 border border-slate-200/80`}>
                   <p
                     className="font-semibold mb-1"
@@ -940,92 +1086,100 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                 </div>
               )}
 
-              {mergedConfig.showPaymentTerms &&
-                (quotation.payload.paymentTerms || mergedConfig.paymentTerms) && (
-                  <div className={`p-3.5 ${cardRadiusClass} bg-slate-50 border border-slate-200/80`}>
-                    <p
-                      className="font-semibold mb-1"
-                      style={{ color: accent, fontSize: `${11 * tScale}px` }}
-                    >
-                      {labels.paymentTerms}
-                    </p>
-                    <p
-                      className="text-slate-600 leading-relaxed"
-                      style={{ fontSize: `${11 * tScale}px` }}
-                    >
-                      {quotation.payload.paymentTerms || mergedConfig.paymentTerms}
-                    </p>
-                  </div>
-                )}
-            </div>
-
-            <div className="col-span-5 space-y-2.5">
-              <div className={`${cardRadiusClass} border border-slate-200 overflow-hidden bg-white`}>
-                <div className="p-4 space-y-2" style={{ fontSize: `${12 * tScale}px` }}>
-                  <div className="flex justify-between text-slate-600">
-                    <span>{labels.subtotal}</span>
-                    <span className="font-mono-num font-medium" style={{ color: inkColor }}>
-                      {formatMoney(totals.subtotalDisplay, quotation.currency)}
-                    </span>
-                  </div>
-                  {totals.globalDiscountDisplay > 0 && (
-                    <div className="flex justify-between text-slate-600">
-                      <span>Global Discount ({quotation.payload.globalDiscountPercent}%)</span>
-                      <span className="font-mono-num text-emerald-700">
-                        -{formatMoney(totals.globalDiscountDisplay, quotation.currency)}
-                      </span>
-                    </div>
-                  )}
-                  {quotation.payload.vatEnabled && (
-                    <div className="flex justify-between text-slate-600">
-                      <span>VAT / Tax ({quotation.payload.taxRatePercent}%)</span>
-                      <span className="font-mono-num" style={{ color: inkColor }}>
-                        {formatMoney(totals.taxAmountDisplay, quotation.currency)}
-                      </span>
-                    </div>
-                  )}
-                  {totals.freightDisplay > 0 && (
-                    <div className="flex justify-between text-slate-600">
-                      <span>Freight &amp; Logistics</span>
-                      <span className="font-mono-num" style={{ color: inkColor }}>
-                        {formatMoney(totals.freightDisplay, quotation.currency)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-                <div
-                  className="px-4 py-3 text-white flex items-center justify-between"
-                  style={{ backgroundColor: accent }}
-                >
-                  <span className="font-semibold" style={{ fontSize: `${12 * tScale}px` }}>
-                    {labels.netTotal} ({quotation.currency})
-                  </span>
-                  <span className="font-mono-num font-bold" style={{ fontSize: `${16 * tScale}px` }}>
-                    {formatMoney(totals.grandTotalDisplay, quotation.currency)}
-                  </span>
-                </div>
-              </div>
-
-              {mergedConfig.showTotalInWords && (
-                <div
-                  data-testid="a4-amount-in-words"
-                  className={`px-3.5 py-2 ${cardRadiusClass} bg-slate-50 border border-slate-200/80 text-slate-700 leading-snug`}
-                  style={{ fontSize: `${10.5 * tScale}px` }}
-                >
-                  <span
-                    className="font-semibold uppercase tracking-wider block mb-0.5"
-                    style={{ color: accent, fontSize: `${9.5 * tScale}px` }}
+              {hasTerms && (
+                <div className={`p-3.5 ${cardRadiusClass} bg-slate-50 border border-slate-200/80`}>
+                  <p
+                    className="font-semibold mb-1"
+                    style={{ color: accent, fontSize: `${11 * tScale}px` }}
                   >
-                    {labels.amountInWords}
-                  </span>
-                  <span className="italic">
-                    {amountToWords(totals.grandTotalDisplay, quotation.currency)}
-                  </span>
+                    {labels.paymentTerms}
+                  </p>
+                  <p
+                    className="text-slate-600 leading-relaxed"
+                    style={{ fontSize: `${11 * tScale}px` }}
+                  >
+                    {quotation.payload.paymentTerms || mergedConfig.paymentTerms}
+                  </p>
                 </div>
               )}
+            </div>
 
-              {mergedConfig.showPreparedBy &&
-                (quotation.payload.preparedByName || quotation.payload.preparedByPhone) && (
+            {(itemVis.showFinancialSummary || hasPreparedBy) && (
+              <div
+                className={`${itemVis.showFinancialSummary ? 'col-span-5' : 'col-span-4'} space-y-2.5`}
+              >
+                {itemVis.showFinancialSummary && (
+                  <>
+                    <div
+                      data-testid="a4-financial-summary-card"
+                      className={`${cardRadiusClass} border border-slate-200 overflow-hidden bg-white`}
+                    >
+                      <div className="p-4 space-y-2" style={{ fontSize: `${12 * tScale}px` }}>
+                        <div className="flex justify-between text-slate-600">
+                          <span>{labels.subtotal}</span>
+                          <span className="font-mono-num font-medium" style={{ color: inkColor }}>
+                            {formatMoney(totals.subtotalDisplay, quotation.currency)}
+                          </span>
+                        </div>
+                        {totals.globalDiscountDisplay > 0 && (
+                          <div className="flex justify-between text-slate-600">
+                            <span>Global Discount ({quotation.payload.globalDiscountPercent}%)</span>
+                            <span className="font-mono-num text-emerald-700">
+                              -{formatMoney(totals.globalDiscountDisplay, quotation.currency)}
+                            </span>
+                          </div>
+                        )}
+                        {quotation.payload.vatEnabled && (
+                          <div className="flex justify-between text-slate-600">
+                            <span>VAT / Tax ({quotation.payload.taxRatePercent}%)</span>
+                            <span className="font-mono-num" style={{ color: inkColor }}>
+                              {formatMoney(totals.taxAmountDisplay, quotation.currency)}
+                            </span>
+                          </div>
+                        )}
+                        {totals.freightDisplay > 0 && (
+                          <div className="flex justify-between text-slate-600">
+                            <span>Freight &amp; Logistics</span>
+                            <span className="font-mono-num" style={{ color: inkColor }}>
+                              {formatMoney(totals.freightDisplay, quotation.currency)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      <div
+                        className="px-4 py-3 text-white flex items-center justify-between"
+                        style={{ backgroundColor: accent }}
+                      >
+                        <span className="font-semibold" style={{ fontSize: `${12 * tScale}px` }}>
+                          {labels.netTotal} ({quotation.currency})
+                        </span>
+                        <span className="font-mono-num font-bold" style={{ fontSize: `${16 * tScale}px` }}>
+                          {formatMoney(totals.grandTotalDisplay, quotation.currency)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {mergedConfig.showTotalInWords && (
+                      <div
+                        data-testid="a4-amount-in-words"
+                        className={`px-3.5 py-2 ${cardRadiusClass} bg-slate-50 border border-slate-200/80 text-slate-700 leading-snug`}
+                        style={{ fontSize: `${10.5 * tScale}px` }}
+                      >
+                        <span
+                          className="font-semibold uppercase tracking-wider block mb-0.5"
+                          style={{ color: accent, fontSize: `${9.5 * tScale}px` }}
+                        >
+                          {labels.amountInWords}
+                        </span>
+                        <span className="italic">
+                          {amountToWords(totals.grandTotalDisplay, quotation.currency)}
+                        </span>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {hasPreparedBy && (
                   <div
                     className={`px-3.5 py-2 ${cardRadiusClass} bg-slate-50 border border-slate-200/80 text-slate-700`}
                     style={{ fontSize: `${10.5 * tScale}px` }}
@@ -1046,9 +1200,11 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                     )}
                   </div>
                 )}
-            </div>
+              </div>
+            )}
           </div>
         );
+      }
 
       case 'bank':
         if (!mergedConfig.showBankDetails || !hasBankContent || !bankDetails) return null;
@@ -1101,88 +1257,114 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
           </div>
         );
 
-      case 'signature':
-        if (!mergedConfig.showSignatureBlock) return null;
+      case 'signature': {
+        const showClientAcceptance =
+          !isInvoiceMode && !isNoteMode && Boolean(mergedConfig.showQuoteAcceptanceBox);
+        if (!mergedConfig.showSignatureBlock && !showClientAcceptance) return null;
         return (
           <div className="pt-4 mb-4 border-t border-slate-200/90 flex items-end justify-between gap-6">
-            <div className="max-w-md flex-1">
-              <p
-                className="font-semibold uppercase tracking-wider mb-1"
-                style={{ color: accent, fontSize: `${9.5 * tScale}px` }}
-              >
-                {labels.authorizedSignature}
-              </p>
-              <div className="min-h-[68px] flex items-end gap-4 pb-2">
-                {(showDrawn || showUploaded) && (
-                  <DraggableOverlayBox
-                    label="Signature"
-                    transform={sigTransform}
-                    enabled={interactiveDragMode}
-                    previewScale={previewScale}
-                    snapGridSize={snapGridSize}
-                    onChange={(next) => onUpdateElementTransform?.('signature', next)}
-                    className="flex items-end gap-3"
-                  >
-                    {showDrawn && (
-                      <img
-                        src={sig.drawnDataUrl}
-                        alt="Digital Signature"
-                        draggable={false}
-                        className="h-14 max-w-[160px] object-contain"
-                      />
-                    )}
-                    {showUploaded && (
-                      <img
-                        src={sig.uploadedDataUrl}
-                        alt="Authorized PNG Signature"
-                        draggable={false}
-                        className="h-14 max-w-[160px] object-contain"
-                      />
-                    )}
-                  </DraggableOverlayBox>
-                )}
+            {mergedConfig.showSignatureBlock && (
+              <div className="max-w-md flex-1">
+                <p
+                  className="font-semibold uppercase tracking-wider mb-1"
+                  style={{ color: accent, fontSize: `${9.5 * tScale}px` }}
+                >
+                  {labels.authorizedSignature}
+                </p>
+                <div className="min-h-[68px] flex items-end gap-4 pb-2">
+                  {(showDrawn || showUploaded) && (
+                    <DraggableOverlayBox
+                      label="Signature"
+                      transform={sigTransform}
+                      enabled={interactiveDragMode}
+                      previewScale={previewScale}
+                      snapGridSize={snapGridSize}
+                      onChange={(next) => onUpdateElementTransform?.('signature', next)}
+                      className="flex items-end gap-3"
+                    >
+                      {showDrawn && (
+                        <img
+                          src={sig.drawnDataUrl}
+                          alt="Digital Signature"
+                          draggable={false}
+                          className="h-14 max-w-[160px] object-contain"
+                        />
+                      )}
+                      {showUploaded && (
+                        <img
+                          src={sig.uploadedDataUrl}
+                          alt="Authorized PNG Signature"
+                          draggable={false}
+                          className="h-14 max-w-[160px] object-contain"
+                        />
+                      )}
+                    </DraggableOverlayBox>
+                  )}
 
-                {mergedConfig.showOfficialSeal && (
-                  <DraggableOverlayBox
-                    label="Company Seal"
-                    transform={sealTransform}
-                    enabled={interactiveDragMode}
-                    previewScale={previewScale}
-                    snapGridSize={snapGridSize}
-                    onChange={(next) => onUpdateElementTransform?.('seal', next)}
-                    className="ml-2 shrink-0 flex items-center justify-center"
-                  >
-                    {mergedConfig.sealImageUrl ? (
-                      <img
-                        src={mergedConfig.sealImageUrl}
-                        alt="Official Company Seal"
-                        referrerPolicy="no-referrer"
-                        draggable={false}
-                        className="h-16 w-16 object-contain"
-                      />
-                    ) : (
-                      <div
-                        className="h-14 w-14 rounded-full border-2 border-dashed flex flex-col items-center justify-center text-[7px] font-bold uppercase tracking-wider text-center leading-tight px-1"
-                        style={{ borderColor: accent, color: secondary }}
-                      >
-                        <span>OFFICIAL</span>
-                        <span>SEAL</span>
-                      </div>
-                    )}
-                  </DraggableOverlayBox>
-                )}
+                  {mergedConfig.showOfficialSeal && (
+                    <DraggableOverlayBox
+                      label="Company Seal"
+                      transform={sealTransform}
+                      enabled={interactiveDragMode}
+                      previewScale={previewScale}
+                      snapGridSize={snapGridSize}
+                      onChange={(next) => onUpdateElementTransform?.('seal', next)}
+                      className="ml-2 shrink-0 flex items-center justify-center"
+                    >
+                      {mergedConfig.sealImageUrl ? (
+                        <img
+                          src={mergedConfig.sealImageUrl}
+                          alt="Official Company Seal"
+                          referrerPolicy="no-referrer"
+                          draggable={false}
+                          className="h-16 w-16 object-contain"
+                        />
+                      ) : (
+                        <div
+                          className="h-14 w-14 rounded-full border-2 border-dashed flex flex-col items-center justify-center text-[7px] font-bold uppercase tracking-wider text-center leading-tight px-1"
+                          style={{ borderColor: accent, color: secondary }}
+                        >
+                          <span>OFFICIAL</span>
+                          <span>SEAL</span>
+                        </div>
+                      )}
+                    </DraggableOverlayBox>
+                  )}
+                </div>
+                <div className="border-t border-slate-400 pt-1.5">
+                  <p className="font-semibold" style={{ color: inkColor, fontSize: `${12 * tScale}px` }}>
+                    {sig.signerName || 'Authorized Signatory'}
+                  </p>
+                  <p className="text-slate-500" style={{ fontSize: `${11 * tScale}px` }}>
+                    {sig.signerTitle || companyName}
+                  </p>
+                </div>
               </div>
-              <div className="border-t border-slate-400 pt-1.5">
-                <p className="font-semibold" style={{ color: inkColor, fontSize: `${12 * tScale}px` }}>
-                  {sig.signerName || 'Authorized Signatory'}
+            )}
+
+            {showClientAcceptance && (
+              <div
+                data-testid="a4-quote-acceptance-box"
+                className={`w-[270px] shrink-0 p-3.5 ${cardRadiusClass} bg-slate-50/90 border border-slate-200/90 text-left`}
+              >
+                <p
+                  className="font-semibold uppercase tracking-wider mb-1"
+                  style={{ color: accent, fontSize: `${9.5 * tScale}px` }}
+                >
+                  CLIENT ACCEPTANCE &amp; PO SIGN-OFF
                 </p>
-                <p className="text-slate-500" style={{ fontSize: `${11 * tScale}px` }}>
-                  {sig.signerTitle || companyName}
+                <p className="text-slate-500 leading-snug mb-6" style={{ fontSize: `${9.5 * tScale}px` }}>
+                  Confirmed &amp; approved as per terms above.
                 </p>
+                <div className="border-t border-slate-400 pt-1.5 flex items-center justify-between gap-2 text-slate-600" style={{ fontSize: `${10 * tScale}px` }}>
+                  <span>Authorized Signature</span>
+                  <span className="font-mono-num">Date / PO #</span>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         );
+      }
 
       case 'footer': {
         const footerText =
@@ -1191,34 +1373,94 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
             mergedConfig.footerDisclaimer ||
             pdfBranding.customFooterText);
         const hasQr = mergedConfig.showQrCodeFooter && Boolean(qrDataUrl);
-        if (!footerText && !hasQr) return null;
+        const showRemittance = isInvoiceMode && Boolean(mergedConfig.showInvoiceRemittanceStrip);
+        if (!footerText && !hasQr && !showRemittance) return null;
 
         return (
-          <div className="flex items-end justify-between gap-6 pt-2">
-            <div className="flex-1 min-w-0">
-              {footerText && (
-                <p
-                  className="text-slate-500 leading-relaxed max-w-lg"
-                  style={{ fontSize: `${10 * tScale}px` }}
-                >
-                  {footerText}
-                </p>
-              )}
-            </div>
+          <div className="space-y-3 pt-2">
+            {(footerText || hasQr) && (
+              <div className="flex items-end justify-between gap-6">
+                <div className="flex-1 min-w-0">
+                  {footerText && (
+                    <p
+                      className="text-slate-500 leading-relaxed max-w-lg"
+                      style={{ fontSize: `${10 * tScale}px` }}
+                    >
+                      {footerText}
+                    </p>
+                  )}
+                </div>
 
-            {hasQr && (
-              <div className="shrink-0 rounded-2xl bg-white border border-slate-200/90 shadow-[0_6px_18px_-6px_rgba(3,105,161,0.22)] px-3 pt-2.5 pb-2 flex flex-col items-center">
-                <img
-                  src={qrDataUrl}
-                  alt={resolveDynamicQrLabel(mergedConfig.qrLabel, activeDocumentMode)}
-                  className="w-24 h-24 object-contain"
-                />
-                <span
-                  data-testid="a4-qr-caption"
-                  className="mt-1 text-[9.5px] font-mono-num text-slate-500 tracking-tight"
+                {hasQr && (
+                  <div
+                    data-testid="a4-qr-code-card"
+                    data-qr-logo-style={qrLogoStyle}
+                    className="shrink-0 rounded-2xl bg-white border border-slate-200/90 shadow-[0_6px_18px_-6px_rgba(3,105,161,0.22)] px-3 pt-2.5 pb-2 flex flex-col items-center"
+                  >
+                    <img
+                      src={qrDataUrl}
+                      alt={resolveDynamicQrLabel(mergedConfig.qrLabel, activeDocumentMode)}
+                      className="w-24 h-24 object-contain"
+                    />
+                    <span
+                      data-testid="a4-qr-caption"
+                      className="mt-1 text-[9.5px] font-semibold text-slate-600 tracking-tight"
+                    >
+                      {resolveDynamicQrLabel(mergedConfig.qrLabel, activeDocumentMode)}
+                    </span>
+                    <span
+                      data-testid="a4-qr-fingerprint"
+                      className="text-[8.5px] font-mono-num text-sky-700/90 tracking-wider"
+                    >
+                      {authenticityFingerprint}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {showRemittance && (
+              <div
+                data-testid="a4-invoice-remittance-strip"
+                className={`mt-2 pt-3 border-t-2 border-dashed border-slate-300 text-left`}
+              >
+                <div
+                  className={`p-3 ${cardRadiusClass} bg-slate-50/90 border border-slate-200/90 flex items-center justify-between gap-4`}
+                  style={{ fontSize: `${10.5 * tScale}px` }}
                 >
-                  {resolveDynamicQrLabel(mergedConfig.qrLabel, activeDocumentMode)}
-                </span>
+                  <div className="space-y-0.5">
+                    <p
+                      className="font-semibold uppercase tracking-wider"
+                      style={{ color: accent, fontSize: `${9.5 * tScale}px` }}
+                    >
+                      REMITTANCE ADVICE SLIP · PLEASE QUOTE REFERENCE ON TRANSFER
+                    </p>
+                    <p className="text-slate-700">
+                      <span className="font-semibold">{quotation.payload.customerName || 'Client'}</span>
+                      {' · '}
+                      <span className="font-mono-num">Invoice #{quotation.quoteNumber}</span>
+                    </p>
+                    {bankDetails?.accountNumber && (
+                      <p className="text-slate-500 font-mono-num">
+                        Payable to: {bankDetails.accountName || companyName} · {bankDetails.bankName}{' '}
+                        ({bankDetails.accountNumber})
+                      </p>
+                    )}
+                  </div>
+                  {itemVis.hasAnyPriceColumn && (
+                    <div className="text-right shrink-0">
+                      <p className="text-slate-500 uppercase tracking-wider" style={{ fontSize: `${9 * tScale}px` }}>
+                        Amount Remitted
+                      </p>
+                      <p
+                        className="font-mono-num font-bold"
+                        style={{ color: secondary, fontSize: `${13.5 * tScale}px` }}
+                      >
+                        {formatMoney(totals.grandTotalDisplay, quotation.currency)}
+                      </p>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -1233,135 +1475,161 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
   const renderItemsTable = (
     itemsSlice: Quotation['payload']['lineItems'],
     startIndex: number
-  ): React.ReactNode => (
-    <div className={`${cardRadiusClass} border border-slate-200 overflow-hidden ${autoLayout.sectionGapClass}`}>
-      <table className="w-full text-left border-collapse">
-        <thead>
-          <tr
-            className="text-white font-semibold"
-            style={{ backgroundColor: tableHeaderBg, fontSize: `${11 * tScale}px` }}
-          >
-            {showItemNumbers && <th className={`${cellPadY} px-3 w-10`}>#</th>}
-            {showThumbnails && <th className={`${cellPadY} px-2 w-14`}>Image</th>}
-            <th className={`${cellPadY} px-3`}>Item &amp; Specification</th>
-            <th className={`${cellPadY} px-3 text-right`}>Qty / Unit</th>
-            <th className={`${cellPadY} px-3 text-right`}>Unit Price</th>
-            {mergedConfig.showDiscountColumn && (
-              <th className={`${cellPadY} px-3 text-right`}>Disc.</th>
-            )}
-            <th className={`${cellPadY} px-3 text-right`}>Amount</th>
-          </tr>
-        </thead>
-        <tbody
-          className="divide-y divide-slate-200/80"
-          style={{ fontSize: `${12 * tScale}px`, color: inkColor }}
-        >
-          {itemsSlice.length === 0 ? (
-            <tr>
-              <td
-                colSpan={
-                  4 +
-                  (showItemNumbers ? 1 : 0) +
-                  (showThumbnails ? 1 : 0) +
-                  (mergedConfig.showDiscountColumn ? 1 : 0)
-                }
-                className="py-8 text-center text-slate-400 italic"
-              >
-                No line items added yet. Select items from your Catalog or add a custom row.
-              </td>
+  ): React.ReactNode => {
+    const qtyUnitHeading =
+      itemVis.showItemQuantity && itemVis.showItemUnit
+        ? 'Qty / Unit'
+        : itemVis.showItemQuantity
+          ? 'Qty'
+          : 'Unit';
+
+    return (
+      <div
+        data-testid="a4-items-table"
+        data-show-price={String(itemVis.showItemUnitPrice)}
+        data-show-qty={String(itemVis.showItemQuantity)}
+        data-show-unit={String(itemVis.showItemUnit)}
+        data-show-total={String(itemVis.showItemLineTotal)}
+        data-show-desc={String(itemVis.showItemDescription)}
+        className={`${cardRadiusClass} border border-slate-200 overflow-hidden ${autoLayout.sectionGapClass}`}
+      >
+        <table className="w-full text-left border-collapse">
+          <thead>
+            <tr
+              className="text-white font-semibold"
+              style={{ backgroundColor: tableHeaderBg, fontSize: `${11 * tScale}px` }}
+            >
+              {itemVis.showItemNumbers && <th className={`${cellPadY} px-3 w-10`}>#</th>}
+              {itemVis.showProductThumbnails && <th className={`${cellPadY} px-2 w-14`}>Image</th>}
+              <th className={`${cellPadY} px-3`}>Item &amp; Specification</th>
+              {itemVis.showQtyOrUnitColumn && (
+                <th className={`${cellPadY} px-3 text-right`}>{qtyUnitHeading}</th>
+              )}
+              {itemVis.showItemUnitPrice && (
+                <th className={`${cellPadY} px-3 text-right`}>Unit Price</th>
+              )}
+              {itemVis.showDiscountColumn && (
+                <th className={`${cellPadY} px-3 text-right`}>Disc.</th>
+              )}
+              {itemVis.showItemLineTotal && (
+                <th className={`${cellPadY} px-3 text-right`}>Amount</th>
+              )}
             </tr>
-          ) : (
-            itemsSlice.map((item, idx) => {
-              const globalIdx = startIndex + idx;
-              const line = calculateLineItemLkr(item);
-              const unitDisplay = item.unitPriceLkr * quotation.exchangeRate;
-              const lineNetDisplay = line.netLkr * quotation.exchangeRate;
-              return (
-                <tr
-                  key={item.id}
-                  className={
-                    tableStyle === 'bordered'
-                      ? 'bg-white [&>td]:border-r [&>td]:border-slate-200/80 [&>td:last-child]:border-r-0'
-                      : tableStyle === 'striped'
-                        ? idx % 2 === 1
-                          ? 'bg-sky-50/75'
-                          : 'bg-white'
-                        : idx % 2 === 1
-                          ? 'bg-slate-50/70'
-                          : 'bg-white'
-                  }
+          </thead>
+          <tbody
+            className="divide-y divide-slate-200/80"
+            style={{ fontSize: `${12 * tScale}px`, color: inkColor }}
+          >
+            {itemsSlice.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={itemVis.tableColumnCount}
+                  className="py-8 text-center text-slate-400 italic"
                 >
-                  {showItemNumbers && (
-                    <td className={`${cellPadY} px-3 font-mono-num text-slate-500`}>
-                      {globalIdx + 1}
-                    </td>
-                  )}
-                  {showThumbnails && (
-                    <td className="py-2 px-2">
-                      {item.imageDataUrl ? (
-                        <img
-                          src={item.imageDataUrl}
-                          alt={item.name}
-                          referrerPolicy="no-referrer"
-                          className="w-10 h-10 rounded-lg object-cover border border-slate-200"
-                        />
-                      ) : (
-                        <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-[10px] text-slate-400 font-mono-num">
-                          SKU
-                        </div>
+                  No line items added yet. Select items from your Catalog or add a custom row.
+                </td>
+              </tr>
+            ) : (
+              itemsSlice.map((item, idx) => {
+                const globalIdx = startIndex + idx;
+                const line = calculateLineItemLkr(item);
+                const unitDisplay = item.unitPriceLkr * quotation.exchangeRate;
+                const lineNetDisplay = line.netLkr * quotation.exchangeRate;
+                const showSkuText = itemVis.showSkuColumn && Boolean(item.sku);
+                const showDescText = itemVis.showItemDescription && Boolean(item.description);
+                return (
+                  <tr
+                    key={item.id}
+                    className={
+                      tableStyle === 'bordered'
+                        ? 'bg-white [&>td]:border-r [&>td]:border-slate-200/80 [&>td:last-child]:border-r-0'
+                        : tableStyle === 'striped'
+                          ? idx % 2 === 1
+                            ? 'bg-sky-50/75'
+                            : 'bg-white'
+                          : idx % 2 === 1
+                            ? 'bg-slate-50/70'
+                            : 'bg-white'
+                    }
+                  >
+                    {itemVis.showItemNumbers && (
+                      <td className={`${cellPadY} px-3 font-mono-num text-slate-500`}>
+                        {globalIdx + 1}
+                      </td>
+                    )}
+                    {itemVis.showProductThumbnails && (
+                      <td className="py-2 px-2">
+                        {item.imageDataUrl ? (
+                          <img
+                            src={item.imageDataUrl}
+                            alt={item.name}
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-10 rounded-lg object-cover border border-slate-200"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-[10px] text-slate-400 font-mono-num">
+                            SKU
+                          </div>
+                        )}
+                      </td>
+                    )}
+                    <td className={`${cellPadY} px-3`}>
+                      <p className="font-semibold" style={{ color: inkColor }}>
+                        {item.name}
+                      </p>
+                      {(showSkuText || showDescText) && (
+                        <p
+                          className="text-slate-500 font-mono-num"
+                          style={{ fontSize: `${10 * tScale}px` }}
+                        >
+                          {showSkuText ? item.sku : ''}
+                          {showSkuText && showDescText ? ' · ' : ''}
+                          {showDescText ? item.description : ''}
+                        </p>
                       )}
                     </td>
-                  )}
-                  <td className={`${cellPadY} px-3`}>
-                    <p className="font-semibold" style={{ color: inkColor }}>
-                      {item.name}
-                    </p>
-                    {(showSkuColumn || item.description) && (
-                      <p
-                        className="text-slate-500 font-mono-num"
-                        style={{ fontSize: `${10 * tScale}px` }}
-                      >
-                        {showSkuColumn ? item.sku : ''}
-                        {showSkuColumn && item.description ? ' · ' : ''}
-                        {item.description || ''}
-                      </p>
+                    {itemVis.showQtyOrUnitColumn && (
+                      <td className={`${cellPadY} px-3 text-right font-mono-num whitespace-nowrap`}>
+                        {formatItemQtyUnitDisplay(item.quantity, item.unit, itemVis)}
+                        {itemVis.showItemQuantity && item.unitMultiplier > 1 && (
+                          <span
+                            className="block text-slate-400"
+                            style={{ fontSize: `${10 * tScale}px` }}
+                          >
+                            ({item.quantity * item.unitMultiplier} base)
+                          </span>
+                        )}
+                      </td>
                     )}
-                  </td>
-                  <td className={`${cellPadY} px-3 text-right font-mono-num whitespace-nowrap`}>
-                    {item.quantity} {item.unit}
-                    {item.unitMultiplier > 1 && (
-                      <span
-                        className="block text-slate-400"
-                        style={{ fontSize: `${10 * tScale}px` }}
-                      >
-                        ({item.quantity * item.unitMultiplier} base)
-                      </span>
+                    {itemVis.showItemUnitPrice && (
+                      <td className={`${cellPadY} px-3 text-right font-mono-num whitespace-nowrap`}>
+                        {formatMoney(unitDisplay, quotation.currency)}
+                      </td>
                     )}
-                  </td>
-                  <td className={`${cellPadY} px-3 text-right font-mono-num whitespace-nowrap`}>
-                    {formatMoney(unitDisplay, quotation.currency)}
-                  </td>
-                  {mergedConfig.showDiscountColumn && (
-                    <td className={`${cellPadY} px-3 text-right font-mono-num text-slate-600`}>
-                      {item.discountPercent > 0 ? `${item.discountPercent}%` : '—'}
-                    </td>
-                  )}
-                  <td
-                    className={`${cellPadY} px-3 text-right font-mono-num font-semibold whitespace-nowrap`}
-                    style={{ color: inkColor }}
-                  >
-                    {formatMoney(lineNetDisplay, quotation.currency)}
-                  </td>
-                </tr>
-              );
-            })
-          )}
-        </tbody>
-      </table>
-    </div>
-  );
+                    {itemVis.showDiscountColumn && (
+                      <td className={`${cellPadY} px-3 text-right font-mono-num text-slate-600`}>
+                        {item.discountPercent > 0 ? `${item.discountPercent}%` : '—'}
+                      </td>
+                    )}
+                    {itemVis.showItemLineTotal && (
+                      <td
+                        className={`${cellPadY} px-3 text-right font-mono-num font-semibold whitespace-nowrap`}
+                        style={{ color: inkColor }}
+                      >
+                        {formatMoney(lineNetDisplay, quotation.currency)}
+                      </td>
+                    )}
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
 
-  const renderContinuationHeader = (pageNumber: number, totalPages: number) => (
+  const renderContinuationHeader = (_pageNumber: number, _totalPages: number) => (
     <div
       className="flex items-center justify-between pb-3 mb-5 border-b"
       style={{ borderColor: `${accent}55` }}
@@ -1383,16 +1651,17 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
             {companyName}
           </p>
           <p className="text-slate-500 truncate" style={{ fontSize: `${10 * tScale}px` }}>
-            {quotation.payload.title || mergedConfig.documentTitle || (isNoteMode ? 'OFFICIAL NOTE' : 'QUOTATION')}
+            {quotation.payload.title ||
+              mergedConfig.documentTitle ||
+              (isInvoiceMode ? 'INVOICE' : isNoteMode ? 'OFFICIAL NOTICE' : 'QUOTATION')}
             {quotation.payload.noteSubject && isNoteMode ? ` · ${quotation.payload.noteSubject}` : ''}
           </p>
         </div>
       </div>
       <div className="text-right font-mono-num text-slate-500 shrink-0" style={{ fontSize: `${10.5 * tScale}px` }}>
         <p className="font-semibold" style={{ color: accent }}>
-          Page {pageNumber} of {totalPages}
+          Ref: {quotation.payload.noteReference || quotation.quoteNumber}
         </p>
-        <p>Ref: {quotation.payload.noteReference || quotation.quoteNumber}</p>
       </div>
     </div>
   );
@@ -1469,19 +1738,14 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
         <div
           data-testid="a4-status-ribbon"
           aria-hidden="true"
-          className="pointer-events-none absolute top-5 right-5 z-[5] px-3 py-1 rounded-full text-[10px] font-display font-bold uppercase tracking-widest border shadow-sm"
+          className="pointer-events-none absolute top-5 right-5 z-[5] px-3 py-1 rounded-md text-[10px] font-display font-bold uppercase tracking-widest border shadow-sm"
           style={{
             backgroundColor: `${accent}15`,
             borderColor: `${accent}66`,
             color: secondary,
           }}
         >
-          {mergedConfig.statusRibbonText ||
-            (isInvoiceMode
-              ? 'OFFICIAL INVOICE'
-              : isNoteMode
-                ? 'OFFICIAL NOTE'
-                : quotation.status || 'OFFICIAL QUOTE')}
+          {resolveDefaultStatusRibbonText(activeDocumentMode, mergedConfig.statusRibbonText)}
         </div>
       )}
 
@@ -1575,19 +1839,6 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
         }}
       >
         {bodyContent}
-
-        {totalPages > 1 && (
-          <div
-            className="mt-auto pt-3 flex items-center justify-between text-[10px] font-mono-num text-slate-400 border-t border-slate-100"
-          >
-            <span>
-              {companyName} · {quotation.payload.noteReference || quotation.quoteNumber}
-            </span>
-            <span>
-              Page {pageNumber} of {totalPages}
-            </span>
-          </div>
-        )}
       </div>
 
       {/* Custom Bottom Border Layer — full-width edge-to-edge */}
@@ -1649,6 +1900,12 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
       ? notePages
       : [{ pageNumber: 1, totalPages: 1, paragraphs: [], isFirstPage: true, isLastPage: true }];
 
+    const hasNoticeStatsColumn =
+      itemVis.showQtyOrUnitColumn ||
+      itemVis.showItemUnitPrice ||
+      itemVis.showDiscountColumn ||
+      itemVis.showItemLineTotal;
+
     return (
       <div
         id={elementId}
@@ -1667,79 +1924,143 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                 <>
                   {renderSection('header')}
 
-                  {/* Recipient & Reference Strip for Note */}
-                  <div
-                    className={`grid grid-cols-2 gap-6 mb-5 p-4 ${cardRadiusClass} bg-slate-50/90 border border-slate-200/80`}
-                  >
-                    <div>
-                      <p
-                        className="font-semibold tracking-wide mb-1"
-                        style={{ color: accent, fontSize: `${10.5 * tScale}px` }}
-                      >
-                        TO / RECIPIENT
-                      </p>
-                      <p
-                        className="font-display font-bold"
-                        style={{ color: inkColor, fontSize: `${14 * tScale}px` }}
-                      >
-                        {quotation.payload.customerName || 'Valued Partner / Recipient'}
-                      </p>
-                      {quotation.payload.customerContact && (
-                        <p className="text-slate-700 mt-0.5" style={{ fontSize: `${12 * tScale}px` }}>
-                          Attn: {quotation.payload.customerContact}
-                        </p>
-                      )}
-                      {quotation.payload.customerAddress && (
+                  {/* Optional Recipient & Reference Strip for Note */}
+                  {showNoticeRecipient && (
+                    <div
+                      data-testid="a4-notice-recipient-block"
+                      className={`grid grid-cols-2 gap-6 mb-5 p-4 ${cardRadiusClass} bg-slate-50/90 border border-slate-200/80 text-left`}
+                    >
+                      <div>
                         <p
-                          className="text-slate-600 mt-0.5 leading-snug"
-                          style={{ fontSize: `${11.5 * tScale}px` }}
+                          className="font-semibold tracking-wide mb-1"
+                          style={{ color: accent, fontSize: `${10.5 * tScale}px` }}
                         >
-                          {quotation.payload.customerAddress}
+                          {labels.preparedFor === DEFAULT_SECTION_LABELS.preparedFor
+                            ? 'TO / RECIPIENT'
+                            : labels.preparedFor}
                         </p>
-                      )}
-                    </div>
-                    <div
-                      className="text-right text-slate-600 space-y-1"
-                      style={{ fontSize: `${11.5 * tScale}px` }}
-                    >
-                      <p
-                        className="font-semibold tracking-wide mb-1"
-                        style={{ color: accent, fontSize: `${10.5 * tScale}px` }}
+                        <p
+                          className="font-display font-bold"
+                          style={{ color: inkColor, fontSize: `${14 * tScale}px` }}
+                        >
+                          {quotation.payload.customerName || 'Valued Partner / Recipient'}
+                        </p>
+                        {quotation.payload.customerContact && (
+                          <p className="text-slate-700 mt-0.5" style={{ fontSize: `${12 * tScale}px` }}>
+                            Attn: {quotation.payload.customerContact}
+                          </p>
+                        )}
+                        {quotation.payload.customerAddress && (
+                          <p
+                            className="text-slate-600 mt-0.5 leading-snug"
+                            style={{ fontSize: `${11.5 * tScale}px` }}
+                          >
+                            {quotation.payload.customerAddress}
+                          </p>
+                        )}
+                      </div>
+                      <div
+                        className="text-right text-slate-600 space-y-1"
+                        style={{ fontSize: `${11.5 * tScale}px` }}
                       >
-                        CORRESPONDENCE DETAILS
-                      </p>
-                      <p className="font-mono-num">
-                        Ref: {quotation.payload.noteReference || quotation.quoteNumber}
-                      </p>
-                      <p className="font-mono-num">Date: {quotation.payload.issueDate}</p>
-                      {quotation.payload.customerEmail && <p>{quotation.payload.customerEmail}</p>}
+                        <p
+                          className="font-semibold tracking-wide mb-1"
+                          style={{ color: accent, fontSize: `${10.5 * tScale}px` }}
+                        >
+                          {labels.clientContact === DEFAULT_SECTION_LABELS.clientContact
+                            ? 'CORRESPONDENCE DETAILS'
+                            : labels.clientContact}
+                        </p>
+                        <p className="font-mono-num">
+                          Ref: {quotation.payload.noteReference || quotation.quoteNumber}
+                        </p>
+                        <p className="font-mono-num">Date: {quotation.payload.issueDate}</p>
+                        {quotation.payload.customerEmail && <p>{quotation.payload.customerEmail}</p>}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
-                  {/* Subject Banner */}
-                  {quotation.payload.noteSubject && (
+                  {/* Customizable Notice Subject Banner + Optional Category / Priority Stamp */}
+                  {(quotation.payload.noteSubject || noticeCategoryBadge) && (
                     <div
-                      className={`mb-5 px-4 py-3 ${cardRadiusClass} border-l-4 bg-slate-50/85`}
-                      style={{ borderLeftColor: accent }}
+                      data-testid="a4-notice-subject-banner"
+                      data-subject-style={noticeSubjectStyle}
+                      className={`mb-5 ${textAlignClass} ${
+                        noticeSubjectStyle === 'solid-banner'
+                          ? `px-4 py-3.5 ${cardRadiusClass} text-white`
+                          : noticeSubjectStyle === 'tinted-card'
+                            ? `px-4 py-3.5 ${cardRadiusClass} border`
+                            : noticeSubjectStyle === 'minimal-underline'
+                              ? 'pb-2.5 border-b-2'
+                              : `px-4 py-3 ${cardRadiusClass} border-l-4 bg-slate-50/85`
+                      }`}
+                      style={
+                        noticeSubjectStyle === 'solid-banner'
+                          ? { backgroundColor: secondary }
+                          : noticeSubjectStyle === 'tinted-card'
+                            ? { backgroundColor: `${accent}12`, borderColor: `${accent}44` }
+                            : noticeSubjectStyle === 'minimal-underline'
+                              ? { borderBottomColor: accent }
+                              : { borderLeftColor: accent }
+                      }
                     >
-                      <p
-                        className="text-[10px] font-semibold uppercase tracking-wider"
-                        style={{ color: accent }}
+                      <div
+                        className={`flex items-center gap-2 ${
+                          mergedConfig.textAlignment === 'center'
+                            ? 'justify-center'
+                            : mergedConfig.textAlignment === 'right'
+                              ? 'justify-end'
+                              : 'justify-between'
+                        }`}
                       >
-                        SUBJECT
-                      </p>
-                      <h2
-                        className="font-display font-bold mt-0.5"
-                        style={{ color: secondary, fontSize: `${15.5 * tScale}px` }}
-                      >
-                        {quotation.payload.noteSubject}
-                      </h2>
+                        {quotation.payload.noteSubject && (
+                          <p
+                            className="text-[10px] font-semibold uppercase tracking-wider"
+                            style={{
+                              color: noticeSubjectStyle === 'solid-banner' ? '#bae6fd' : accent,
+                            }}
+                          >
+                            SUBJECT
+                          </p>
+                        )}
+                        {noticeCategoryBadge && (
+                          <span
+                            data-testid="a4-notice-category-badge"
+                            className="px-2 py-0.5 rounded border font-mono-num font-bold uppercase tracking-wider"
+                            style={{
+                              fontSize: `${9.5 * tScale}px`,
+                              backgroundColor:
+                                noticeSubjectStyle === 'solid-banner'
+                                  ? 'rgba(255,255,255,0.16)'
+                                  : `${accent}16`,
+                              borderColor:
+                                noticeSubjectStyle === 'solid-banner'
+                                  ? 'rgba(255,255,255,0.35)'
+                                  : `${accent}55`,
+                              color: noticeSubjectStyle === 'solid-banner' ? '#ffffff' : secondary,
+                            }}
+                          >
+                            {noticeCategoryBadge}
+                          </span>
+                        )}
+                      </div>
+                      {quotation.payload.noteSubject && (
+                        <h2
+                          className="font-display font-bold mt-0.5"
+                          style={{
+                            color: noticeSubjectStyle === 'solid-banner' ? '#ffffff' : secondary,
+                            fontSize: `${15.5 * tScale}px`,
+                          }}
+                        >
+                          {quotation.payload.noteSubject}
+                        </h2>
+                      )}
                     </div>
                   )}
 
                   {quotation.payload.noteSalutation && (
                     <p
-                      className="font-semibold mb-3.5"
+                      className={`font-semibold mb-3.5 ${textAlignClass}`}
                       style={{ color: inkColor, fontSize: `${13 * tScale}px` }}
                     >
                       {quotation.payload.noteSalutation}
@@ -1751,7 +2072,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
               )}
 
               {/* Paginated Note Body Paragraphs */}
-              <div className="space-y-3.5 flex-1">
+              <div className={`${noticeTypo.paragraphGapClass} flex-1 ${textAlignClass}`}>
                 {slice.paragraphs.length === 0 && slice.isFirstPage ? (
                   <p
                     className="italic text-slate-400 py-8"
@@ -1765,7 +2086,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                   slice.paragraphs.map((para, pIdx) => (
                     <p
                       key={`note-p-${slice.pageNumber}-${pIdx}`}
-                      className="leading-[1.72] whitespace-pre-wrap"
+                      className={`${noticeTypo.lineHeightClass} whitespace-pre-wrap`}
                       style={{ color: inkColor, fontSize: `${12.5 * tScale}px` }}
                     >
                       {para}
@@ -1774,88 +2095,173 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                 )}
               </div>
 
-              {/* Optional Notice Featured Items (Photorealistic Product Images, Descriptions, Unit Counts & Unit Prices) */}
+              {/* Customizable Notice Items Block (Cards OR Structured Table with full column visibility control) */}
               {slice.isLastPage && quotation.payload.lineItems.length > 0 && (
                 <div
                   data-testid="a4-notice-items-block"
-                  className={`mt-5 ${cardRadiusClass} border border-slate-200/90 overflow-hidden bg-white`}
+                  data-notice-items-layout={noticeItemsLayout}
+                  data-show-price={String(itemVis.showItemUnitPrice)}
+                  data-show-qty={String(itemVis.showItemQuantity)}
+                  data-show-unit={String(itemVis.showItemUnit)}
+                  data-show-total={String(itemVis.showItemLineTotal)}
+                  data-show-thumbs={String(itemVis.showProductThumbnails)}
+                  className="mt-5 text-left"
                 >
-                  <div
-                    className="px-3.5 py-2 flex items-center justify-between text-white font-semibold"
-                    style={{ backgroundColor: tableHeaderBg, fontSize: `${11 * tScale}px` }}
-                  >
-                    <span>Notice Items &amp; Product Reference</span>
-                    <span className="font-mono-num opacity-90">
-                      {quotation.payload.lineItems.length} Item{quotation.payload.lineItems.length > 1 ? 's' : ''}
-                    </span>
-                  </div>
-                  <div className="divide-y divide-slate-200/80">
-                    {quotation.payload.lineItems.map((item, idx) => {
-                      const unitDisplay = item.unitPriceLkr * quotation.exchangeRate;
-                      const lineNetDisplay = calculateLineItemLkr(item).netLkr * quotation.exchangeRate;
-                      return (
+                  {noticeItemsLayout === 'table' ? (
+                    <div className="space-y-0">
+                      {renderItemsTable(quotation.payload.lineItems, 0)}
+                      {mergedConfig.showNoticeItemsTotal && itemVis.hasAnyPriceColumn && (
                         <div
-                          key={item.id}
-                          className={`px-3.5 py-2.5 flex items-center gap-3 ${
-                            idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'
-                          }`}
+                          data-testid="a4-notice-items-total"
+                          className={`-mt-2 px-4 py-2.5 ${cardRadiusClass} flex items-center justify-between text-white font-semibold`}
+                          style={{ backgroundColor: accent, fontSize: `${11.5 * tScale}px` }}
                         >
-                          {item.imageDataUrl ? (
-                            <img
-                              src={item.imageDataUrl}
-                              alt={item.name}
-                              referrerPolicy="no-referrer"
-                              className="w-12 h-12 rounded-xl object-cover border border-slate-200/90 shrink-0 bg-slate-50"
-                            />
-                          ) : (
-                            <div className="w-12 h-12 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-[10px] font-mono-num text-slate-400 shrink-0">
-                              IMG
-                            </div>
-                          )}
-                          <div className="flex-1 min-w-0">
-                            <p
-                              className="font-semibold leading-snug"
-                              style={{ color: inkColor, fontSize: `${12 * tScale}px` }}
-                            >
-                              {item.name}
-                            </p>
-                            {(item.description || item.sku) && (
-                              <p
-                                className="text-slate-500 leading-snug mt-0.5"
-                                style={{ fontSize: `${10.5 * tScale}px` }}
-                              >
-                                {item.sku ? `${item.sku}` : ''}
-                                {item.sku && item.description ? ' · ' : ''}
-                                {item.description || ''}
-                              </p>
-                            )}
-                          </div>
-                          <div className="text-right shrink-0 space-y-0.5">
-                            <p
-                              className="font-mono-num font-semibold"
-                              style={{ color: inkColor, fontSize: `${11.5 * tScale}px` }}
-                            >
-                              {item.quantity} {item.unit}
-                            </p>
-                            <p
-                              className="font-mono-num text-slate-500"
-                              style={{ fontSize: `${10 * tScale}px` }}
-                            >
-                              @ {formatMoney(unitDisplay, quotation.currency)}
-                            </p>
-                            {unitDisplay > 0 && (
-                              <p
-                                className="font-mono-num font-bold"
-                                style={{ color: secondary, fontSize: `${11 * tScale}px` }}
-                              >
-                                {formatMoney(lineNetDisplay, quotation.currency)}
-                              </p>
-                            )}
-                          </div>
+                          <span>Notice Items Summary ({quotation.currency})</span>
+                          <span className="font-mono-num font-bold" style={{ fontSize: `${13.5 * tScale}px` }}>
+                            {formatMoney(totals.subtotalDisplay, quotation.currency)}
+                          </span>
                         </div>
-                      );
-                    })}
-                  </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      className={`${cardRadiusClass} border border-slate-200/90 overflow-hidden bg-white`}
+                    >
+                      <div
+                        className="px-3.5 py-2 flex items-center justify-between text-white font-semibold"
+                        style={{ backgroundColor: tableHeaderBg, fontSize: `${11 * tScale}px` }}
+                      >
+                        <span>Notice Items &amp; Product Reference</span>
+                        <span className="font-mono-num opacity-90">
+                          {quotation.payload.lineItems.length} Item
+                          {quotation.payload.lineItems.length > 1 ? 's' : ''}
+                        </span>
+                      </div>
+                      <div className="divide-y divide-slate-200/80">
+                        {quotation.payload.lineItems.map((item, idx) => {
+                          const unitDisplay = item.unitPriceLkr * quotation.exchangeRate;
+                          const lineNetDisplay =
+                            calculateLineItemLkr(item).netLkr * quotation.exchangeRate;
+                          const showSkuText = itemVis.showSkuColumn && Boolean(item.sku);
+                          const showDescText =
+                            itemVis.showItemDescription && Boolean(item.description);
+                          const qtyUnitText = formatItemQtyUnitDisplay(
+                            item.quantity,
+                            item.unit,
+                            itemVis
+                          );
+
+                          return (
+                            <div
+                              key={item.id}
+                              className={`${noticeTypo.itemRowPadClass} flex items-center gap-3 ${
+                                tableStyle === 'bordered'
+                                  ? 'bg-white border-b border-slate-200/80 last:border-b-0'
+                                  : tableStyle === 'striped'
+                                    ? idx % 2 === 1
+                                      ? 'bg-sky-50/75'
+                                      : 'bg-white'
+                                    : idx % 2 === 1
+                                      ? 'bg-slate-50/70'
+                                      : 'bg-white'
+                              }`}
+                            >
+                              {itemVis.showItemNumbers && (
+                                <span
+                                  className="font-mono-num text-slate-400 font-semibold w-5 shrink-0 text-center"
+                                  style={{ fontSize: `${11 * tScale}px` }}
+                                >
+                                  {idx + 1}
+                                </span>
+                              )}
+                              {itemVis.showProductThumbnails &&
+                                (item.imageDataUrl ? (
+                                  <img
+                                    src={item.imageDataUrl}
+                                    alt={item.name}
+                                    referrerPolicy="no-referrer"
+                                    className="w-12 h-12 rounded-xl object-cover border border-slate-200/90 shrink-0 bg-slate-50"
+                                  />
+                                ) : (
+                                  <div className="w-12 h-12 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-[10px] font-mono-num text-slate-400 shrink-0">
+                                    IMG
+                                  </div>
+                                ))}
+                              <div className="flex-1 min-w-0">
+                                <p
+                                  className="font-semibold leading-snug"
+                                  style={{ color: inkColor, fontSize: `${12 * tScale}px` }}
+                                >
+                                  {item.name}
+                                </p>
+                                {(showSkuText || showDescText) && (
+                                  <p
+                                    className="text-slate-500 leading-snug mt-0.5"
+                                    style={{ fontSize: `${10.5 * tScale}px` }}
+                                  >
+                                    {showSkuText ? item.sku : ''}
+                                    {showSkuText && showDescText ? ' · ' : ''}
+                                    {showDescText ? item.description : ''}
+                                  </p>
+                                )}
+                              </div>
+                              {hasNoticeStatsColumn && (
+                                <div className="text-right shrink-0 space-y-0.5">
+                                  {itemVis.showQtyOrUnitColumn && qtyUnitText && (
+                                    <p
+                                      data-testid="notice-item-qty"
+                                      className="font-mono-num font-semibold"
+                                      style={{ color: inkColor, fontSize: `${11.5 * tScale}px` }}
+                                    >
+                                      {qtyUnitText}
+                                    </p>
+                                  )}
+                                  {itemVis.showItemUnitPrice && (
+                                    <p
+                                      data-testid="notice-item-unit-price"
+                                      className="font-mono-num text-slate-500"
+                                      style={{ fontSize: `${10 * tScale}px` }}
+                                    >
+                                      @ {formatMoney(unitDisplay, quotation.currency)}
+                                    </p>
+                                  )}
+                                  {itemVis.showDiscountColumn && item.discountPercent > 0 && (
+                                    <p
+                                      className="font-mono-num text-emerald-700"
+                                      style={{ fontSize: `${9.5 * tScale}px` }}
+                                    >
+                                      -{item.discountPercent}% disc.
+                                    </p>
+                                  )}
+                                  {itemVis.showItemLineTotal && unitDisplay > 0 && (
+                                    <p
+                                      data-testid="notice-item-line-total"
+                                      className="font-mono-num font-bold"
+                                      style={{ color: secondary, fontSize: `${11 * tScale}px` }}
+                                    >
+                                      {formatMoney(lineNetDisplay, quotation.currency)}
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {mergedConfig.showNoticeItemsTotal && itemVis.hasAnyPriceColumn && (
+                        <div
+                          data-testid="a4-notice-items-total"
+                          className="px-3.5 py-2.5 border-t border-slate-200 flex items-center justify-between text-white font-semibold"
+                          style={{ backgroundColor: accent, fontSize: `${11.5 * tScale}px` }}
+                        >
+                          <span>Total Reference Value ({quotation.currency})</span>
+                          <span className="font-mono-num font-bold" style={{ fontSize: `${13 * tScale}px` }}>
+                            {formatMoney(totals.subtotalDisplay, quotation.currency)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1864,7 +2270,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                 <div className="mt-5 space-y-3">
                   {quotation.payload.noteSignOff && (
                     <p
-                      className="font-medium whitespace-pre-wrap"
+                      className={`font-medium whitespace-pre-wrap ${textAlignClass}`}
                       style={{ color: inkColor, fontSize: `${12.5 * tScale}px` }}
                     >
                       {quotation.payload.noteSignOff}
@@ -1920,7 +2326,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                   className="text-right italic text-slate-400 mt-2"
                   style={{ fontSize: `${10.5 * tScale}px` }}
                 >
-                  Items continued on Page {pIdx + 2}…
+                  Continued…
                 </p>
               )}
 

@@ -366,7 +366,10 @@ export function resolveStrictPersistentShareId(params: {
  * Evaluates window.location.search for a read-only Public QR Portal route (?invoice=<shareId>, ?quote=<shareId>, or ?notice=<shareId>).
  * When locked, the application must never redirect to login, onboarding, or workspace tabs.
  */
-export function resolveAppRouteLock(search: string): {
+export function resolveAppRouteLock(
+  search: string,
+  pathname?: string
+): {
   isPublicQuotePortal: boolean;
   routeKind: 'quote' | 'invoice' | 'notice' | null;
   lockedShareId: string | null;
@@ -384,6 +387,17 @@ export function resolveAppRouteLock(search: string): {
     const raw = (params.get('quote') || '').trim();
     if (raw && VALID_SHARE_ID_RE.test(raw)) {
       return { isPublicQuotePortal: true, routeKind: 'quote', lockedShareId: raw };
+    }
+    const cleanPath = (pathname || '').trim();
+    if (cleanPath) {
+      const pathMatch = cleanPath.match(/^\/(quote|invoice|notice)\/([a-zA-Z0-9_-]{3,128})\/?$/i);
+      if (pathMatch) {
+        return {
+          isPublicQuotePortal: true,
+          routeKind: pathMatch[1].toLowerCase() as 'quote' | 'invoice' | 'notice',
+          lockedShareId: pathMatch[2],
+        };
+      }
     }
     return { isPublicQuotePortal: false, routeKind: null, lockedShareId: null };
   } catch {

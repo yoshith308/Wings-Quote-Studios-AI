@@ -21,6 +21,7 @@ import {
   subscribeAuth,
   extractFriendlyErrorMessage,
 } from './firebase';
+import { isFirestoreOfflineError } from '../utils/firestoreErrors';
 import type {
   BrandAsset,
   CatalogItem,
@@ -29,6 +30,7 @@ import type {
   EmailTemplate,
   OfflineMutation,
   PublicQuoteSnapshot,
+  QrVerificationConfig,
   Quotation,
   TemplatePreset,
   UserProfile,
@@ -40,7 +42,15 @@ import {
   DEFAULT_QR_VERIFICATION,
   OFFICIAL_WINGS_BOTTOM_BORDER_PATH,
 } from '../utils/defaultPresets';
-import { normalizePublicQuoteSnapshot } from '../utils/publicQuoteNormalizer';
+import {
+  normalizePublicQuoteSnapshot,
+  normalizeQrVerificationConfig,
+} from '../utils/publicQuoteNormalizer';
+import {
+  applyVerificationConfigToSnapshotMap,
+  collectPropagatableShareIds,
+} from '../utils/qrPortalSync';
+import { normalizeGlobalDocumentDefaults } from '../utils/documentSettings';
 
 const LOCAL_PREFIX = 'wings_erp_cache_v1_';
 const PUBLIC_LOCAL_KEY = 'wings_public_quotes_v1';
@@ -181,6 +191,7 @@ export function buildDefaultUserProfile(
     defaultCurrency: 'LKR',
     pdfBranding: { ...DEFAULT_PDF_BRANDING, companyEmail: email || DEFAULT_PDF_BRANDING.companyEmail },
     qrVerificationConfig: { ...DEFAULT_QR_VERIFICATION },
+    documentDefaults: normalizeGlobalDocumentDefaults(),
     conflictStrategy: 'smart-merge',
     onboardingCompleted: true,
     createdAt: now,
@@ -253,6 +264,7 @@ export async function ensureUserWorkspaceInFirestore(
         defaultCurrency: profile.defaultCurrency,
         pdfBranding: stripUndefined(profile.pdfBranding),
         qrVerificationConfig: stripUndefined(profile.qrVerificationConfig),
+        documentDefaults: stripUndefined(normalizeGlobalDocumentDefaults(profile.documentDefaults)),
         conflictStrategy: profile.conflictStrategy || 'smart-merge',
         onboardingCompleted: true,
         createdAt: serverTimestamp(),
@@ -294,7 +306,7 @@ export async function ensureUserWorkspaceInFirestore(
               ownerId: uid,
               name: tpl.name.slice(0, 120),
               subject: tpl.subject.slice(0, 240),
-              body: tpl.body.slice(0, 8000),
+              body: tpl.body.slice(0, 4000),
               includeQuoteNumber: Boolean(tpl.includeQuoteNumber),
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
@@ -356,7 +368,7 @@ export async function ensureUserWorkspaceInFirestore(
               ownerId: uid,
               name: tpl.name.slice(0, 120),
               subject: tpl.subject.slice(0, 240),
-              body: tpl.body.slice(0, 8000),
+              body: tpl.body.slice(0, 4000),
               includeQuoteNumber: Boolean(tpl.includeQuoteNumber),
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
@@ -379,12 +391,20 @@ export async function ensureUserWorkspaceInFirestore(
       defaultCurrency: (d.defaultCurrency || 'LKR') as UserProfile['defaultCurrency'],
       pdfBranding: { ...DEFAULT_PDF_BRANDING, ...(d.pdfBranding || {}) },
       qrVerificationConfig: { ...DEFAULT_QR_VERIFICATION, ...(d.qrVerificationConfig || {}) },
+      documentDefaults: normalizeGlobalDocumentDefaults(d.documentDefaults),
       conflictStrategy: (d.conflictStrategy || 'smart-merge') as ConflictStrategy,
       onboardingCompleted: Boolean(d.onboardingCompleted ?? true),
       createdAt: timestampToIso(d.createdAt),
       updatedAt: timestampToIso(d.updatedAt),
     };
   } catch (error) {
+    if (isFirestoreOfflineError(error)) {
+      const localSaved = loadLocalWorkspace(uid);
+      if (localSaved?.profile) {
+        return localSaved.profile;
+      }
+      return buildDefaultUserProfile(uid, email, displayName, photoUrl);
+    }
     handleFirestoreError(error, OperationType.WRITE, userPath);
   }
 }
@@ -462,44 +482,79 @@ export class WorkspaceDataManager {
           const initialPresets = buildDefaultPresets(user.uid);
           callbacks.onUserInitialized(user, ensuredProfile, initialPresets);
 
-          this.unsubCollections = subscribeUserCollections(user.uid, {
-            onProfile: (p) => {
-              if (mySeq === this.sessionSeq) callbacks.onProfile(p);
-            },
-            onItems: (list) => {
-              if (mySeq === this.sessionSeq) callbacks.onItems(list);
-            },
-            onCustomers: (list) => {
-              if (mySeq === this.sessionSeq) callbacks.onCustomers(list);
-            },
-            onPresets: (list) => {
-              if (mySeq === this.sessionSeq && list.length > 0) callbacks.onPresets(list);
-            },
-            onAssets: (list) => {
-              if (mySeq === this.sessionSeq) callbacks.onAssets(list);
-            },
-            onQuotations: (list) => {
-              if (mySeq === this.sessionSeq) callbacks.onQuotations(list);
-            },
-            onEmailTemplates: (list) => {
-              if (mySeq === this.sessionSeq && callbacks.onEmailTemplates) {
-                callbacks.onEmailTemplates(list);
-              }
-            },
-          });
+          const attachLiveSubscriptions = () => {
+            this.unsubCollections = subscribeUserCollections(user.uid, {
+              onProfile: (p) => {
+                if (mySeq === this.sessionSeq) callbacks.onProfile(p);
+              },
+              onItems: (list) => {
+                if (mySeq === this.sessionSeq) callbacks.onItems(list);
+              },
+              onCustomers: (list) => {
+                if (mySeq === this.sessionSeq) callbacks.onCustomers(list);
+              },
+              onPresets: (list) => {
+                if (mySeq === this.sessionSeq && list.length > 0) callbacks.onPresets(list);
+              },
+              onAssets: (list) => {
+                if (mySeq === this.sessionSeq) callbacks.onAssets(list);
+              },
+              onQuotations: (list) => {
+                if (mySeq === this.sessionSeq) callbacks.onQuotations(list);
+              },
+              onEmailTemplates: (list) => {
+                if (mySeq === this.sessionSeq && callbacks.onEmailTemplates) {
+                  callbacks.onEmailTemplates(list);
+                }
+              },
+            });
+          };
+          attachLiveSubscriptions();
         } catch (err) {
           if (mySeq !== this.sessionSeq) return;
           // Ensure the user can still enter their clean profile even if transient Firestore sync failed
-          const fallbackProfile = buildDefaultUserProfile(
-            user.uid,
-            user.email || '',
-            user.displayName || 'Wings Account',
-            user.photoURL || ''
-          );
+          const localSaved = loadLocalWorkspace(user.uid);
+          const fallbackProfile =
+            localSaved?.profile ||
+            buildDefaultUserProfile(
+              user.uid,
+              user.email || '',
+              user.displayName || 'Wings Account',
+              user.photoURL || ''
+            );
           callbacks.onUserInitialized(user, fallbackProfile, buildDefaultPresets(user.uid));
-          callbacks.onError(
-            extractFriendlyErrorMessage(err, 'Unable to sync account workspace with Firestore.')
-          );
+          // Still subscribe to live collections when offline so cloud data hydrates automatically on reconnect
+          if (isFirestoreOfflineError(err)) {
+            this.unsubCollections = subscribeUserCollections(user.uid, {
+              onProfile: (p) => {
+                if (mySeq === this.sessionSeq) callbacks.onProfile(p);
+              },
+              onItems: (list) => {
+                if (mySeq === this.sessionSeq) callbacks.onItems(list);
+              },
+              onCustomers: (list) => {
+                if (mySeq === this.sessionSeq) callbacks.onCustomers(list);
+              },
+              onPresets: (list) => {
+                if (mySeq === this.sessionSeq && list.length > 0) callbacks.onPresets(list);
+              },
+              onAssets: (list) => {
+                if (mySeq === this.sessionSeq) callbacks.onAssets(list);
+              },
+              onQuotations: (list) => {
+                if (mySeq === this.sessionSeq) callbacks.onQuotations(list);
+              },
+              onEmailTemplates: (list) => {
+                if (mySeq === this.sessionSeq && callbacks.onEmailTemplates) {
+                  callbacks.onEmailTemplates(list);
+                }
+              },
+            });
+          } else {
+            callbacks.onError(
+              extractFriendlyErrorMessage(err, 'Unable to sync account workspace with Firestore.')
+            );
+          }
         } finally {
           if (mySeq === this.sessionSeq) {
             callbacks.onAuthResolved();
@@ -554,13 +609,18 @@ export function subscribeUserCollections(
           defaultCurrency: (d.defaultCurrency || 'LKR') as UserProfile['defaultCurrency'],
           pdfBranding: { ...DEFAULT_PDF_BRANDING, ...(d.pdfBranding || {}) },
           qrVerificationConfig: { ...DEFAULT_QR_VERIFICATION, ...(d.qrVerificationConfig || {}) },
+          documentDefaults: normalizeGlobalDocumentDefaults(d.documentDefaults),
           conflictStrategy: (d.conflictStrategy || 'smart-merge') as ConflictStrategy,
           onboardingCompleted: Boolean(d.onboardingCompleted ?? true),
           createdAt: timestampToIso(d.createdAt),
           updatedAt: timestampToIso(d.updatedAt),
         });
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
+      (err) => {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+        }
+      }
     )
   );
 
@@ -593,7 +653,11 @@ export function subscribeUserCollections(
         list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         handlers.onItems(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, itemsPath)
+      (err) => {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.LIST, itemsPath);
+        }
+      }
     )
   );
 
@@ -621,7 +685,11 @@ export function subscribeUserCollections(
         list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         handlers.onCustomers(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, customersPath)
+      (err) => {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.LIST, customersPath);
+        }
+      }
     )
   );
 
@@ -656,7 +724,11 @@ export function subscribeUserCollections(
         list.sort((a, b) => Number(Boolean(b.isOfficial)) - Number(Boolean(a.isOfficial)));
         handlers.onPresets(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, presetsPath)
+      (err) => {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.LIST, presetsPath);
+        }
+      }
     )
   );
 
@@ -681,7 +753,11 @@ export function subscribeUserCollections(
         list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         handlers.onAssets(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, assetsPath)
+      (err) => {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.LIST, assetsPath);
+        }
+      }
     )
   );
 
@@ -712,7 +788,11 @@ export function subscribeUserCollections(
         list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         handlers.onQuotations(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, quotesPath)
+      (err) => {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.LIST, quotesPath);
+        }
+      }
     )
   );
 
@@ -738,7 +818,11 @@ export function subscribeUserCollections(
           list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
           handlers.onEmailTemplates?.(list);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, emailTplsPath)
+        (err) => {
+          if (!isFirestoreOfflineError(err)) {
+            handleFirestoreError(err, OperationType.LIST, emailTplsPath);
+          }
+        }
       )
     );
   }
@@ -762,6 +846,7 @@ export async function saveProfileToFirestore(profile: UserProfile): Promise<void
     defaultCurrency: profile.defaultCurrency,
     pdfBranding: stripUndefined(profile.pdfBranding),
     qrVerificationConfig: stripUndefined(profile.qrVerificationConfig),
+    documentDefaults: stripUndefined(normalizeGlobalDocumentDefaults(profile.documentDefaults)),
     conflictStrategy: profile.conflictStrategy || 'smart-merge',
     onboardingCompleted: Boolean(profile.onboardingCompleted),
     updatedAt: serverTimestamp(),
@@ -968,7 +1053,7 @@ export async function upsertEmailTemplateToFirestore(
   const fields = {
     name: template.name.slice(0, 120),
     subject: template.subject.slice(0, 240),
-    body: template.body.slice(0, 8000),
+    body: template.body.slice(0, 4000),
     includeQuoteNumber: Boolean(template.includeQuoteNumber),
     updatedAt: serverTimestamp(),
   };
@@ -1195,19 +1280,34 @@ export async function publishPublicQuoteSnapshot(
     return true;
   };
 
-  try {
-    firestoreSynced = await writePublicDocToFirestore(false);
-  } catch {
-    try {
-      firestoreSynced = await writePublicDocToFirestore(true);
-    } catch {
-      firestoreSynced = false;
-    }
-  }
-
-  // Always cache locally and mirror to our server so scanning QR works across browsers & devices with zero errors
+  // Immediately persist local copy so same-device & offline verification is instant
   saveLocalCopy(finalSnapshot);
-  const serverMirrored = await pushToServerMirror(finalSnapshot);
+
+  // Mirror to Express server and sync to Firestore concurrently so slow Firestore never delays live QR links
+  const serverMirrorPromise = pushToServerMirror(finalSnapshot);
+  const firestoreSyncPromise = (async (): Promise<boolean> => {
+    try {
+      return await Promise.race([
+        writePublicDocToFirestore(false),
+        new Promise<boolean>((resolve) => window.setTimeout(() => resolve(false), 3500)),
+      ]);
+    } catch {
+      try {
+        return await Promise.race([
+          writePublicDocToFirestore(true),
+          new Promise<boolean>((resolve) => window.setTimeout(() => resolve(false), 3500)),
+        ]);
+      } catch {
+        return false;
+      }
+    }
+  })();
+
+  const [serverMirrored, firestoreSyncedResult] = await Promise.all([
+    serverMirrorPromise,
+    firestoreSyncPromise,
+  ]);
+  firestoreSynced = firestoreSyncedResult;
 
   if (firestoreSynced || serverMirrored) {
     return {
@@ -1263,7 +1363,7 @@ export async function fetchPublicQuoteSnapshot(
       if (!/^[a-zA-Z0-9_-]{1,128}$/.test(safeId)) return null;
       const fetchPromise = getDoc(doc(db, 'public_quotes', safeId));
       const timeoutPromise = new Promise<null>((resolve) => {
-        window.setTimeout(() => resolve(null), 7000);
+        window.setTimeout(() => resolve(null), 5000);
       });
       const snap = await Promise.race([fetchPromise, timeoutPromise]);
 
@@ -1289,32 +1389,182 @@ export async function fetchPublicQuoteSnapshot(
     }
   };
 
-  // Query server mirror and Firestore concurrently so ?quote= renders instantaneously
+  // Query server mirror and Firestore concurrently so ?quote= / ?invoice= / ?notice= renders instantaneously
   const serverPromise = fetchServerMirror();
   const firestorePromise = fetchFirestorePublic();
 
   const serverSnap = await serverPromise;
+  const localSnap = readLocalFallback();
   if (serverSnap) {
     // Allow a brief 350ms window for Firestore in case it holds a newer revision
     const quickFirestore = await Promise.race([
       firestorePromise,
       new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 350)),
     ]);
+    let freshest = serverSnap;
     if (
       quickFirestore &&
       quickFirestore.updatedAt &&
-      (!serverSnap.updatedAt || quickFirestore.updatedAt > serverSnap.updatedAt)
+      (!freshest.updatedAt || quickFirestore.updatedAt > freshest.updatedAt)
+    ) {
+      freshest = quickFirestore;
+    }
+    if (
+      localSnap &&
+      localSnap.updatedAt &&
+      (!freshest.updatedAt || localSnap.updatedAt > freshest.updatedAt)
+    ) {
+      freshest = localSnap;
+    }
+    return freshest;
+  }
+
+  // If we already have a valid local snapshot, don't hang 5s waiting on slow Firestore
+  if (localSnap) {
+    const quickFirestore = await Promise.race([
+      firestorePromise,
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 450)),
+    ]);
+    if (
+      quickFirestore &&
+      quickFirestore.updatedAt &&
+      (!localSnap.updatedAt || quickFirestore.updatedAt > localSnap.updatedAt)
     ) {
       return quickFirestore;
     }
-    return serverSnap;
+    return localSnap;
   }
 
   const firestoreSnap = await firestorePromise;
-  if (firestoreSnap) return firestoreSnap;
+  if (firestoreSnap) {
+    return firestoreSnap;
+  }
 
-  // Final offline/same-browser fallback
-  return readLocalFallback();
+  return null;
+}
+
+export interface PropagateQrConfigResult {
+  updatedLocalCount: number;
+  updatedServerCount: number;
+  updatedCloudCount: number;
+  totalTargetLinks: number;
+}
+
+/**
+ * Propagates updated Public QR Portal `verificationConfig` live to ALL existing
+ * published Quotations, Invoices, and Notices across localStorage, the server mirror,
+ * and Firestore `public_quotes/{shareId}` — strictly preserving every existing shareId,
+ * URL, and QR code with zero regeneration required.
+ */
+export async function propagateQrVerificationConfigToAllPublicDocs(
+  ownerId: string,
+  quotations: ReadonlyArray<Pick<Quotation, 'publicShareId' | 'ownerId'>>,
+  nextConfig: QrVerificationConfig,
+  isAuthenticated: boolean,
+  extraShareIds: ReadonlyArray<string | undefined | null> = []
+): Promise<PropagateQrConfigResult> {
+  const normalizedConfig = normalizeQrVerificationConfig(nextConfig);
+  const cleanConfig = stripUndefined(normalizedConfig);
+  const nowIso = new Date().toISOString();
+  const activeOwner = auth.currentUser?.uid || ownerId;
+
+  // 1. Read & patch all same-browser cached public snapshots in-place (preserving shareId & createdAt)
+  let localMap: Record<string, PublicQuoteSnapshot> = {};
+  try {
+    const raw = JSON.parse(localStorage.getItem(PUBLIC_LOCAL_KEY) || '{}');
+    if (raw && typeof raw === 'object') {
+      localMap = raw as Record<string, PublicQuoteSnapshot>;
+    }
+  } catch {
+    localMap = {};
+  }
+
+  const targetShareIds = collectPropagatableShareIds(
+    quotations,
+    localMap,
+    activeOwner,
+    extraShareIds
+  );
+
+  let updatedLocalCount = 0;
+  try {
+    const { nextMap, updatedShareIds } = applyVerificationConfigToSnapshotMap(
+      localMap,
+      targetShareIds,
+      normalizedConfig,
+      nowIso
+    );
+    updatedLocalCount = updatedShareIds.length;
+    if (updatedLocalCount > 0) {
+      localStorage.setItem(PUBLIC_LOCAL_KEY, JSON.stringify(nextMap));
+    }
+  } catch {
+    // Ignore local storage quota errors
+  }
+
+  // 2. Patch all matching snapshots in the Express server mirror in-place
+  const serverSyncPromise = (async (): Promise<number> => {
+    try {
+      const res = await fetch('/api/public-quotes/sync-verification-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ownerId: activeOwner,
+          shareIds: targetShareIds,
+          verificationConfig: cleanConfig,
+        }),
+      });
+      if (!res.ok) return 0;
+      const json = (await res.json()) as { updatedCount?: number };
+      return Number(json.updatedCount) || 0;
+    } catch {
+      return 0;
+    }
+  })();
+
+  // 3. Patch all existing Firestore `public_quotes/{shareId}` documents owned by this user in-place
+  const firestoreSyncPromise = (async (): Promise<number> => {
+    if (!isAuthenticated || !auth.currentUser || targetShareIds.length === 0) return 0;
+    const currentUser = auth.currentUser;
+    const uid = currentUser.uid;
+    await currentUser.getIdToken(false).catch(() => {});
+
+    let updatedCloud = 0;
+    const chunkSize = 8;
+    for (let i = 0; i < targetShareIds.length; i += chunkSize) {
+      const chunk = targetShareIds.slice(i, i + chunkSize);
+      const results = await Promise.all(
+        chunk.map(async (shareId) => {
+          try {
+            const ref = doc(db, 'public_quotes', shareId);
+            const snap = await getDoc(ref);
+            if (!snap.exists() || snap.data()?.ownerId !== uid) return false;
+            await updateDoc(ref, {
+              verificationConfig: cleanConfig,
+              updatedAt: serverTimestamp(),
+            });
+            return true;
+          } catch {
+            return false;
+          }
+        })
+      );
+      updatedCloud += results.filter(Boolean).length;
+    }
+    return updatedCloud;
+  })();
+
+  const [updatedServerCount, updatedCloudCount] = await Promise.all([
+    serverSyncPromise,
+    firestoreSyncPromise,
+  ]);
+
+  return {
+    updatedLocalCount,
+    updatedServerCount,
+    updatedCloudCount,
+    totalTargetLinks: targetShareIds.length,
+  };
 }
 
 /**

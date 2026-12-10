@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Sparkles,
@@ -63,6 +63,7 @@ import { LiquidToggleSwitch } from './LiquidToggleSwitch';
 import { LiquidSelect } from './LiquidSelect';
 import { LiquidInfoTip } from './LiquidInfoTip';
 import { SortableSectionList } from './SortableSectionList';
+import { QrLogoStylePicker } from './QrLogoStylePicker';
 
 interface PresetsStudioViewProps {
   presets: TemplatePreset[];
@@ -137,6 +138,10 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
   const [qrDraft, setQrDraft] = useState<QrVerificationConfig>(qrVerificationConfig);
   const [savingQrCfg, setSavingQrCfg] = useState(false);
   const [qrSavedNote, setQrSavedNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    setQrDraft(qrVerificationConfig);
+  }, [qrVerificationConfig]);
 
   const availableFolders = useMemo(
     () => getAllAvailableFolders(presets, customFolders),
@@ -1923,6 +1928,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               </label>
               <input
                 type="text"
+                data-testid="qr-portal-title-input"
                 value={qrDraft.portalTitle}
                 onChange={(e) => setQrDraft((p) => ({ ...p, portalTitle: e.target.value }))}
                 className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
@@ -1935,6 +1941,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               </label>
               <input
                 type="text"
+                data-testid="qr-portal-badge-input"
                 value={qrDraft.verifiedBadgeText}
                 onChange={(e) => setQrDraft((p) => ({ ...p, verifiedBadgeText: e.target.value }))}
                 className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
@@ -2107,6 +2114,18 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
             </div>
 
             <div className="sm:col-span-2">
+              <QrLogoStylePicker
+                value={qrDraft.qrLogoStyle || 'classic'}
+                onChange={(nextStyle) =>
+                  setQrDraft((p) => ({ ...p, qrLogoStyle: nextStyle }))
+                }
+                logoUrl={pdfBranding.defaultLogoUrl || OFFICIAL_WINGS_LOGO_PATH}
+                accentColor={qrDraft.accentColor || '#0284c7'}
+                testIdPrefix="qr-logo-style"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
                 Hero Quality Badge
               </label>
@@ -2125,6 +2144,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               </label>
               <input
                 type="text"
+                data-testid="qr-portal-banner-input"
                 value={qrDraft.announcementBanner || ''}
                 onChange={(e) => setQrDraft((p) => ({ ...p, announcementBanner: e.target.value }))}
                 placeholder="e.g. Special Bulk Export Pricing — Free Factory Sample Dispatch Included"
@@ -2293,27 +2313,38 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
             />
           </div>
 
-          <div className="flex items-center justify-between pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             {qrSavedNote ? (
-              <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+              <span
+                data-testid="presets-qr-saved-note"
+                className="text-xs font-medium text-emerald-700 dark:text-emerald-300"
+              >
                 {qrSavedNote}
               </span>
             ) : (
-              <span />
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Saving updates every existing Quotation, Invoice, and Notice link live — no new URL or QR code needed.
+              </span>
             )}
             <button
               type="button"
+              data-testid="save-qr-portal-settings-btn"
               disabled={savingQrCfg}
               onClick={async () => {
                 setSavingQrCfg(true);
-                await onSaveQrVerificationConfig(qrDraft);
-                setSavingQrCfg(false);
-                setQrSavedNote('Saved verification branding to database.');
-                setTimeout(() => setQrSavedNote(null), 3000);
+                try {
+                  await onSaveQrVerificationConfig(qrDraft);
+                  setQrSavedNote(
+                    'Saved & synced live across all existing Quotes, Invoices & Notices (URLs & QR codes unchanged).'
+                  );
+                  setTimeout(() => setQrSavedNote(null), 4500);
+                } finally {
+                  setSavingQrCfg(false);
+                }
               }}
-              className="liquid-btn-primary px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer"
+              className="liquid-btn-primary px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-60"
             >
-              {savingQrCfg ? 'Saving…' : 'Save Portal Customization'}
+              {savingQrCfg ? 'Syncing All Live Links…' : 'Save & Apply to All Live Links'}
             </button>
           </div>
         </div>

@@ -68,6 +68,8 @@ export interface BankDetailsConfig {
   swiftCode?: string;
 }
 
+export type QrLogoBrandingStyle = 'minimal' | 'classic' | 'professional';
+
 export interface QrVerificationConfig {
   portalTitle: string;
   verifiedBadgeText: string;
@@ -100,6 +102,7 @@ export interface QrVerificationConfig {
   portalTintStyle?: 'crystal' | 'ocean' | 'emerald' | 'slate';
   portalGlassIntensity?: 'subtle' | 'crystal' | 'deep';
   portalButtonRadius?: 'pill' | 'rounded' | 'soft';
+  qrLogoStyle?: QrLogoBrandingStyle;
   qrSectionOrder?: QrPortalSectionId[];
 }
 
@@ -121,6 +124,98 @@ export type QrPortalSectionId =
   | 'document'
   | 'contact';
 
+export type SectionLabelKey =
+  | 'preparedFor'
+  | 'clientContact'
+  | 'paymentTerms'
+  | 'bankDetails'
+  | 'amountInWords'
+  | 'salesRep'
+  | 'authorizedSignature'
+  | 'subtotal'
+  | 'netTotal'
+  | 'notes';
+
+export type SectionLabelsMap = Record<SectionLabelKey, string>;
+
+export interface GlobalLayoutStyleDefaults {
+  headerBannerStyle: 'split' | 'top-band' | 'frosted-card' | 'minimal-line';
+  paperFrameStyle: 'none' | 'clean-line' | 'double-formal' | 'accent-bar' | 'corner-brackets';
+  fontFamily: 'sans' | 'serif' | 'mono';
+  tableStyle: 'modern' | 'striped' | 'bordered';
+  layoutDensity: 'compact' | 'balanced' | 'executive';
+  cornerStyle: 'rounded' | 'pill-headers' | 'sharp';
+  accentColorOverride: string;
+  secondaryColorOverride: string;
+  paperBgColor: string;
+  tableHeaderBgOverride: string;
+  textColorOverride: string;
+  textAlignment: 'left' | 'center' | 'right';
+  typographyScale: number;
+  paperPaddingPx: number;
+  footerDisclaimer: string;
+  showBankDetails: boolean;
+  // Granular Item Column & Section Visibility Defaults
+  showItemNumbers?: boolean;
+  showProductThumbnails?: boolean;
+  showSkuColumn?: boolean;
+  showItemDescription?: boolean;
+  showItemQuantity?: boolean;
+  showItemUnit?: boolean;
+  showItemUnitPrice?: boolean;
+  showDiscountColumn?: boolean;
+  showItemLineTotal?: boolean;
+  showFinancialSummary?: boolean;
+  showCommercialSpecsRow?: boolean;
+  showNotesBlock?: boolean;
+  showClientAddressBlock?: boolean;
+  showCompanyContactHeader?: boolean;
+  // Quotation Workspace Defaults
+  showQuoteValidityBadge?: boolean;
+  showQuoteAcceptanceBox?: boolean;
+  // Invoice Workspace Defaults
+  invoicePaymentStamp?: 'none' | 'UNPAID' | 'PAID' | 'PARTIAL' | 'OVERDUE' | 'PROFORMA';
+  showInvoiceDueHighlight?: boolean;
+  showInvoiceRemittanceStrip?: boolean;
+  // Notice Workspace Defaults
+  showNoticeRecipientBlock?: boolean;
+  noticeSubjectStyle?: 'accent-left' | 'tinted-card' | 'minimal-underline' | 'solid-banner';
+  noticeCategoryBadge?: string;
+  noticeLineSpacing?: 'compact' | 'comfortable' | 'relaxed';
+  noticeItemsLayout?: 'cards' | 'table';
+  showNoticeItemsTotal?: boolean;
+}
+
+export interface NumberPatternModeConfig {
+  prefix: string;
+  suffix: string;
+  pattern: string;
+  nextSequence: number;
+  padLength: number;
+}
+
+export interface NumberGeneratorConfig {
+  quotation: NumberPatternModeConfig;
+  invoice: NumberPatternModeConfig;
+  note: NumberPatternModeConfig;
+  autoSyncActivePreview?: boolean;
+}
+
+export type ValidityPresetOption = '30d' | '1y' | 'custom';
+
+export interface ValidityDefaultsConfig {
+  defaultPreset: ValidityPresetOption;
+  customDays: number;
+}
+
+export interface GlobalDocumentDefaults {
+  sectionLabels: SectionLabelsMap;
+  layoutStyling: GlobalLayoutStyleDefaults;
+  bankDetails: BankDetailsConfig;
+  numberGenerator: NumberGeneratorConfig;
+  validityDefaults: ValidityDefaultsConfig;
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;
@@ -134,6 +229,7 @@ export interface UserProfile {
   defaultCurrency: CurrencyCode;
   pdfBranding: PdfBrandingConfig;
   qrVerificationConfig: QrVerificationConfig;
+  documentDefaults?: GlobalDocumentDefaults;
   conflictStrategy?: ConflictStrategy;
   onboardingCompleted: boolean;
   createdAt?: string;
@@ -253,6 +349,31 @@ export interface PresetLayoutConfig {
   companyPhoneOverride?: string;
   companyEmailOverride?: string;
   companyTaxOverride?: string;
+  // Granular Item Detail Visibility Toggles (Quotation, Invoice & Notice)
+  showItemDescription?: boolean;
+  showItemQuantity?: boolean;
+  showItemUnit?: boolean;
+  showItemUnitPrice?: boolean;
+  showItemLineTotal?: boolean;
+  showFinancialSummary?: boolean;
+  showCommercialSpecsRow?: boolean;
+  showNotesBlock?: boolean;
+  showClientAddressBlock?: boolean;
+  showCompanyContactHeader?: boolean;
+  // Quotation Workspace Customizations
+  showQuoteValidityBadge?: boolean;
+  showQuoteAcceptanceBox?: boolean;
+  // Invoice Workspace Customizations
+  invoicePaymentStamp?: 'none' | 'UNPAID' | 'PAID' | 'PARTIAL' | 'OVERDUE' | 'PROFORMA';
+  showInvoiceDueHighlight?: boolean;
+  showInvoiceRemittanceStrip?: boolean;
+  // Notice Workspace Customizations
+  showNoticeRecipientBlock?: boolean;
+  noticeSubjectStyle?: 'accent-left' | 'tinted-card' | 'minimal-underline' | 'solid-banner';
+  noticeCategoryBadge?: string;
+  noticeLineSpacing?: 'compact' | 'comfortable' | 'relaxed';
+  noticeItemsLayout?: 'cards' | 'table';
+  showNoticeItemsTotal?: boolean;
 }
 
 export interface TemplatePreset {
@@ -295,12 +416,24 @@ export interface QuotationLineItem {
   imageDataUrl?: string;
 }
 
+export type VoiceMemoTargetType = 'line_item' | 'customer_request';
+
 export interface AuditLogEntry {
   id: string;
   timestamp: string;
   actor: string;
   action: string;
   detail: string;
+  entryType?: 'system' | 'voice_memo';
+  voiceTargetType?: VoiceMemoTargetType;
+  voiceTargetId?: string;
+  voiceTargetLabel?: string;
+  voiceTargetSku?: string;
+  voiceTranscript?: string;
+  voiceSummary?: string;
+  voiceDurationSec?: number;
+  voiceActionItems?: string[];
+  voiceModelUsed?: string;
 }
 
 export interface SignatureConfig {

@@ -17,6 +17,7 @@
         "defaultCurrency": { "type": "string", "maxLength": 10 },
         "pdfBranding": { "type": "object" },
         "qrVerificationConfig": { "type": "object" },
+        "documentDefaults": { "type": "object" },
         "conflictStrategy": { "type": "string", "maxLength": 32 },
         "onboardingCompleted": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },

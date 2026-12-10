@@ -75,6 +75,7 @@ export const DEFAULT_QR_VERIFICATION: QrVerificationConfig = {
   showVerificationHash: true,
   portalThemePreference: 'match-user',
   customHeroBadge: 'ISO 9001:2015 Certified Manufacturing',
+  qrLogoStyle: 'classic',
 };
 
 export function buildDefaultEmailTemplates(ownerId: string): EmailTemplate[] {

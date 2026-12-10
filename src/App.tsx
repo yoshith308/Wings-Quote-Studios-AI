@@ -14,6 +14,7 @@ import type {
   DensityMode,
   DocumentMode,
   EmailTemplate,
+  GlobalDocumentDefaults,
   NavTab,
   QrVerificationConfig,
   Quotation,
@@ -30,11 +31,18 @@ import {
 import {
   calculateQuotationTotals,
   createSafeId,
-  generateInvoiceNumber,
-  generateInvoicePoNumber,
-  generateNoticeNumber,
-  generateQuoteNumber,
 } from './utils/calculations';
+import {
+  advanceNumberGeneratorCounter,
+  buildMergedPresetConfig,
+  computeValidUntilDate,
+  generateConfiguredDocumentNumber,
+  generateConfiguredInvoicePoNumber,
+  hasPerDocumentOverrides,
+  inferValidityPreset,
+  normalizeGlobalDocumentDefaults,
+  reformatDocumentNumberWithPattern,
+} from './utils/documentSettings';
 import {
   clampGlassTint,
   computeGlassTintVariables,
@@ -66,6 +74,7 @@ import {
   enqueueOfflineMutation,
   loadLocalWorkspace,
   loadOfflineMutations,
+  propagateQrVerificationConfigToAllPublicDocs,
   publishPublicQuoteSnapshot,
   revokePublicQuoteSnapshot,
   saveLocalWorkspace,
@@ -79,6 +88,7 @@ import {
   WorkspaceDataManager,
   type PublishPublicQuoteResult,
 } from './services/dataManager';
+import { normalizeQrVerificationConfig } from './utils/publicQuoteNormalizer';
 import type { BackupBundle } from './utils/cryptoBackup';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OnboardingFlow } from './components/OnboardingFlow';
@@ -98,6 +108,7 @@ import { AiAssistantOverlay } from './components/AiAssistantOverlay';
 import { LiquidGlassFilters } from './components/LiquidGlassFilters';
 import { LiquidGlassCaret } from './components/LiquidGlassCaret';
 import {
+  probePublicShareOriginStatus,
   resolveAppRouteLock,
   resolveDocumentMode,
   resolveStrictPersistentShareId,
@@ -140,9 +151,13 @@ function createFreshQuotation(
   mode: DocumentMode = 'quotation'
 ): Quotation {
   const now = new Date();
-  const valid = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
   const issueDate = now.toISOString().slice(0, 10);
-  const validUntil = valid.toISOString().slice(0, 10);
+  const globalDefaults = normalizeGlobalDocumentDefaults(profile.documentDefaults);
+  const validUntil = computeValidUntilDate(
+    issueDate,
+    globalDefaults.validityDefaults.defaultPreset,
+    globalDefaults.validityDefaults.customDays
+  );
 
   const longTermAll = loadLongTermWorkspaceConfig();
   const longTerm = longTermAll[mode];
@@ -167,16 +182,16 @@ function createFreshQuotation(
     .map((q) => q.payload.invoicePoNumber || q.payload.referencePoNumber || '')
     .filter(Boolean);
 
-  const generatedNumber =
-    mode === 'invoice'
-      ? generateInvoiceNumber(sameModeQuotes.length, existingNums)
-      : mode === 'note'
-        ? generateNoticeNumber(sameModeQuotes.length, existingNums)
-        : generateQuoteNumber(sameModeQuotes.length, existingNums);
+  const generatedNumber = generateConfiguredDocumentNumber(
+    mode,
+    globalDefaults.numberGenerator,
+    existingNums,
+    now
+  ).number;
 
   const generatedPo =
     mode === 'invoice'
-      ? generateInvoicePoNumber(sameModeQuotes.length, existingPos)
+      ? generateConfiguredInvoicePoNumber(globalDefaults.numberGenerator, existingPos, now)
       : undefined;
 
   const defaultTitle =
@@ -192,6 +207,7 @@ function createFreshQuotation(
       : '50% advance upon order confirmation; balance due prior to dispatch.');
 
   const defaultFooterDisclaimer =
+    globalDefaults.layoutStyling.footerDisclaimer?.trim() ||
     longTerm?.footerDisclaimer ||
     modePreset?.config.footerDisclaimer ||
     profile.pdfBranding.customFooterText ||
@@ -233,6 +249,7 @@ function createFreshQuotation(
       companyPhone: profile.pdfBranding.companyPhone || profile.companyPhone,
       companyEmail: profile.pdfBranding.companyEmail || profile.companyEmail,
       companyTaxNumber: profile.pdfBranding.taxNumber || profile.taxNumber,
+      bankDetails: { ...globalDefaults.bankDetails },
       lineItems: [],
       taxRatePercent: 18,
       vatEnabled: mode === 'quotation',
@@ -283,7 +300,7 @@ function WingsAppContent() {
     routeKind: PublicRouteKind;
   } | null>(() => {
     if (typeof window === 'undefined') return null;
-    const lock = resolveAppRouteLock(window.location.search);
+    const lock = resolveAppRouteLock(window.location.search, window.location.pathname);
     return lock.isPublicQuotePortal && lock.lockedShareId && lock.routeKind
       ? { shareId: lock.lockedShareId, routeKind: lock.routeKind }
       : null;
@@ -600,12 +617,13 @@ function WingsAppContent() {
   useEffect(() => {
     if (publicShareId) return;
     void refreshRates();
+    void probePublicShareOriginStatus();
   }, [publicShareId, refreshRates]);
 
-  // Listen to browser back/forward for ?quote= or ?notice= changes with strict route lock
+  // Listen to browser back/forward for ?quote=, ?invoice=, ?notice=, or /quote/:id changes with strict route lock
   useEffect(() => {
     const onPop = () => {
-      const lock = resolveAppRouteLock(window.location.search);
+      const lock = resolveAppRouteLock(window.location.search, window.location.pathname);
       setPublicRoute(
         lock.isPublicQuotePortal && lock.lockedShareId && lock.routeKind
           ? { shareId: lock.lockedShareId, routeKind: lock.routeKind }
@@ -846,19 +864,54 @@ function WingsAppContent() {
         await upsertQuotationToFirestore(ownerId, normalized, !exists);
       }
 
+      // Auto-increment persisted database number generator counter when saving a new document
+      if (!exists) {
+        const currentDefaults = normalizeGlobalDocumentDefaults(profile.documentDefaults);
+        const advancedGen = advanceNumberGeneratorCounter(
+          currentDefaults.numberGenerator,
+          savedMode,
+          normalized.quoteNumber
+        );
+        if (
+          advancedGen[savedMode].nextSequence !==
+          currentDefaults.numberGenerator[savedMode].nextSequence
+        ) {
+          const updatedProfile: UserProfile = {
+            ...profile,
+            documentDefaults: {
+              ...currentDefaults,
+              numberGenerator: advancedGen,
+            },
+            updatedAt: now,
+          };
+          setProfile(updatedProfile);
+          if (isAuthenticated) {
+            void saveProfileToFirestore(updatedProfile).catch(() => {});
+          }
+        }
+      }
+
       // Keep the public snapshot synchronized in-place under the exact persistent shareId
       const matchedPreset =
         presets.find((p) => p.id === normalized.presetId) ||
         presets.find((p) => p.isOfficial) ||
         presets[0];
       if (matchedPreset && normalized.publicShareId) {
+        const effectivePreset: TemplatePreset = {
+          ...matchedPreset,
+          config: buildMergedPresetConfig(
+            matchedPreset.config,
+            profile.documentDefaults,
+            normalized.payload.presetOverrides
+          ),
+        };
         await publishPublicQuoteSnapshot(
           {
             shareId: normalized.publicShareId,
             ownerId,
             quoteNumber: normalized.quoteNumber,
             quoteData: normalized,
-            presetData: matchedPreset,
+            presetData: effectivePreset,
             verificationConfig: profile.qrVerificationConfig,
             updatedAt: now,
           },
@@ -882,7 +935,7 @@ function WingsAppContent() {
         savedMode === 'invoice' ? 'invoice' : savedMode === 'note' ? 'notice' : 'quotation';
       notify(`Saved ${savedKind} ${normalized.quoteNumber}`);
     },
-    [isAuthenticated, notify, ownerId, presets, profile.qrVerificationConfig, quotations]
+    [isAuthenticated, notify, ownerId, presets, profile, quotations]
   );
 
   // Publish public QR snapshot & strictly preserve existing quotation's shareId across edits
@@ -929,13 +982,22 @@ function WingsAppContent() {
         }
       }
 
+      const effectivePreset: TemplatePreset = {
+        ...preset,
+        config: buildMergedPresetConfig(
+          preset.config,
+          profile.documentDefaults,
+          normalized.payload.presetOverrides
+        ),
+      };
+
       const publishResult = await publishPublicQuoteSnapshot(
         {
           shareId,
           ownerId,
           quoteNumber: normalized.quoteNumber,
           quoteData: normalized,
-          presetData: preset,
+          presetData: effectivePreset,
           verificationConfig: effectiveQrConfig,
           createdAt: exists ? existingSaved!.createdAt : now,
           updatedAt: now,
@@ -956,7 +1018,7 @@ function WingsAppContent() {
 
       return publishResult;
     },
-    [isAuthenticated, ownerId, profile.qrVerificationConfig, quotations]
+    [isAuthenticated, ownerId, profile.documentDefaults, profile.qrVerificationConfig, quotations]
   );
 
   // Email Templates CRUD
@@ -1392,6 +1454,19 @@ function WingsAppContent() {
       if (isAuthenticated) {
         await saveProfileToFirestore(normalized);
       }
+      // If QR Portal config changed via profile save, propagate live across all existing links
+      if (
+        JSON.stringify(normalized.qrVerificationConfig) !==
+        JSON.stringify(profile.qrVerificationConfig)
+      ) {
+        await propagateQrVerificationConfigToAllPublicDocs(
+          ownerId,
+          quotations,
+          normalized.qrVerificationConfig,
+          isAuthenticated,
+          [activeQuotation.publicShareId]
+        ).catch(() => {});
+      }
       // Sync updated company branding into current draft quotation
       setActiveQuotation((prev) => ({
         ...prev,
@@ -1406,23 +1481,229 @@ function WingsAppContent() {
       }));
       notify('Saved profile & PDF branding settings');
     },
-    [isAuthenticated, notify]
+    [activeQuotation.publicShareId, isAuthenticated, notify, ownerId, profile.qrVerificationConfig, quotations]
   );
 
   const handleSaveQrVerificationConfig = useCallback(
     async (qrConfig: QrVerificationConfig) => {
+      const normalizedQrConfig = normalizeQrVerificationConfig(qrConfig);
       const updatedProfile: UserProfile = {
         ...profile,
-        qrVerificationConfig: qrConfig,
+        qrVerificationConfig: normalizedQrConfig,
         updatedAt: new Date().toISOString(),
       };
       setProfile(updatedProfile);
       if (isAuthenticated) {
         await saveProfileToFirestore(updatedProfile);
       }
-      notify('Updated Public QR Verification Portal customization');
+      const syncStats = await propagateQrVerificationConfigToAllPublicDocs(
+        ownerId,
+        quotations,
+        normalizedQrConfig,
+        isAuthenticated,
+        [activeQuotation.publicShareId]
+      );
+      const updatedAny = Math.max(
+        syncStats.updatedLocalCount,
+        syncStats.updatedServerCount,
+        syncStats.updatedCloudCount
+      );
+      notify(
+        updatedAny > 0
+          ? `Saved & applied Public QR Portal settings live across ${updatedAny} existing link${updatedAny === 1 ? '' : 's'} (URLs & QR codes unchanged)`
+          : 'Saved Public QR Portal settings — applies automatically to all Quotes, Invoices & Notices'
+      );
     },
-    [isAuthenticated, notify, profile]
+    [activeQuotation.publicShareId, isAuthenticated, notify, ownerId, profile, quotations]
+  );
+
+  // Centralized Global Document Defaults (Layout/Colors, Section Labels, Bank Transfer, Number Generator, Validity)
+  const handleSaveDocumentDefaults = useCallback(
+    async (nextRaw: GlobalDocumentDefaults) => {
+      const now = new Date().toISOString();
+      const prevDefaults = normalizeGlobalDocumentDefaults(profile.documentDefaults);
+      const normalized = normalizeGlobalDocumentDefaults(nextRaw);
+
+      const updatedProfile: UserProfile = {
+        ...profile,
+        documentDefaults: normalized,
+        updatedAt: now,
+      };
+      setProfile(updatedProfile);
+      if (isAuthenticated) {
+        await saveProfileToFirestore(updatedProfile);
+      }
+
+      // Compute dynamically updated active document (preserving its exact publicShareId!)
+      const activeMode = resolveDocumentMode(
+        activeQuotation.payload.documentMode,
+        undefined,
+        activeQuotation
+      );
+      const overrideFlags = hasPerDocumentOverrides(activeQuotation, prevDefaults);
+
+      const shouldReformatNum = normalized.numberGenerator.autoSyncActivePreview !== false;
+      const reformattedQuoteNumber = shouldReformatNum
+        ? reformatDocumentNumberWithPattern(
+            activeQuotation.quoteNumber,
+            activeMode,
+            normalized.numberGenerator,
+            new Date(activeQuotation.payload.issueDate || now)
+          )
+        : activeQuotation.quoteNumber;
+
+      // Update draft validity if active document is a Draft whose validity matched the previous global default
+      const currentValidity = inferValidityPreset(
+        activeQuotation.payload.issueDate,
+        activeQuotation.payload.validUntil
+      );
+      const matchedPrevValidity =
+        activeQuotation.status === 'Draft' &&
+        (currentValidity.preset === prevDefaults.validityDefaults.defaultPreset ||
+          (prevDefaults.validityDefaults.defaultPreset === 'custom' &&
+            currentValidity.days === prevDefaults.validityDefaults.customDays));
+
+      const nextValidUntil = matchedPrevValidity
+        ? computeValidUntilDate(
+            activeQuotation.payload.issueDate,
+            normalized.validityDefaults.defaultPreset,
+            normalized.validityDefaults.customDays
+          )
+        : activeQuotation.payload.validUntil;
+
+      const nextBankDetails = overrideFlags.hasCustomBank
+        ? activeQuotation.payload.bankDetails
+        : { ...normalized.bankDetails };
+
+      const nextFooterDisclaimer =
+        !activeQuotation.payload.footerDisclaimer ||
+        activeQuotation.payload.footerDisclaimer === prevDefaults.layoutStyling.footerDisclaimer
+          ? normalized.layoutStyling.footerDisclaimer || activeQuotation.payload.footerDisclaimer
+          : activeQuotation.payload.footerDisclaimer;
+
+      const updatedActive: Quotation = {
+        ...activeQuotation,
+        quoteNumber: reformattedQuoteNumber,
+        updatedAt: now,
+        payload: {
+          ...activeQuotation.payload,
+          validUntil: nextValidUntil,
+          invoiceDueDate:
+            activeMode === 'invoice' && matchedPrevValidity
+              ? nextValidUntil
+              : activeQuotation.payload.invoiceDueDate,
+          invoiceNumber:
+            activeMode === 'invoice'
+              ? reformattedQuoteNumber
+              : activeQuotation.payload.invoiceNumber,
+          savedQuotationNumber:
+            activeMode === 'quotation'
+              ? reformattedQuoteNumber
+              : activeQuotation.payload.savedQuotationNumber,
+          noteReference:
+            activeMode === 'note'
+              ? reformattedQuoteNumber
+              : activeQuotation.payload.noteReference,
+          bankDetails: nextBankDetails,
+          footerDisclaimer: nextFooterDisclaimer,
+        },
+      };
+
+      setActiveQuotation(updatedActive);
+
+      // Update matching saved record & sync existing published QR portals in-place (ZERO URL/QR regeneration!)
+      const activeWasSaved = quotations.some((q) => q.id === updatedActive.id);
+      const nextQuotations = activeWasSaved
+        ? quotations.map((q) => (q.id === updatedActive.id ? updatedActive : q))
+        : quotations;
+
+      if (activeWasSaved) {
+        setQuotations(nextQuotations);
+        if (isAuthenticated) {
+          void upsertQuotationToFirestore(ownerId, updatedActive, false).catch(() => {});
+        }
+      }
+
+      // Sync active document & all saved published documents in-place under their exact persistent publicShareIds
+      const docsToSync: Quotation[] = [];
+      const seenShareIds = new Set<string>();
+      if (updatedActive.publicShareId) {
+        docsToSync.push(updatedActive);
+        seenShareIds.add(updatedActive.publicShareId);
+      }
+      for (const q of nextQuotations) {
+        if (q.publicShareId && !seenShareIds.has(q.publicShareId)) {
+          const qMode = resolveDocumentMode(q.payload.documentMode, undefined, q);
+          const qOverrides = hasPerDocumentOverrides(q, prevDefaults);
+          const syncedQ: Quotation = {
+            ...q,
+            quoteNumber: shouldReformatNum
+              ? reformatDocumentNumberWithPattern(
+                  q.quoteNumber,
+                  qMode,
+                  normalized.numberGenerator,
+                  new Date(q.payload.issueDate || now)
+                )
+              : q.quoteNumber,
+            payload: {
+              ...q.payload,
+              bankDetails: qOverrides.hasCustomBank
+                ? q.payload.bankDetails
+                : { ...normalized.bankDetails },
+            },
+            updatedAt: now,
+          };
+          docsToSync.push(syncedQ);
+          seenShareIds.add(q.publicShareId);
+        }
+      }
+
+      if (docsToSync.length > 0) {
+        // Also reflect any pattern reformatting in saved quotations list when auto-sync is enabled
+        if (shouldReformatNum && nextQuotations.length > 0) {
+          const syncedById = new Map(docsToSync.map((d) => [d.id, d]));
+          setQuotations((prev) => prev.map((q) => syncedById.get(q.id) || q));
+        }
+
+        await Promise.all(
+          docsToSync.map(async (docItem) => {
+            if (!docItem.publicShareId) return;
+            const matchedPreset =
+              presets.find((p) => p.id === docItem.presetId) ||
+              presets.find((p) => p.isOfficial) ||
+              presets[0];
+            if (!matchedPreset) return;
+            const effectivePreset: TemplatePreset = {
+              ...matchedPreset,
+              config: buildMergedPresetConfig(
+                matchedPreset.config,
+                normalized,
+                docItem.payload.presetOverrides
+              ),
+            };
+            await publishPublicQuoteSnapshot(
+              {
+                shareId: docItem.publicShareId,
+                ownerId,
+                quoteNumber: docItem.quoteNumber,
+                quoteData: docItem,
+                presetData: effectivePreset,
+                verificationConfig: updatedProfile.qrVerificationConfig,
+                createdAt: docItem.createdAt,
+                updatedAt: now,
+              },
+              isAuthenticated,
+              true
+            ).catch(() => {});
+          })
+        );
+      }
+
+      notify(
+        'Saved global document settings — updated live preview, numbers & QR links without changing URLs'
+      );
+    },
+    [activeQuotation, isAuthenticated, notify, ownerId, presets, profile, quotations]
   );
 
   // Saved Quotations / Invoices / Notices Actions (3 isolated workspaces)
@@ -1447,7 +1728,9 @@ function WingsAppContent() {
   const handleDuplicateQuotation = useCallback(
     async (quote: Quotation) => {
       const now = new Date().toISOString();
+      const nowDate = new Date(now);
       const mode = resolveDocumentMode(quote.payload.documentMode, undefined, quote);
+      const globalDefaults = normalizeGlobalDocumentDefaults(profile.documentDefaults);
       const sameMode = quotations.filter(
         (q) => resolveDocumentMode(q.payload.documentMode, undefined, q) === mode
       );
@@ -1455,15 +1738,15 @@ function WingsAppContent() {
       const existingPos = sameMode
         .map((q) => q.payload.invoicePoNumber || q.payload.referencePoNumber || '')
         .filter(Boolean);
-      const nextNum =
-        mode === 'invoice'
-          ? generateInvoiceNumber(sameMode.length, existingNums)
-          : mode === 'note'
-            ? generateNoticeNumber(sameMode.length, existingNums)
-            : generateQuoteNumber(sameMode.length, existingNums);
+      const nextNum = generateConfiguredDocumentNumber(
+        mode,
+        globalDefaults.numberGenerator,
+        existingNums,
+        nowDate
+      ).number;
       const nextPo =
         mode === 'invoice'
-          ? generateInvoicePoNumber(sameMode.length, existingPos)
+          ? generateConfiguredInvoicePoNumber(globalDefaults.numberGenerator, existingPos, nowDate)
           : quote.payload.invoicePoNumber;
       const dup: Quotation = {
         ...quote,
@@ -1480,19 +1763,38 @@ function WingsAppContent() {
         updatedAt: now,
       };
       setQuotations((prev) => [dup, ...prev]);
+
+      // Advance persisted number generator sequence counter
+      const advancedGen = advanceNumberGeneratorCounter(
+        globalDefaults.numberGenerator,
+        mode,
+        nextNum
+      );
+      const updatedProfile: UserProfile = {
+        ...profile,
+        documentDefaults: {
+          ...globalDefaults,
+          numberGenerator: advancedGen,
+        },
+        updatedAt: now,
+      };
+      setProfile(updatedProfile);
+
       if (isAuthenticated) {
         await upsertQuotationToFirestore(ownerId, dup, true);
+        void saveProfileToFirestore(updatedProfile).catch(() => {});
       }
       notify(`Duplicated as ${dup.quoteNumber}`);
     },
-    [isAuthenticated, notify, ownerId, quotations]
+    [isAuthenticated, notify, ownerId, profile, quotations]
   );
 
   const handleUpdateQuotationStatus = useCallback(
     async (quoteId: string, status: QuotationStatus) => {
       const target = quotations.find((q) => q.id === quoteId);
       if (!target) return;
-      const updated: Quotation = { ...target, status, updatedAt: new Date().toISOString() };
+      const now = new Date().toISOString();
+      const updated: Quotation = { ...target, status, updatedAt: now };
       setQuotations((prev) => prev.map((q) => (q.id === quoteId ? updated : q)));
       if (activeQuotation.id === quoteId) {
         setActiveQuotation(updated);
@@ -1500,8 +1802,46 @@ function WingsAppContent() {
       if (isAuthenticated) {
         await upsertQuotationToFirestore(ownerId, updated, false);
       }
+      if (updated.publicShareId) {
+        const matchedPreset =
+          presets.find((p) => p.id === updated.presetId) ||
+          presets.find((p) => p.isOfficial) ||
+          presets[0];
+        if (matchedPreset) {
+          const effectivePreset: TemplatePreset = {
+            ...matchedPreset,
+            config: buildMergedPresetConfig(
+              matchedPreset.config,
+              profile.documentDefaults,
+              updated.payload.presetOverrides
+            ),
+          };
+          await publishPublicQuoteSnapshot(
+            {
+              shareId: updated.publicShareId,
+              ownerId,
+              quoteNumber: updated.quoteNumber,
+              quoteData: updated,
+              presetData: effectivePreset,
+              verificationConfig: profile.qrVerificationConfig,
+              createdAt: updated.createdAt,
+              updatedAt: now,
+            },
+            isAuthenticated,
+            true
+          ).catch(() => {});
+        }
+      }
     },
-    [activeQuotation.id, isAuthenticated, ownerId, quotations]
+    [
+      activeQuotation.id,
+      isAuthenticated,
+      ownerId,
+      presets,
+      profile.documentDefaults,
+      profile.qrVerificationConfig,
+      quotations,
+    ]
   );
 
   const handleDeleteQuotation = useCallback(
@@ -1872,6 +2212,7 @@ function WingsAppContent() {
             onTogglePrintPreview={() => setIsPrintPreview((v) => !v)}
             densityMode={densityMode}
             onChangeDensityMode={setDensityMode}
+            onOpenSettings={() => handleSelectTab('settings')}
             externalModalTrigger={builderModalTrigger}
             onClearModalTrigger={() => setBuilderModalTrigger(null)}
           />
@@ -1883,6 +2224,7 @@ function WingsAppContent() {
             quotations={quotations}
             presets={presets}
             pdfBranding={profile.pdfBranding}
+            documentDefaults={profile.documentDefaults}
             isLoading={isHydrating}
             onNewQuotation={handleNewQuotation}
             onOpenQuotation={(q) => {
@@ -2057,6 +2399,7 @@ function WingsAppContent() {
             pendingOfflineCount={pendingOfflineCount}
             onFlushOfflineQueue={handleFlushOfflineQueue}
             onSaveProfile={handleSaveProfile}
+            onSaveDocumentDefaults={handleSaveDocumentDefaults}
             onSignOut={handleSignOut}
             onGoogleSignIn={handleGoogleSignIn}
             onExportBackupBundle={handleExportBackupBundle}

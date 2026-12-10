@@ -229,6 +229,182 @@ async function startServer() {
     return res.json({ ok: true, shareId, removed: existed });
   });
 
+  // Cached reachability check for AI Studio shared preview URLs (`ais-pre-*.run.app`) so QR codes
+  // never blindly rewrite to an unpublished 404 endpoint ("URL was not found on this server").
+  const publicOriginProbeCache = new Map<
+    string,
+    {
+      checkedAt: number;
+      sharedReachable: boolean;
+      sharedHttpStatus: number | null;
+    }
+  >();
+
+  app.get('/api/public-origin-status', async (req, res) => {
+    try {
+      const rawOrigin = String(req.query.origin || '').trim();
+      const envAppUrl = (process.env.APP_URL || '').trim();
+      const envSharedUrl = (process.env.SHARED_APP_URL || '').trim();
+
+      let currentOrigin = '';
+      try {
+        const parsed = new URL(rawOrigin || envAppUrl || `http://localhost:${PORT}`);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          currentOrigin = `${parsed.protocol}//${parsed.host}`;
+        }
+      } catch {
+        currentOrigin = '';
+      }
+
+      if (!currentOrigin) {
+        return res.status(400).json({ error: 'Valid origin parameter is required.' });
+      }
+
+      const parsedCurrent = new URL(currentOrigin);
+      const isAisDev = /^ais-dev-[a-z0-9.-]+\.run\.app$/i.test(parsedCurrent.hostname);
+
+      // Only probe a strictly validated `ais-pre-*.run.app` or explicit `SHARED_APP_URL`
+      let sharedCandidate: string | null = null;
+      if (envSharedUrl) {
+        try {
+          const parsedShared = new URL(envSharedUrl);
+          if (parsedShared.protocol === 'https:' || parsedShared.protocol === 'http:') {
+            sharedCandidate = `${parsedShared.protocol}//${parsedShared.host}`;
+          }
+        } catch {
+          sharedCandidate = null;
+        }
+      } else if (isAisDev) {
+        const candidateHost = parsedCurrent.hostname.replace(/^ais-dev-/i, 'ais-pre-');
+        if (/^ais-pre-[a-z0-9.-]+\.run\.app$/i.test(candidateHost)) {
+          sharedCandidate = `${parsedCurrent.protocol}//${candidateHost}`;
+        }
+      }
+
+      if (!sharedCandidate || sharedCandidate === currentOrigin) {
+        return res.json({
+          currentOrigin,
+          sharedCandidate: null,
+          sharedReachable: false,
+          sharedHttpStatus: null,
+          recommendedOrigin: currentOrigin,
+          reason: 'direct_origin',
+        });
+      }
+
+      const now = Date.now();
+      const cached = publicOriginProbeCache.get(sharedCandidate);
+      if (cached && now - cached.checkedAt < 60_000) {
+        return res.json({
+          currentOrigin,
+          sharedCandidate,
+          sharedReachable: cached.sharedReachable,
+          sharedHttpStatus: cached.sharedHttpStatus,
+          recommendedOrigin: cached.sharedReachable ? sharedCandidate : currentOrigin,
+          reason: cached.sharedReachable ? 'shared_live' : 'shared_not_published_404',
+        });
+      }
+
+      let sharedReachable = false;
+      let sharedHttpStatus: number | null = null;
+      try {
+        const probeRes = await fetch(`${sharedCandidate}/`, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(3000),
+        });
+        sharedHttpStatus = probeRes.status;
+        // 2xx or 3xx confirms the shared Cloud Run deployment exists; 404/5xx means unpublished/down
+        sharedReachable = probeRes.status >= 200 && probeRes.status < 400;
+      } catch {
+        sharedReachable = false;
+        sharedHttpStatus = null;
+      }
+
+      publicOriginProbeCache.set(sharedCandidate, {
+        checkedAt: now,
+        sharedReachable,
+        sharedHttpStatus,
+      });
+
+      return res.json({
+        currentOrigin,
+        sharedCandidate,
+        sharedReachable,
+        sharedHttpStatus,
+        recommendedOrigin: sharedReachable ? sharedCandidate : currentOrigin,
+        reason: sharedReachable ? 'shared_live' : 'shared_not_published_404',
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Origin status check failed';
+      return res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/public-quotes/sync-verification-config', (req, res) => {
+    try {
+      const body = req.body as
+        | {
+            ownerId?: string;
+            shareIds?: string[];
+            verificationConfig?: Record<string, unknown>;
+          }
+        | undefined;
+      if (!body?.verificationConfig || typeof body.verificationConfig !== 'object') {
+        return res.status(400).json({ error: 'verificationConfig object is required.' });
+      }
+      const ownerId = typeof body.ownerId === 'string' ? body.ownerId.trim() : '';
+      const explicitIds = new Set<string>(
+        Array.isArray(body.shareIds)
+          ? body.shareIds
+              .map((id) => (typeof id === 'string' ? id.trim() : ''))
+              .filter((id) => SHARE_ID_RE.test(id))
+          : []
+      );
+      if (!ownerId && explicitIds.size === 0) {
+        return res.json({ ok: true, updatedCount: 0, updatedShareIds: [] });
+      }
+
+      const nowIso = new Date().toISOString();
+      const updatedShareIds: string[] = [];
+
+      for (const [shareId, existing] of publicQuotesMap.entries()) {
+        if (!existing || typeof existing !== 'object') continue;
+        const existingOwner =
+          typeof existing.ownerId === 'string'
+            ? existing.ownerId.trim()
+            : typeof (existing.quoteData as { ownerId?: unknown } | undefined)?.ownerId === 'string'
+              ? String((existing.quoteData as { ownerId: string }).ownerId).trim()
+              : '';
+        const matchesOwner = Boolean(ownerId && existingOwner && existingOwner === ownerId);
+        const matchesId = explicitIds.has(shareId);
+        if (!matchesOwner && !matchesId) continue;
+
+        publicQuotesMap.set(shareId, {
+          ...existing,
+          shareId,
+          createdAt: existing.createdAt,
+          verificationConfig: { ...body.verificationConfig },
+          updatedAt: nowIso,
+        });
+        updatedShareIds.push(shareId);
+      }
+
+      if (updatedShareIds.length > 0) {
+        persistPublicQuotesMirror();
+      }
+
+      return res.json({
+        ok: true,
+        updatedCount: updatedShareIds.length,
+        updatedShareIds,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to sync verification config';
+      return res.status(500).json({ error: msg });
+    }
+  });
+
 
   // Live currency conversion anchored to LKR (Sri Lankan Rupees)
   app.get('/api/rates', async (_req, res) => {
@@ -1062,6 +1238,164 @@ Match existing catalogItemId/customerId whenever possible; infer realistic indus
       res.json(parseModelJson(response.text, { lineItems: [] }));
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Voice-to-Quote conversion failed';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Voice Memo AI Audio Transcription for Line Items & Customer Requests (/api/ai/transcribe-voice-memo)
+  app.post('/api/ai/transcribe-voice-memo', async (req, res) => {
+    try {
+      const {
+        audioBase64 = '',
+        mimeType = 'audio/webm',
+        targetType = 'customer_request',
+        targetLabel = 'Customer Request',
+        targetSku = '',
+        durationSec = 0,
+        documentNumber = '',
+        customerName = '',
+      } = req.body as {
+        audioBase64?: string;
+        mimeType?: string;
+        targetType?: 'line_item' | 'customer_request';
+        targetLabel?: string;
+        targetSku?: string;
+        durationSec?: number;
+        documentNumber?: string;
+        customerName?: string;
+      };
+
+      const strippedBase64 = String(audioBase64)
+        .replace(/^data:audio\/[a-z0-9.+-]+(?:;[^,]*)?;base64,/i, '')
+        .trim();
+
+      if (!strippedBase64) {
+        return res.status(400).json({ error: 'Audio recording data is required.' });
+      }
+
+      const decodedBytes = Buffer.from(strippedBase64, 'base64').length;
+      if (decodedBytes <= 0) {
+        return res.status(400).json({ error: 'Uploaded audio clip is empty.' });
+      }
+      if (decodedBytes > 10 * 1024 * 1024) {
+        return res.status(400).json({ error: 'Audio clip exceeds the 10 MB limit.' });
+      }
+
+      const rawBaseMime = String(mimeType || 'audio/webm')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      const normalizedMimeType =
+        rawBaseMime === 'audio/wave' || rawBaseMime === 'audio/x-wav'
+          ? 'audio/wav'
+          : rawBaseMime === 'audio/mpeg'
+            ? 'audio/mp3'
+            : rawBaseMime === 'audio/x-m4a' || rawBaseMime === 'audio/m4a'
+              ? 'audio/mp4'
+              : rawBaseMime || 'audio/webm';
+
+      const allowedMimes = new Set([
+        'audio/webm',
+        'audio/wav',
+        'audio/mp3',
+        'audio/ogg',
+        'audio/mp4',
+        'audio/aac',
+        'audio/flac',
+      ]);
+      if (!allowedMimes.has(normalizedMimeType)) {
+        return res.status(400).json({
+          error: `Unsupported audio format (${rawBaseMime}). Use WEBM, WAV, MP3, M4A, or OGG.`,
+        });
+      }
+
+      const audioPart = {
+        inlineData: {
+          mimeType: normalizedMimeType,
+          data: strippedBase64,
+        },
+      };
+
+      const contextHint =
+        targetType === 'line_item'
+          ? `Line item "${targetLabel}"${targetSku ? ` (SKU: ${targetSku})` : ''}`
+          : `Customer request for "${customerName || targetLabel}"`;
+
+      const transcribeRes = await runWithKeyRotation((ai) =>
+        ai.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents: {
+            parts: [
+              audioPart,
+              {
+                text: `Transcribe this spoken business voice memo accurately. Context: ${contextHint}${documentNumber ? ` on document ${documentNumber}` : ''}. Preserve product specifications, quantities, prices, dates, SKUs, and special customer instructions verbatim. Return only the clean transcript text.`,
+              },
+            ],
+          },
+        })
+      );
+
+      const transcript = (transcribeRes.text || '').trim();
+      if (!transcript) {
+        return res.status(422).json({
+          error:
+            'No speech could be detected in the audio clip. Please speak clearly and try recording again.',
+        });
+      }
+
+      let summary = '';
+      let actionItems: string[] = [];
+
+      try {
+        const structureRes = await runWithKeyRotation((ai) =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: `Summarize this transcribed industrial quotation voice memo for the internal document audit log.
+Target: ${contextHint}
+Transcript: "${transcript}"
+Return JSON with:
+- summary: one crisp executive sentence (max 140 chars) capturing the key instruction or requirement.
+- actionItems: up to 4 short tags (each 2-5 words) highlighting specs, pricing, delivery deadlines, or follow-ups.`,
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  summary: { type: Type.STRING },
+                  actionItems: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                },
+                required: ['summary', 'actionItems'],
+              },
+            },
+          })
+        );
+        const parsed = parseModelJson<{ summary?: string; actionItems?: string[] }>(
+          structureRes.text,
+          {}
+        );
+        summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
+        actionItems = Array.isArray(parsed.actionItems)
+          ? parsed.actionItems
+              .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+              .map((x) => x.trim())
+              .slice(0, 4)
+          : [];
+      } catch {
+        // Non-fatal: still return the real verbatim AI transcript cleanly.
+      }
+
+      res.json({
+        transcript,
+        summary,
+        actionItems,
+        durationSec: Math.max(0, Math.round(Number(durationSec) || 0)),
+        modelUsed: 'gemini-3.5-transcribe',
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'AI audio transcription failed.';
       res.status(500).json({ error: msg });
     }
   });

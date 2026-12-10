@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Save,
@@ -19,7 +19,15 @@ import {
   Barcode,
   Globe,
 } from 'lucide-react';
-import type { ConflictStrategy, CurrencyCode, DensityMode, UserProfile } from '../types';
+import type {
+  ConflictStrategy,
+  CurrencyCode,
+  DensityMode,
+  GlobalDocumentDefaults,
+  UserProfile,
+} from '../types';
+import { normalizeGlobalDocumentDefaults } from '../utils/documentSettings';
+import { GlobalDocumentDefaultsPanel } from './GlobalDocumentDefaultsPanel';
 import { DENSITY_MODES, DENSITY_TRANSITION_SPRING } from '../utils/densityConfig';
 import { CURRENCY_META } from '../utils/calculations';
 import {
@@ -40,6 +48,7 @@ import {
   loadCustomPublicShareOrigin,
   resolvePublicShareOrigin,
   saveCustomPublicShareOrigin,
+  subscribePublicShareOriginChanges,
 } from '../utils/quoteShareState';
 import { LiquidSelect } from './LiquidSelect';
 import { LiquidSlider } from './LiquidSlider';
@@ -62,6 +71,7 @@ interface SettingsViewProps {
   pendingOfflineCount: number;
   onFlushOfflineQueue: () => Promise<void>;
   onSaveProfile: (updated: UserProfile) => Promise<void>;
+  onSaveDocumentDefaults: (next: GlobalDocumentDefaults) => Promise<void>;
   onSignOut: () => Promise<void>;
   onGoogleSignIn: () => Promise<void>;
   onExportBackupBundle: () => BackupBundle;
@@ -84,12 +94,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   pendingOfflineCount,
   onFlushOfflineQueue,
   onSaveProfile,
+  onSaveDocumentDefaults,
   onSignOut,
   onGoogleSignIn,
   onExportBackupBundle,
   onRestoreBackupBundle,
 }) => {
   const [draft, setDraft] = useState<UserProfile>(profile);
+  useEffect(() => {
+    setDraft(profile);
+  }, [profile]);
   const [previewToggle, setPreviewToggle] = useState(true);
   const [saving, setSaving] = useState(false);
   const [flushing, setFlushing] = useState(false);
@@ -107,6 +121,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     loadCustomPublicShareOrigin()
   );
   const [shareOriginNotice, setShareOriginNotice] = useState<string | null>(null);
+  const [, setOriginRefreshTick] = useState(0);
+  useEffect(() => {
+    return subscribePublicShareOriginChanges(() => {
+      setOriginRefreshTick((t) => t + 1);
+    });
+  }, []);
 
   const updateSkuConfig = (patch: Partial<SkuFormatConfig>) => {
     const next = saveSkuFormatConfig({ ...skuConfig, ...patch });
@@ -492,6 +512,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       </form>
+
+      {/* Centralized Global Document Customization, Number Generator, Validity & Bank Defaults */}
+      <GlobalDocumentDefaultsPanel
+        defaults={normalizeGlobalDocumentDefaults(profile.documentDefaults)}
+        onSaveDefaults={onSaveDocumentDefaults}
+      />
 
       {/* Workspace Density Mode (Compact / Comfortable / Spacious) */}
       <div
@@ -1062,7 +1088,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            All Quotation, Invoice, and Notice QR links are publicly accessible on phones, tablets, and laptops without sign-in. Private preview URLs are automatically upgraded to your public shared URL.
+            All Quotation, Invoice, and Notice QR links automatically resolve to a live, verified server URL (never an unpublished 404 preview host). You can optionally point QR codes to your own Vercel or custom company domain below.
           </p>
 
           <div className="rounded-2xl p-3.5 bg-white/45 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 space-y-1">

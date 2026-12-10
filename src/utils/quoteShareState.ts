@@ -46,11 +46,12 @@ export interface AppRouteLockResult {
 }
 
 /**
- * Hermetically locks `?invoice=<shareId>`, `?notice=<shareId>`, and `?quote=<shareId>` requests
- * to PublicQuoteView so background auth transitions or workspace listeners can never redirect a
+ * Hermetically locks `?invoice=<shareId>`, `?notice=<shareId>`, `?quote=<shareId>` (and clean path
+ * variants `/invoice/<shareId>`, `/notice/<shareId>`, `/quote/<shareId>`) requests to
+ * PublicQuoteView so background auth transitions or workspace listeners can never redirect a
  * verified QR link, while strictly isolating Quotation, Invoice, and Notice routes.
  */
-export function resolveAppRouteLock(search: string): AppRouteLockResult {
+export function resolveAppRouteLock(search: string, pathname?: string): AppRouteLockResult {
   const params = new URLSearchParams(search || '');
 
   const invoiceId = (params.get('invoice') || '').trim();
@@ -78,6 +79,20 @@ export function resolveAppRouteLock(search: string): AppRouteLockResult {
       routeKind: 'quote',
       lockedShareId: quoteId,
     };
+  }
+
+  const cleanPath = (pathname || '').trim();
+  if (cleanPath) {
+    const pathMatch = cleanPath.match(/^\/(quote|invoice|notice)\/([a-zA-Z0-9_-]{3,128})\/?$/i);
+    if (pathMatch) {
+      const kind = pathMatch[1].toLowerCase() as PublicRouteKind;
+      const id = pathMatch[2];
+      return {
+        isPublicQuotePortal: true,
+        routeKind: kind,
+        lockedShareId: id,
+      };
+    }
   }
 
   return {
@@ -137,6 +152,65 @@ export function isInvoiceDocument(
 
 export const PUBLIC_SHARE_ORIGIN_STORAGE_KEY = 'wings_public_share_origin_v1';
 
+export interface PublicOriginProbeStatus {
+  currentOrigin: string;
+  sharedCandidate: string | null;
+  sharedReachable: boolean;
+  sharedHttpStatus: number | null;
+  recommendedOrigin: string;
+  reason: 'direct_origin' | 'shared_live' | 'shared_not_published_404';
+}
+
+let verifiedSharedOriginForCurrentHost: {
+  sourceOrigin: string;
+  verifiedOrigin: string;
+} | null = null;
+
+let lastPublicOriginProbeStatus: PublicOriginProbeStatus | null = null;
+const publicOriginListeners = new Set<() => void>();
+
+function notifyPublicOriginListeners(): void {
+  for (const listener of publicOriginListeners) {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function subscribePublicShareOriginChanges(listener: () => void): () => void {
+  publicOriginListeners.add(listener);
+  return () => {
+    publicOriginListeners.delete(listener);
+  };
+}
+
+export function getLastPublicOriginProbeStatus(): PublicOriginProbeStatus | null {
+  return lastPublicOriginProbeStatus;
+}
+
+/**
+ * Records a server-verified reachable public shared origin (e.g., an actively deployed
+ * `ais-pre-*.run.app` endpoint that returned 2xx/3xx rather than 404). Pass `null` to clear.
+ */
+export function setVerifiedPublicShareOrigin(
+  sourceOrigin: string | null,
+  verifiedOrigin: string | null
+): void {
+  const normSource = normalizeOriginString(sourceOrigin);
+  const normVerified = normalizeOriginString(verifiedOrigin);
+  if (normSource && normVerified) {
+    verifiedSharedOriginForCurrentHost = {
+      sourceOrigin: normSource,
+      verifiedOrigin: normVerified,
+    };
+  } else {
+    verifiedSharedOriginForCurrentHost = null;
+  }
+  notifyPublicOriginListeners();
+}
+
 /**
  * Loads an optional custom public share origin (e.g. a Vercel or custom domain) from localStorage.
  */
@@ -162,6 +236,7 @@ export function saveCustomPublicShareOrigin(origin: string): string {
       // ignore storage quota
     }
   }
+  notifyPublicOriginListeners();
   return cleaned;
 }
 
@@ -179,12 +254,44 @@ function normalizeOriginString(raw?: string | null): string {
 }
 
 /**
- * Resolves a globally public, browser-accessible origin for QR codes and shared document links:
- * 1. Uses an explicitly configured custom public domain if provided.
- * 2. Automatically converts private AI Studio dev preview origins (`ais-dev-*.run.app`, which
- *    require developer authentication and return "not allowed" on other devices) into their
- *    public shared origin (`ais-pre-*.run.app`).
- * 3. Preserves Vercel (`*.vercel.app`), custom domains, and localhost cleanly.
+ * Checks via the backend `/api/public-origin-status` endpoint whether an AI Studio shared URL
+ * (`ais-pre-*.run.app`) is actually deployed & reachable before upgrading QR links to it.
+ * If the shared URL returns 404 (not published yet), keeps the live active origin so scanned
+ * QR codes NEVER hit "The requested URL was not found on this server".
+ */
+export async function probePublicShareOriginStatus(
+  originOverride?: string
+): Promise<PublicOriginProbeStatus | null> {
+  if (typeof window === 'undefined' && !originOverride) return null;
+  const origin = normalizeOriginString(originOverride || window.location.origin);
+  if (!origin) return null;
+
+  try {
+    const res = await fetch(
+      `/api/public-origin-status?origin=${encodeURIComponent(origin)}`,
+      { method: 'GET', cache: 'no-store' }
+    );
+    if (!res.ok) return null;
+    const status = (await res.json()) as PublicOriginProbeStatus;
+    lastPublicOriginProbeStatus = status;
+    if (status.sharedReachable && status.sharedCandidate) {
+      setVerifiedPublicShareOrigin(origin, status.sharedCandidate);
+    } else {
+      setVerifiedPublicShareOrigin(null, null);
+    }
+    return status;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves a live, reachable origin for QR codes and shared document links:
+ * 1. Uses an explicitly configured custom public domain if provided (e.g. Vercel or company domain).
+ * 2. Uses a runtime-verified shared origin (`ais-pre-*.run.app`) ONLY when our server probe has
+ *    confirmed that endpoint is deployed and reachable (2xx/3xx — NEVER an unpublished 404 URL).
+ * 3. Falls back safely to the current live origin (`window.location.origin`), preserving Vercel,
+ *    custom domains, Cloud Run active URLs, and localhost cleanly.
  */
 export function resolvePublicShareOrigin(
   currentOrigin?: string,
@@ -198,16 +305,14 @@ export function resolvePublicShareOrigin(
   const normalized = normalizeOriginString(fallbackRaw);
   if (!normalized) return (fallbackRaw || '').replace(/\/+$/, '');
 
-  try {
-    const url = new URL(normalized);
-    if (/^ais-dev-[a-z0-9.-]+\.run\.app$/i.test(url.hostname)) {
-      url.hostname = url.hostname.replace(/^ais-dev-/i, 'ais-pre-');
-      return `${url.protocol}//${url.host}`;
-    }
-    return `${url.protocol}//${url.host}`;
-  } catch {
-    return normalized;
+  if (
+    verifiedSharedOriginForCurrentHost &&
+    verifiedSharedOriginForCurrentHost.sourceOrigin === normalized
+  ) {
+    return verifiedSharedOriginForCurrentHost.verifiedOrigin;
   }
+
+  return normalized;
 }
 
 /**

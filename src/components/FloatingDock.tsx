@@ -523,6 +523,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
                   itemRefs.current[item.id] = el;
                 }}
                 type="button"
+                aria-label={item.label}
                 data-testid={`dock-tab-${item.id}`}
                 data-cursor-id={`dock-tab-${item.id}`}
                 title={`${item.label} — Click to switch or drag up to detach floating view`}

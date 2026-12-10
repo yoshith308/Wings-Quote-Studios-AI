@@ -60,7 +60,8 @@ service cloud.firestore {
           'uid', 'displayName', 'email', 'photoUrl', 'companyName',
           'companyAddress', 'companyPhone', 'companyEmail', 'taxNumber',
           'defaultCurrency', 'pdfBranding', 'qrVerificationConfig',
-          'conflictStrategy', 'onboardingCompleted', 'createdAt', 'updatedAt'
+          'documentDefaults', 'conflictStrategy', 'onboardingCompleted',
+          'createdAt', 'updatedAt'
         ])
         && data.uid == userId
         && data.uid == request.auth.uid
@@ -76,6 +77,7 @@ service cloud.firestore {
         && isOptionalString(data, 'conflictStrategy', 32)
         && isOptionalMap(data, 'pdfBranding')
         && isOptionalMap(data, 'qrVerificationConfig')
+        && isOptionalMap(data, 'documentDefaults')
         && isOptionalBool(data, 'onboardingCompleted')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -237,8 +239,8 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'email', 'photoUrl', 'companyName', 'companyAddress',
           'companyPhone', 'companyEmail', 'taxNumber', 'defaultCurrency',
-          'pdfBranding', 'qrVerificationConfig', 'conflictStrategy',
-          'onboardingCompleted', 'updatedAt'
+          'pdfBranding', 'qrVerificationConfig', 'documentDefaults',
+          'conflictStrategy', 'onboardingCompleted', 'updatedAt'
         ]);
       allow delete: if isValidId(userId) && isOwner(userId);
 

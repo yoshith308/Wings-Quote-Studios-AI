@@ -202,6 +202,12 @@ export function normalizeQrVerificationConfig(
     portalTintStyle: v.portalTintStyle || 'crystal',
     portalGlassIntensity: v.portalGlassIntensity || 'crystal',
     portalButtonRadius: v.portalButtonRadius || 'pill',
+    qrLogoStyle:
+      v.qrLogoStyle === 'minimal' ||
+      v.qrLogoStyle === 'classic' ||
+      v.qrLogoStyle === 'professional'
+        ? v.qrLogoStyle
+        : 'classic',
     qrSectionOrder: normalizeSectionOrder(v.qrSectionOrder, DEFAULT_QR_SECTION_ORDER),
   };
 }

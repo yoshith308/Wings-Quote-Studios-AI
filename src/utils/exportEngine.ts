@@ -2,6 +2,7 @@ import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import type { ExportOptions, Quotation } from '../types';
 import { sanitizeClonedDocumentForHtml2Canvas } from './colorSanitizer';
+import { computeBulkPdfExportProgress } from './pdfExportSpring';
 
 const A4_WIDTH_PX = 794;
 const A4_HEIGHT_PX = 1123;
@@ -217,21 +218,9 @@ function buildPdfFromPageCanvases(
     }
   }
 
-  const totalPages = pageSlices.length;
   pageSlices.forEach((slice, idx) => {
     if (idx > 0) pdf.addPage(format, 'portrait');
     pdf.addImage(slice.imgData, 'JPEG', slice.x, slice.y, slice.w, slice.h, undefined, 'FAST');
-    if (options.showPageNumbers || totalPages > 1) {
-      pdf.setFont('helvetica', 'normal');
-      pdf.setFontSize(8.5);
-      pdf.setTextColor(100, 116, 139);
-      pdf.text(
-        `Page ${idx + 1} of ${totalPages}`,
-        pageWidth - 12,
-        pageHeight - 5,
-        { align: 'right' }
-      );
-    }
   });
 
   return pdf;
@@ -402,42 +391,64 @@ export const generatePdfBase64Only = exportQuotationPreviewToBase64Pdf;
  */
 export async function exportBulkQuotationsPdf(
   previewElements: HTMLElement[],
-  filenamePrefix = `Wings-Bulk-Quotations-${new Date().toISOString().slice(0, 10)}`
+  filenamePrefix = `Wings-Bulk-Quotations-${new Date().toISOString().slice(0, 10)}`,
+  callbacks?: ExportProgressCallbacks
 ): Promise<void> {
+  const report = (pct: number, stage: string) => {
+    callbacks?.onProgress?.(pct, stage);
+  };
+
+  report(10, 'Preparing bulk A4 document queue…');
+  await pauseFrame();
+
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
-  let pageCount = 0;
 
+  const sheetQueue: HTMLElement[] = [];
   for (const el of previewElements) {
     if (!el) continue;
-    const pageEls = resolvePreviewPageElements(el);
-    for (const sheetEl of pageEls) {
-      const canvas = await captureSheetCanvas(sheetEl, 2);
-      const naturalHeightMm = (canvas.height * pageWidth) / canvas.width;
-      const fitScale = naturalHeightMm > pageHeight ? pageHeight / naturalHeightMm : 1;
-      const drawW = pageWidth * fitScale;
-      const drawH = naturalHeightMm * fitScale;
-      const drawX = (pageWidth - drawW) / 2;
-      if (pageCount > 0) pdf.addPage('a4', 'portrait');
-      pdf.addImage(
-        canvas.toDataURL('image/jpeg', 0.94),
-        'JPEG',
-        drawX,
-        0,
-        drawW,
-        drawH,
-        undefined,
-        'FAST'
-      );
-      pageCount++;
-    }
+    sheetQueue.push(...resolvePreviewPageElements(el));
   }
 
-  if (pageCount === 0) {
+  if (sheetQueue.length === 0) {
     throw new Error('No quotations could be rendered for bulk PDF export.');
   }
+
+  report(16, `Capturing ${sheetQueue.length} A4 sheet${sheetQueue.length > 1 ? 's' : ''} at 2× HD…`);
+  await pauseFrame();
+
+  let pageCount = 0;
+  for (let i = 0; i < sheetQueue.length; i += 1) {
+    const sheetEl = sheetQueue[i];
+    const canvas = await captureSheetCanvas(sheetEl, 2);
+    const naturalHeightMm = (canvas.height * pageWidth) / canvas.width;
+    const fitScale = naturalHeightMm > pageHeight ? pageHeight / naturalHeightMm : 1;
+    const drawW = pageWidth * fitScale;
+    const drawH = naturalHeightMm * fitScale;
+    const drawX = (pageWidth - drawW) / 2;
+    if (pageCount > 0) pdf.addPage('a4', 'portrait');
+    pdf.addImage(
+      canvas.toDataURL('image/jpeg', 0.94),
+      'JPEG',
+      drawX,
+      0,
+      drawW,
+      drawH,
+      undefined,
+      'FAST'
+    );
+    pageCount++;
+    const pct = computeBulkPdfExportProgress(pageCount, sheetQueue.length);
+    report(pct, `Rendered A4 sheet ${pageCount} of ${sheetQueue.length}…`);
+    await pauseFrame();
+  }
+
+  report(95, 'Packaging combined A4 PDF bundle…');
+  await pauseFrame();
+
   const blob = pdf.output('blob');
   const safePrefix = filenamePrefix.replace(/[^a-zA-Z0-9_-]/g, '_');
+  report(100, `Downloaded ${pageCount} A4 sheets`);
   downloadBlob(blob, `${safePrefix}.pdf`);
 }

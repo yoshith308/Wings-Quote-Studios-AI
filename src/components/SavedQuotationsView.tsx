@@ -16,23 +16,30 @@ import {
 } from 'lucide-react';
 import type {
   DocumentMode,
+  GlobalDocumentDefaults,
   PdfBrandingConfig,
   Quotation,
   QuotationStatus,
   TemplatePreset,
 } from '../types';
 import { formatMoney } from '../utils/calculations';
+import { buildMergedPresetConfig } from '../utils/documentSettings';
 import { exportBulkQuotationsPdf } from '../utils/exportEngine';
-import { resolveDocumentMode } from '../utils/quoteShareState';
+import { buildPublicShareUrl, resolveDocumentMode } from '../utils/quoteShareState';
 import { runLiquidMorph } from '../utils/viewTransitionMorph';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidSkeleton } from './LiquidSkeleton';
 import { LiquidSelect } from './LiquidSelect';
+import {
+  PdfExportProgressOverlay,
+  type PdfExportProgressState,
+} from './PdfExportProgressOverlay';
 
 interface SavedQuotationsViewProps {
   quotations: Quotation[];
   presets: TemplatePreset[];
   pdfBranding: PdfBrandingConfig;
+  documentDefaults?: GlobalDocumentDefaults;
   isLoading?: boolean;
   onNewQuotation: (mode?: DocumentMode) => void;
   onOpenQuotation: (quote: Quotation) => void;
@@ -121,6 +128,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
   quotations,
   presets,
   pdfBranding,
+  documentDefaults,
   isLoading = false,
   onNewQuotation,
   onOpenQuotation,
@@ -210,18 +218,47 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
     }
   };
 
+  const [exportProgress, setExportProgress] = useState<PdfExportProgressState>({
+    visible: false,
+    percent: 0,
+    stage: '',
+    formatLabel: 'Bulk A4 PDF',
+  });
+
   const handleBulkPdfExport = async () => {
     if (selectedQuotes.length === 0) return;
+    const bundleLabel = `${selectedQuotes.length} Document${selectedQuotes.length > 1 ? 's' : ''}`;
     setBulkExporting(true);
+    setExportProgress({
+      visible: true,
+      percent: 6,
+      stage: `Staging ${bundleLabel} for A4 capture…`,
+      formatLabel: 'Bulk A4 PDF',
+      resolutionLabel: '2× HD',
+      documentName: bundleLabel,
+    });
     try {
       await new Promise((r) => setTimeout(r, 350));
       const nodes = Array.from(
         bulkStageRef.current?.querySelectorAll('[data-bulk-a4-page="true"]') || []
       ) as HTMLElement[];
       if (nodes.length > 0) {
-        await exportBulkQuotationsPdf(nodes, `${activeMeta.bulkPrefix}_${nodes.length}`);
+        await exportBulkQuotationsPdf(nodes, `${activeMeta.bulkPrefix}_${nodes.length}`, {
+          onProgress: (percent, stage) => {
+            setExportProgress({
+              visible: true,
+              percent,
+              stage,
+              formatLabel: 'Bulk A4 PDF',
+              resolutionLabel: '2× HD',
+              documentName: bundleLabel,
+            });
+          },
+        });
+        await new Promise((r) => setTimeout(r, 950));
       }
     } finally {
+      setExportProgress((prev) => ({ ...prev, visible: false }));
       setBulkExporting(false);
     }
   };
@@ -597,12 +634,26 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
         >
           {selectedQuotes.map((q) => {
             const preset = presets.find((p) => p.id === q.presetId) || presets[0];
+            const bulkMode = resolveDocumentMode(q.payload.documentMode, preset, q);
+            const bulkShareUrl =
+              q.publicShareId && typeof window !== 'undefined'
+                ? buildPublicShareUrl(window.location.origin, q.publicShareId, bulkMode)
+                : undefined;
+            const effectivePreset: TemplatePreset = {
+              ...preset,
+              config: buildMergedPresetConfig(
+                preset.config,
+                documentDefaults,
+                q.payload.presetOverrides
+              ),
+            };
             return (
               <div key={q.id} data-bulk-a4-page="true">
                 <QuotationPreviewA4
                   quotation={q}
-                  preset={preset}
+                  preset={effectivePreset}
                   pdfBranding={pdfBranding}
+                  publicShareUrl={bulkShareUrl}
                   elementId={`bulk-a4-${q.id}`}
                 />
               </div>
@@ -610,6 +661,11 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
           })}
         </div>
       )}
+
+      <PdfExportProgressOverlay
+        state={exportProgress}
+        isDark={typeof document !== 'undefined' && document.documentElement.classList.contains('dark')}
+      />
     </div>
   );
 };

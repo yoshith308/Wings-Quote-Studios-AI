@@ -53,6 +53,7 @@ import {
   resolvePublicUnavailableState,
   type PublicRouteKind,
 } from '../utils/quoteShareState';
+import { resolvePortalHeaderBranding } from '../utils/qrPortalSync';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidSelect } from './LiquidSelect';
 import {
@@ -211,6 +212,8 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           : 'Quotation Unavailable'
     );
 
+    appliedPortalThemeRef.current = false;
+
     fetchPublicQuoteSnapshot(shareId)
       .then((raw) => {
         if (!active) return;
@@ -223,17 +226,21 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
         } else {
           setSnapshot(normalized);
           setPreviewCurrency(normalized.quoteData.currency || 'LKR');
+          const resolvedMode =
+            routeKind === 'invoice' || normalized.quoteData.payload.documentMode === 'invoice'
+              ? 'invoice'
+              : routeKind === 'notice' || normalized.quoteData.payload.documentMode === 'note'
+                ? 'note'
+                : 'quotation';
+          const resolvedBranding = resolvePortalHeaderBranding(
+            normalized.verificationConfig,
+            resolvedMode
+          );
           setMessages([
             {
               id: 'welcome',
               role: 'assistant',
-              text:
-                routeKind === 'invoice'
-                  ? 'Welcome to the verified invoice portal. Ask me anything about billed items, payment terms, bank transfer details, due date, or invoice totals.'
-                  : routeKind === 'notice'
-                    ? 'Welcome to the verified notice portal. Ask me anything about this official announcement, referenced products, or contact details.'
-                    : normalized.verificationConfig?.aiGreeting ||
-                      'Welcome to the verified quotation portal. Ask me anything about pricing, volume scaling, specifications, VAT, or payment terms.',
+              text: resolvedBranding.aiGreeting,
             },
           ]);
         }
@@ -325,6 +332,8 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     const el = document.getElementById('public-quotation-a4-preview');
     if (!el) return;
     const formatLabel = format === 'pdf' ? 'A4 PDF' : 'HD PNG';
+    const resolutionLabel = '2× HD';
+    const documentName = snapshot.quoteNumber;
     setExporting(format);
     setExportNotice(null);
     setExportProgress({
@@ -332,6 +341,8 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
       percent: 8,
       stage: 'Preparing verified A4 document…',
       formatLabel,
+      resolutionLabel,
+      documentName,
     });
     try {
       await exportQuotationPreview(
@@ -347,18 +358,25 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           paperSize: 'a4',
           includeProductThumbnails: true,
           highResScale: 2,
-          showPageNumbers: format === 'pdf' && routeKind === 'notice',
+          showPageNumbers: false,
         },
         {
           strictSinglePage: routeKind !== 'notice',
           onProgress: (percent, stage) => {
-            setExportProgress({ visible: true, percent, stage, formatLabel });
+            setExportProgress({
+              visible: true,
+              percent,
+              stage,
+              formatLabel,
+              resolutionLabel,
+              documentName,
+            });
           },
         }
       );
       setExportNotice(`Downloaded ${snapshot.quoteNumber}.${format}`);
       setTimeout(() => setExportNotice(null), 3000);
-      await new Promise((r) => setTimeout(r, 420));
+      await new Promise((r) => setTimeout(r, 950));
     } catch (err) {
       setExportNotice(err instanceof Error ? err.message : 'Download failed.');
     } finally {
@@ -524,6 +542,8 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     (routeKind === 'notice' ||
       simulatedQuote.payload.documentMode === 'note' ||
       mergedPresetConfig.documentMode === 'note');
+  const activeDocMode = isInvoiceMode ? 'invoice' : isNoteMode ? 'note' : 'quotation';
+  const resolvedPortalBranding = resolvePortalHeaderBranding(cfg, activeDocMode);
   const resolvedHeroBadge = resolveCertificateBadge(
     mergedPresetConfig,
     '',
@@ -643,24 +663,15 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                   data-testid="public-portal-title"
                   className="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-white truncate"
                 >
-                  {isInvoiceMode
-                    ? 'Wings Enterprises · Verified Invoice Portal'
-                    : isNoteMode
-                      ? 'Wings Enterprises · Verified Notice Portal'
-                      : cfg.portalTitle || 'Wings Enterprises · Verified Quotation Portal'}
+                  {resolvedPortalBranding.portalTitle}
                 </h1>
                 <span
+                  data-testid="public-portal-verified-badge"
                   className="inline-flex items-center gap-1 text-[11px] font-semibold px-3 py-0.5 rounded-full text-white shrink-0"
                   style={{ backgroundColor: cfg.accentColor || '#0284c7' }}
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>
-                    {isInvoiceMode
-                      ? 'Authentic Official Invoice'
-                      : isNoteMode
-                        ? 'Authentic Official Notice'
-                        : cfg.verifiedBadgeText || 'Authentic Digital Quotation'}
-                  </span>
+                  <span>{resolvedPortalBranding.verifiedBadgeText}</span>
                 </span>
                 {resolvedHeroBadge && (
                   <span
@@ -1023,12 +1034,16 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                           <p className="font-semibold text-slate-800 dark:text-slate-100">
                             {isInvoiceMode
                               ? `Confirm settlement or inquire about Invoice #${simulatedQuote.quoteNumber}`
-                              : `Ready to proceed with Quote #${simulatedQuote.quoteNumber}?`}
+                              : isNoteMode
+                                ? `Acknowledge or inquire about Notice #${simulatedQuote.quoteNumber}`
+                                : `Ready to proceed with Quote #${simulatedQuote.quoteNumber}?`}
                           </p>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400">
                             {isInvoiceMode
                               ? 'Send remittance reference confirmation or request a billing clarification directly.'
-                              : 'Confirm order approval or request a quantity/price adjustment directly with sales.'}
+                              : isNoteMode
+                                ? 'Confirm receipt of this official announcement or contact Wings Enterprises directly.'
+                                : 'Confirm order approval or request a quantity/price adjustment directly with sales.'}
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -1040,7 +1055,13 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                             className={`liquid-btn-primary px-4 py-2 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 cursor-pointer`}
                           >
                             <ThumbsUp className="w-3.5 h-3.5" />
-                            <span>{isInvoiceMode ? 'Confirm Payment' : 'Approve Quote'}</span>
+                            <span>
+                              {isInvoiceMode
+                                ? 'Confirm Payment'
+                                : isNoteMode
+                                  ? 'Acknowledge Receipt'
+                                  : 'Approve Quote'}
+                            </span>
                           </button>
                           <button
                             type="button"
@@ -1050,12 +1071,18 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                             className={`liquid-btn-ghost px-4 py-2 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 cursor-pointer`}
                           >
                             <Edit3 className="w-3.5 h-3.5" />
-                            <span>{isInvoiceMode ? 'Billing Inquiry' : 'Request Revision'}</span>
+                            <span>
+                              {isInvoiceMode
+                                ? 'Billing Inquiry'
+                                : isNoteMode
+                                  ? 'Send Inquiry'
+                                  : 'Request Revision'}
+                            </span>
                           </button>
                           {cleanWhatsAppDigits && (
                             <a
                               href={`https://wa.me/${cleanWhatsAppDigits}?text=${encodeURIComponent(
-                                `Hello ${simulatedQuote.payload.companyName || 'Sales Team'}, regarding ${isInvoiceMode ? 'Invoice' : 'Quotation'} #${simulatedQuote.quoteNumber} (${publicUrl}).`
+                                `Hello ${simulatedQuote.payload.companyName || 'Sales Team'}, regarding ${isInvoiceMode ? 'Invoice' : isNoteMode ? 'Official Notice' : 'Quotation'} #${simulatedQuote.quoteNumber} (${publicUrl}).`
                               )}`}
                               target="_blank"
                               rel="noreferrer"
@@ -1087,9 +1114,11 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                               value={clientPoRef}
                               onChange={(e) => setClientPoRef(e.target.value)}
                               placeholder={
-                                clientActionMode === 'approve'
-                                  ? 'Optional Purchase Order (PO) # or Buyer Name'
-                                  : 'Your Name / Reference #'
+                                isNoteMode
+                                  ? 'Your Name / Organization Reference'
+                                  : clientActionMode === 'approve'
+                                    ? 'Optional Purchase Order (PO) # or Buyer Name'
+                                    : 'Your Name / Reference #'
                               }
                               className="liquid-input px-4 py-2 rounded-2xl text-xs"
                             />
@@ -1098,9 +1127,13 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                               value={clientNote}
                               onChange={(e) => setClientNote(e.target.value)}
                               placeholder={
-                                clientActionMode === 'approve'
-                                  ? 'Delivery date preference or dispatch note…'
-                                  : 'Describe requested changes (quantity, specs, lead time)…'
+                                isNoteMode
+                                  ? clientActionMode === 'approve'
+                                    ? 'Optional acknowledgment comment…'
+                                    : 'Type your question regarding this official notice…'
+                                  : clientActionMode === 'approve'
+                                    ? 'Delivery date preference or dispatch note…'
+                                    : 'Describe requested changes (quantity, specs, lead time)…'
                               }
                               className="liquid-input px-4 py-2 rounded-2xl text-xs"
                             />
@@ -1116,8 +1149,19 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                             >
                               <MessageCircle className="w-3.5 h-3.5" />
                               <span>
-                                Send {clientActionMode === 'approve' ? 'Approval' : 'Revision'} via
-                                WhatsApp
+                                Send{' '}
+                                {isNoteMode
+                                  ? clientActionMode === 'approve'
+                                    ? 'Acknowledgment'
+                                    : 'Inquiry'
+                                  : isInvoiceMode
+                                    ? clientActionMode === 'approve'
+                                      ? 'Confirmation'
+                                      : 'Inquiry'
+                                    : clientActionMode === 'approve'
+                                      ? 'Approval'
+                                      : 'Revision'}{' '}
+                                via WhatsApp
                               </span>
                             </a>
                             <a
@@ -1125,8 +1169,8 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                                 cfg.contactEmail || simulatedQuote.payload.companyEmail || ''
                               )}?subject=${encodeURIComponent(
                                 clientActionMode === 'approve'
-                                  ? `Order Approval — Quotation #${simulatedQuote.quoteNumber}`
-                                  : `Revision Request — Quotation #${simulatedQuote.quoteNumber}`
+                                  ? `${isInvoiceMode ? 'Payment Confirmation — Invoice' : isNoteMode ? 'Acknowledgment — Notice' : 'Order Approval — Quotation'} #${simulatedQuote.quoteNumber}`
+                                  : `Inquiry / Revision Request — ${isInvoiceMode ? 'Invoice' : isNoteMode ? 'Notice' : 'Quotation'} #${simulatedQuote.quoteNumber}`
                               )}&body=${encodeURIComponent(buildClientResponseText(clientActionMode))}`}
                               className={`liquid-btn-ghost px-4 py-2 ${btnRadius} text-xs font-semibold inline-flex items-center gap-1.5`}
                             >
@@ -1310,6 +1354,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                                   simulatedQuote.payload.companyTaxNumber || DEFAULT_PDF_BRANDING.taxNumber,
                               }}
                               publicShareUrl={publicUrl}
+                              qrLogoStyle={cfg.qrLogoStyle || 'classic'}
                             />
                           </div>
                         </div>

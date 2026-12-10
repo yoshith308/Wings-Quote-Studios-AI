@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'framer-motion';
-import QRCode from 'qrcode';
 import {
   DndContext,
   closestCenter,
@@ -58,9 +57,17 @@ import {
   AlignLeft,
   AlignCenter,
   AlignRight,
+  Fingerprint,
+  ChevronDown,
+  ChevronUp,
+  Mic,
+  Package,
+  UserCheck,
+  Tag,
 } from 'lucide-react';
 import type {
   A4SectionId,
+  AuditLogEntry,
   BrandAsset,
   CatalogItem,
   CurrencyCode,
@@ -77,6 +84,7 @@ import type {
   QuotationLineItem,
   TemplatePreset,
   UserProfile,
+  ValidityPresetOption,
 } from '../types';
 import type { PublishPublicQuoteResult } from '../services/dataManager';
 import {
@@ -85,14 +93,23 @@ import {
   calculateQuotationTotals,
   createSafeId,
   formatMoney,
-  generateInvoiceNumber,
-  generateInvoicePoNumber,
-  generateNoticeNumber,
-  generateQuoteNumber,
 } from '../utils/calculations';
+import {
+  buildMergedPresetConfig,
+  computeValidUntilDate,
+  generateConfiguredDocumentNumber,
+  generateConfiguredInvoicePoNumber,
+  hasPerDocumentOverrides,
+  inferValidityPreset,
+  normalizeGlobalDocumentDefaults,
+  resolveEffectiveBankDetails,
+} from '../utils/documentSettings';
 import { saveLongTermWorkspaceConfig } from '../utils/liquidGlassTokens';
 import { runLiquidMorph } from '../utils/viewTransitionMorph';
-import { OFFICIAL_WINGS_BOTTOM_BORDER_PATH } from '../utils/defaultPresets';
+import {
+  OFFICIAL_WINGS_BOTTOM_BORDER_PATH,
+  OFFICIAL_WINGS_LOGO_PATH,
+} from '../utils/defaultPresets';
 import { DEFAULT_BANK_DETAILS } from '../utils/publicQuoteNormalizer';
 import {
   A4_SECTION_META,
@@ -109,13 +126,42 @@ import {
 } from '../utils/layoutEngine';
 import { renderEmailTemplate } from '../utils/conflictResolver';
 import { exportQuotationPreview, generatePdfBase64Only } from '../utils/exportEngine';
+import { formatExportResolutionLabel } from '../utils/pdfExportSpring';
 import {
   buildPublicShareUrl,
+  getLastPublicOriginProbeStatus,
+  loadCustomPublicShareOrigin,
+  probePublicShareOriginStatus,
   resolveDocumentMode,
   resolveDynamicQrLabel,
+  subscribePublicShareOriginChanges,
+  type PublicOriginProbeStatus,
 } from '../utils/quoteShareState';
+import {
+  QR_PALETTE_PRESETS,
+  buildQrVerificationMeta,
+  getQrPalette,
+  renderBrandedQrDataUrl,
+  resolveQrModalVerificationStatus,
+  type QrErrorCorrectionLevel,
+  type QrPaletteId,
+} from '../utils/qrCodeGenerator';
 import { sendQuotationViaGmail } from '../services/gmailService';
 import { QuotationPreviewA4, type DraggableCanvasElement } from './QuotationPreviewA4';
+import { QrLogoStylePicker } from './QrLogoStylePicker';
+import { VoiceMemoModal } from './VoiceMemoModal';
+import { WorkspaceCustomizationPanel } from './WorkspaceCustomizationPanel';
+import { resolveDefaultStatusRibbonText } from '../utils/workspaceCustomization';
+import {
+  appendTranscriptToText,
+  countVoiceMemos,
+  countVoiceMemosForLineItem,
+  filterAuditEntries,
+  formatRecordingDuration,
+  isVoiceMemoEntry,
+  type AuditLogFilter,
+  type VoiceMemoTarget,
+} from '../utils/voiceAnnotations';
 import { LiquidToggleSwitch } from './LiquidToggleSwitch';
 import { LiquidSelect } from './LiquidSelect';
 import { LiquidSlider } from './LiquidSlider';
@@ -217,6 +263,7 @@ interface QuotationBuilderProps {
   onTogglePrintPreview: () => void;
   densityMode?: DensityMode;
   onChangeDensityMode?: (mode: DensityMode) => void;
+  onOpenSettings?: () => void;
   externalModalTrigger?: 'export' | 'qr' | null;
   onClearModalTrigger?: () => void;
 }
@@ -304,6 +351,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   onTogglePrintPreview,
   densityMode = 'comfortable',
   onChangeDensityMode,
+  onOpenSettings,
   externalModalTrigger,
   onClearModalTrigger,
 }) => {
@@ -312,6 +360,15 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [canvasDragMode, setCanvasDragMode] = useState(false);
+  const [overrideBankOpen, setOverrideBankOpen] = useState(false);
+  const [overrideLayoutOpen, setOverrideLayoutOpen] = useState(false);
+  const [overrideLabelsOpen, setOverrideLabelsOpen] = useState(false);
+  const [validityCustomMode, setValidityCustomMode] = useState(false);
+  const [customValidityDays, setCustomValidityDays] = useState<number>(45);
+  const [voiceMemoModalTarget, setVoiceMemoModalTarget] = useState<VoiceMemoTarget | null>(null);
+  const [auditFilter, setAuditFilter] = useState<AuditLogFilter>('all');
+  const [auditLineItemFilter, setAuditLineItemFilter] = useState<string | null>(null);
+  const [copiedAuditId, setCopiedAuditId] = useState<string | null>(null);
   const [isDarkTheme, setIsDarkTheme] = useState<boolean>(() =>
     typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
   );
@@ -450,6 +507,8 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   const [qrShareUrl, setQrShareUrl] = useState('');
   const [qrShareId, setQrShareId] = useState('');
   const [qrModalImg, setQrModalImg] = useState('');
+  const [qrPaletteId, setQrPaletteId] = useState<QrPaletteId>('ocean');
+  const [qrEccLevel, setQrEccLevel] = useState<QrErrorCorrectionLevel>('Q');
   const [qrSyncedToCloud, setQrSyncedToCloud] = useState(false);
   const [qrNotice, setQrNotice] = useState<string | null>(null);
   const [qrCustomizeOpen, setQrCustomizeOpen] = useState(false);
@@ -457,6 +516,10 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
     profile.qrVerificationConfig
   );
   const [copiedUrl, setCopiedUrl] = useState(false);
+
+  useEffect(() => {
+    setQrConfigDraft({ ...profile.qrVerificationConfig });
+  }, [profile.qrVerificationConfig]);
 
   const [gmailModalOpen, setGmailModalOpen] = useState(false);
   const [emailTemplatesOpen, setEmailTemplatesOpen] = useState(false);
@@ -487,33 +550,43 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
     [presets, quotation.presetId]
   );
 
+  const globalDefaults = useMemo(
+    () => normalizeGlobalDocumentDefaults(profile.documentDefaults),
+    [profile.documentDefaults]
+  );
+
+  const overrideStatus = useMemo(
+    () => hasPerDocumentOverrides(quotation, globalDefaults),
+    [quotation, globalDefaults]
+  );
+
+  const effectiveBankDetails = useMemo(
+    () => resolveEffectiveBankDetails(quotation.payload.bankDetails, globalDefaults),
+    [quotation.payload.bankDetails, globalDefaults]
+  );
+
+  const inferredValidity = useMemo(
+    () => inferValidityPreset(quotation.payload.issueDate, quotation.payload.validUntil),
+    [quotation.payload.issueDate, quotation.payload.validUntil]
+  );
+
+  const inferredInvoiceDue = useMemo(
+    () =>
+      inferValidityPreset(
+        quotation.payload.issueDate,
+        quotation.payload.invoiceDueDate || quotation.payload.validUntil
+      ),
+    [quotation.payload.issueDate, quotation.payload.invoiceDueDate, quotation.payload.validUntil]
+  );
+
   const mergedConfig: PresetLayoutConfig = useMemo(
-    () => ({
-      ...activePreset.config,
-      ...(quotation.payload.presetOverrides || {}),
-      logoTransform: {
-        ...activePreset.config.logoTransform,
-        ...(quotation.payload.presetOverrides?.logoTransform || {}),
-      },
-      watermarkTransform: {
-        ...activePreset.config.watermarkTransform,
-        ...(quotation.payload.presetOverrides?.watermarkTransform || {}),
-      },
-      bottomBorderTransform: {
-        ...activePreset.config.bottomBorderTransform,
-        ...(quotation.payload.presetOverrides?.bottomBorderTransform || {}),
-      },
-      sealTransform: {
-        ...(activePreset.config.sealTransform || { x: 0, y: 0, scale: 1, rotation: 0, opacity: 0.92 }),
-        ...(quotation.payload.presetOverrides?.sealTransform || {}),
-      },
-      sectionLabels: {
-        ...DEFAULT_SECTION_LABELS,
-        ...(activePreset.config.sectionLabels || {}),
-        ...(quotation.payload.presetOverrides?.sectionLabels || {}),
-      },
-    }),
-    [activePreset, quotation.payload.presetOverrides]
+    () =>
+      buildMergedPresetConfig(
+        activePreset.config,
+        globalDefaults,
+        quotation.payload.presetOverrides
+      ),
+    [activePreset, globalDefaults, quotation.payload.presetOverrides]
   );
 
   const activeSectionOrder = useMemo(
@@ -577,13 +650,106 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
     );
   };
 
+  const totalVoiceMemos = useMemo(
+    () => countVoiceMemos(quotation.payload.auditLog || []),
+    [quotation.payload.auditLog]
+  );
+
+  const filteredAuditEntries = useMemo(
+    () =>
+      filterAuditEntries(
+        quotation.payload.auditLog || [],
+        auditFilter,
+        auditLineItemFilter
+      ),
+    [quotation.payload.auditLog, auditFilter, auditLineItemFilter]
+  );
+
+  const openCustomerVoiceMemo = () => {
+    setVoiceMemoModalTarget({
+      type: 'customer_request',
+      targetLabel: quotation.payload.customerName?.trim() || 'Customer Request',
+    });
+  };
+
+  const openLineItemVoiceMemo = (li: QuotationLineItem) => {
+    setVoiceMemoModalTarget({
+      type: 'line_item',
+      targetId: li.id,
+      targetLabel: li.name?.trim() || 'Line Item',
+      targetSku: li.sku?.trim() || undefined,
+    });
+  };
+
+  const handleAttachVoiceMemo = ({
+    entry,
+    appendToDocumentField,
+  }: {
+    entry: AuditLogEntry;
+    appendToDocumentField: boolean;
+  }) => {
+    const nextAuditLog = [entry, ...(quotation.payload.auditLog || [])];
+    const patch: Partial<Quotation['payload']> = {
+      auditLog: nextAuditLog,
+    };
+
+    if (appendToDocumentField && entry.voiceTranscript) {
+      if (entry.voiceTargetType === 'line_item' && entry.voiceTargetId) {
+        patch.lineItems = quotation.payload.lineItems.map((li) =>
+          li.id === entry.voiceTargetId
+            ? {
+                ...li,
+                description: appendTranscriptToText(li.description, entry.voiceTranscript || ''),
+              }
+            : li
+        );
+      } else {
+        patch.notes = appendTranscriptToText(
+          quotation.payload.notes,
+          entry.voiceTranscript,
+          'Voice Memo'
+        );
+      }
+    }
+
+    updatePayload(patch);
+    setSaveMessage('Voice memo transcribed & attached to Audit Log');
+    window.setTimeout(() => setSaveMessage(null), 3200);
+  };
+
+  const handleDeleteVoiceAuditEntry = (entryId: string) => {
+    updatePayload({
+      auditLog: (quotation.payload.auditLog || []).filter((e) => e.id !== entryId),
+    });
+  };
+
+  const handleCopyAuditTranscript = async (entry: AuditLogEntry) => {
+    const text = entry.voiceTranscript || entry.detail;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedAuditId(entry.id);
+      window.setTimeout(() => setCopiedAuditId(null), 1800);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts
+    }
+  };
+
+  const latestOverridesRef = useRef<Partial<PresetLayoutConfig>>(
+    quotation.payload.presetOverrides || {}
+  );
+  useEffect(() => {
+    latestOverridesRef.current = quotation.payload.presetOverrides || {};
+  }, [quotation.id, quotation.presetId, quotation.payload.presetOverrides]);
+
   const updateOverride = (patch: Partial<PresetLayoutConfig>, label?: string) => {
+    const mergedNextOverrides: Partial<PresetLayoutConfig> = {
+      ...latestOverridesRef.current,
+      ...patch,
+    };
+    latestOverridesRef.current = mergedNextOverrides;
     updatePayload(
       {
-        presetOverrides: {
-          ...(quotation.payload.presetOverrides || {}),
-          ...patch,
-        },
+        presetOverrides: mergedNextOverrides,
       },
       'Design Updated',
       label || 'Updated document layout override'
@@ -920,39 +1086,46 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
         ? quotation.quoteNumber
         : quotation.payload.noteReference;
 
-    // Auto-generate editable massive-gap non-overlapping numbers for each isolated workspace
+    // Auto-generate editable configured numbers for each isolated workspace
     const ensuredQuoteNumber =
-      prevSavedQuoteNum && /^WE-Q-/i.test(prevSavedQuoteNum.trim())
+      prevSavedQuoteNum && prevSavedQuoteNum.trim()
         ? prevSavedQuoteNum.trim()
-        : generateQuoteNumber(
-            existingNumbersByMode.map.quotation.length,
+        : generateConfiguredDocumentNumber(
+            'quotation',
+            globalDefaults.numberGenerator,
             existingNumbersByMode.map.quotation
-          );
+          ).number;
     const ensuredInvoiceNumber =
-      prevSavedInvNum && /^WE-INV-/i.test(prevSavedInvNum.trim())
+      prevSavedInvNum && prevSavedInvNum.trim()
         ? prevSavedInvNum.trim()
-        : generateInvoiceNumber(
-            existingNumbersByMode.map.invoice.length,
+        : generateConfiguredDocumentNumber(
+            'invoice',
+            globalDefaults.numberGenerator,
             existingNumbersByMode.map.invoice
-          );
+          ).number;
     const ensuredNoticeNumber =
-      prevSavedNoticeNum && /^WE-NTC-/i.test(prevSavedNoticeNum.trim())
+      prevSavedNoticeNum && prevSavedNoticeNum.trim()
         ? prevSavedNoticeNum.trim()
-        : generateNoticeNumber(
-            existingNumbersByMode.map.note.length,
+        : generateConfiguredDocumentNumber(
+            'note',
+            globalDefaults.numberGenerator,
             existingNumbersByMode.map.note
-          );
+          ).number;
     const ensuredInvoicePo =
       quotation.payload.invoicePoNumber?.trim() ||
       quotation.payload.referencePoNumber?.trim() ||
-      generateInvoicePoNumber(
-        existingNumbersByMode.invoicePos.length,
+      generateConfiguredInvoicePoNumber(
+        globalDefaults.numberGenerator,
         existingNumbersByMode.invoicePos
       );
     const ensuredInvoiceDueDate =
       quotation.payload.invoiceDueDate ||
       quotation.payload.validUntil ||
-      new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      computeValidUntilDate(
+        quotation.payload.issueDate,
+        globalDefaults.validityDefaults.defaultPreset,
+        globalDefaults.validityDefaults.customDays
+      );
 
     const nextQuoteNumber =
       nextMode === 'invoice'
@@ -1033,7 +1206,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
       showDueDateOnInvoice: quotation.payload.showDueDateOnInvoice ?? true,
       bankDetails:
         nextMode === 'invoice'
-          ? quotation.payload.bankDetails || { ...DEFAULT_BANK_DETAILS }
+          ? quotation.payload.bankDetails || { ...globalDefaults.bankDetails }
           : quotation.payload.bankDetails,
       paymentTerms:
         nextMode === 'invoice' && !quotation.payload.paymentTerms?.trim()
@@ -1092,6 +1265,33 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
     });
   };
 
+  const ensureQrPublishedBeforeOutput = async () => {
+    if (!mergedConfig.showQrCodeFooter || mergedConfig.customQrUrl?.trim()) return;
+    try {
+      const effectivePreset: TemplatePreset = {
+        ...activePreset,
+        config: mergedConfig,
+      };
+      const result = await onPublishPublicQr(quotation, effectivePreset);
+      const url = buildPublicShareUrl(
+        window.location.origin,
+        result.shareId,
+        activeDocumentMode
+      );
+      setQrShareId(result.shareId);
+      setQrShareUrl(url);
+      setQrSyncedToCloud(result.syncedToCloud);
+      await new Promise((r) => setTimeout(r, 160));
+    } catch {
+      // Non-fatal: proceed with export/print even if background publish fails
+    }
+  };
+
+  const handlePrintA4 = async () => {
+    await ensureQrPublishedBeforeOutput();
+    window.print();
+  };
+
   const handleRunExport = async () => {
     const previewEl = document.getElementById('quotation-a4-preview');
     if (!previewEl) {
@@ -1105,13 +1305,20 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
       exportOpts.format === 'pdf'
         ? `${(exportOpts.paperSize || 'a4').toUpperCase()} PDF`
         : `HD ${exportOpts.format.toUpperCase()}`;
+    const resolutionLabel = formatExportResolutionLabel(exportOpts.highResScale || 2);
+    const documentName = quotation.quoteNumber;
     setExportProgress({
       visible: true,
       percent: 6,
-      stage: 'Initializing A4 export engine…',
+      stage: mergedConfig.showQrCodeFooter
+        ? 'Publishing live QR link & initializing A4 export…'
+        : 'Initializing A4 export engine…',
       formatLabel,
+      resolutionLabel,
+      documentName,
     });
     try {
+      await ensureQrPublishedBeforeOutput();
       await new Promise((r) => setTimeout(r, 140));
       await exportQuotationPreview(
         previewEl,
@@ -1129,13 +1336,20 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
         {
           strictSinglePage: !isNoticeWorkspace,
           onProgress: (percent, stage) => {
-            setExportProgress({ visible: true, percent, stage, formatLabel });
+            setExportProgress({
+              visible: true,
+              percent,
+              stage,
+              formatLabel,
+              resolutionLabel,
+              documentName,
+            });
           },
         }
       );
       setSaveMessage(`Downloaded ${quotation.quoteNumber}.${exportOpts.format}`);
       setTimeout(() => setSaveMessage(null), 3200);
-      await new Promise((r) => setTimeout(r, 480));
+      await new Promise((r) => setTimeout(r, 980));
     } catch (err) {
       setExportError(
         err instanceof Error
@@ -1156,13 +1370,20 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
     }
     setExporting(true);
     setExportError(null);
+    const resolutionLabel = formatExportResolutionLabel(2);
+    const documentName = quotation.quoteNumber;
     setExportProgress({
       visible: true,
       percent: 8,
-      stage: 'Preparing A4 document canvas…',
+      stage: mergedConfig.showQrCodeFooter
+        ? 'Publishing live QR link & preparing A4 canvas…'
+        : 'Preparing A4 document canvas…',
       formatLabel: 'A4 PDF',
+      resolutionLabel,
+      documentName,
     });
     try {
+      await ensureQrPublishedBeforeOutput();
       await new Promise((r) => setTimeout(r, 120));
       await exportQuotationPreview(
         previewEl,
@@ -1172,7 +1393,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
           format: 'pdf',
           paperSize: 'a4',
           highResScale: 2,
-          showPageNumbers: isNoticeWorkspace,
+          showPageNumbers: false,
           metadata: {
             title: `${quotation.payload.title || (isNoticeWorkspace ? 'Notice' : 'Quotation')} ${quotation.quoteNumber}`,
             author: quotation.payload.companyName || profile.companyName,
@@ -1183,13 +1404,20 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
         {
           strictSinglePage: !isNoticeWorkspace,
           onProgress: (percent, stage) => {
-            setExportProgress({ visible: true, percent, stage, formatLabel: 'A4 PDF' });
+            setExportProgress({
+              visible: true,
+              percent,
+              stage,
+              formatLabel: 'A4 PDF',
+              resolutionLabel,
+              documentName,
+            });
           },
         }
       );
       setSaveMessage(`Downloaded A4 PDF (${quotation.quoteNumber}.pdf)`);
       setTimeout(() => setSaveMessage(null), 3200);
-      await new Promise((r) => setTimeout(r, 480));
+      await new Promise((r) => setTimeout(r, 980));
     } catch (err) {
       setExportError(
         err instanceof Error
@@ -1202,11 +1430,106 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
     }
   };
 
+  const [originVersion, setOriginVersion] = useState(0);
+  const [originProbeStatus, setOriginProbeStatus] = useState<PublicOriginProbeStatus | null>(() =>
+    getLastPublicOriginProbeStatus()
+  );
+
+  useEffect(() => {
+    return subscribePublicShareOriginChanges(() => {
+      setOriginVersion((v) => v + 1);
+      setOriginProbeStatus(getLastPublicOriginProbeStatus());
+    });
+  }, []);
+
+  const activeQrPalette = useMemo(() => getQrPalette(qrPaletteId), [qrPaletteId]);
+
+  const qrVerificationMeta = useMemo(() => {
+    void originVersion;
+    return buildQrVerificationMeta({
+      origin: typeof window !== 'undefined' ? window.location.origin : '',
+      shareId: qrShareId || quotation.publicShareId || quotation.id,
+      quotation,
+      documentMode: activeDocumentMode,
+    });
+  }, [originVersion, qrShareId, quotation, activeDocumentMode]);
+
+  const qrModalStatus = useMemo(
+    () =>
+      resolveQrModalVerificationStatus({
+        publishing: qrPublishing,
+        shareUrl: qrShareUrl,
+        syncedToCloud: qrSyncedToCloud,
+        notice: qrNotice,
+      }),
+    [qrPublishing, qrShareUrl, qrSyncedToCloud, qrNotice]
+  );
+
+  // Keep live QR share ID & URL strictly synchronized when switching quotes, workspaces, or verified origin
+  useEffect(() => {
+    void originVersion;
+    if (quotation.publicShareId) {
+      setQrShareId(quotation.publicShareId);
+      setQrShareUrl(
+        buildPublicShareUrl(window.location.origin, quotation.publicShareId, activeDocumentMode)
+      );
+    } else {
+      setQrShareId('');
+      setQrShareUrl('');
+    }
+  }, [originVersion, quotation.id, quotation.publicShareId, activeDocumentMode]);
+
+  const activeQrLogoStyle =
+    qrConfigDraft.qrLogoStyle || profile.qrVerificationConfig.qrLogoStyle || 'classic';
+  const activeQrLogoUrl =
+    mergedConfig.logoUrl || profile.pdfBranding.defaultLogoUrl || OFFICIAL_WINGS_LOGO_PATH;
+  const activeQrMonogram = (
+    quotation.payload.companyName ||
+    profile.companyName ||
+    'W'
+  )
+    .trim()
+    .slice(0, 2);
+
+  // Re-render modal QR image whenever share URL, palette, error-correction level, or logo branding style updates
+  useEffect(() => {
+    if (!qrShareUrl) return;
+    let active = true;
+    renderBrandedQrDataUrl({
+      url: qrShareUrl,
+      width: 360,
+      errorCorrectionLevel: qrEccLevel,
+      darkColor: activeQrPalette.dark,
+      lightColor: activeQrPalette.light,
+      logoStyle: activeQrLogoStyle,
+      logoUrl: activeQrLogoUrl,
+      monogram: activeQrMonogram,
+    })
+      .then((img) => {
+        if (active) setQrModalImg(img);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [
+    qrShareUrl,
+    qrEccLevel,
+    activeQrPalette,
+    activeQrLogoStyle,
+    activeQrLogoUrl,
+    activeQrMonogram,
+  ]);
+
   const publishAndRenderQr = async (overrideCfg?: QrVerificationConfig) => {
     setQrPublishing(true);
     setQrNotice(null);
     try {
-      const result = await onPublishPublicQr(quotation, activePreset, overrideCfg);
+      const effectivePreset: TemplatePreset = {
+        ...activePreset,
+        config: mergedConfig,
+      };
+      const result = await onPublishPublicQr(quotation, effectivePreset, overrideCfg);
       const url = buildPublicShareUrl(
         window.location.origin,
         result.shareId,
@@ -1216,10 +1539,15 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
       setQrShareUrl(url);
       setQrSyncedToCloud(result.syncedToCloud);
       setQrNotice(result.notice || null);
-      const qrData = await QRCode.toDataURL(url, {
-        width: 320,
-        margin: 1,
-        color: { dark: '#0369a1', light: '#ffffff' },
+      const qrData = await renderBrandedQrDataUrl({
+        url,
+        width: 360,
+        errorCorrectionLevel: qrEccLevel,
+        darkColor: activeQrPalette.dark,
+        lightColor: activeQrPalette.light,
+        logoStyle: overrideCfg?.qrLogoStyle || activeQrLogoStyle,
+        logoUrl: activeQrLogoUrl,
+        monogram: activeQrMonogram,
       });
       setQrModalImg(qrData);
     } catch {
@@ -1230,14 +1558,45 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
     }
   };
 
+  const handleDownloadQrPng = async () => {
+    const targetUrl = qrShareUrl || qrVerificationMeta.shareUrl;
+    if (!targetUrl) return;
+    try {
+      const hiResDataUrl = await renderBrandedQrDataUrl({
+        url: targetUrl,
+        width: 720,
+        margin: 2,
+        errorCorrectionLevel: qrEccLevel,
+        darkColor: activeQrPalette.dark,
+        lightColor: activeQrPalette.light,
+        logoStyle: activeQrLogoStyle,
+        logoUrl: activeQrLogoUrl,
+        monogram: activeQrMonogram,
+      });
+      const link = document.createElement('a');
+      link.href = hiResDataUrl;
+      link.download = qrVerificationMeta.downloadFilename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setSaveMessage(`Downloaded QR PNG (${qrVerificationMeta.downloadFilename})`);
+      setTimeout(() => setSaveMessage(null), 2800);
+    } catch {
+      setQrNotice('Could not download QR image. Please retry.');
+    }
+  };
+
   const handleOpenQrModal = async () => {
     setQrConfigDraft({ ...profile.qrVerificationConfig });
     setQrModalOpen(true);
+    const probed = await probePublicShareOriginStatus();
+    if (probed) setOriginProbeStatus(probed);
     await publishAndRenderQr();
   };
 
-  const emailPreviewContext = useMemo(
-    () => ({
+  const emailPreviewContext = useMemo(() => {
+    void originVersion;
+    return {
       quoteNumber: quotation.quoteNumber,
       customerName: quotation.payload.customerName || 'Valued Client',
       contactPerson:
@@ -1250,22 +1609,23 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
       companyName: quotation.payload.companyName || profile.companyName,
       senderName: quotation.payload.signature.signerName || profile.displayName || 'Sales Team',
       senderPosition: quotation.payload.signature.signerTitle || profile.companyName || 'Wings Enterprises',
-    }),
-    [
-      profile.companyName,
-      profile.displayName,
-      quotation.currency,
-      quotation.payload.companyName,
-      quotation.payload.customerContact,
-      quotation.payload.customerName,
-      quotation.payload.signature.signerName,
-      quotation.payload.signature.signerTitle,
-      quotation.payload.validUntil,
-      quotation.publicShareId,
-      quotation.quoteNumber,
-      totals.grandTotalDisplay,
-    ]
-  );
+    };
+  }, [
+    originVersion,
+    activeDocumentMode,
+    profile.companyName,
+    profile.displayName,
+    quotation.currency,
+    quotation.payload.companyName,
+    quotation.payload.customerContact,
+    quotation.payload.customerName,
+    quotation.payload.signature.signerName,
+    quotation.payload.signature.signerTitle,
+    quotation.payload.validUntil,
+    quotation.publicShareId,
+    quotation.quoteNumber,
+    totals.grandTotalDisplay,
+  ]);
 
   const handleOpenGmailModal = () => {
     setGmailTo(quotation.payload.customerEmail || '');
@@ -1486,7 +1846,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
 
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() => void handlePrintA4()}
               data-testid="builder-print-a4-btn"
               title="Print ONLY the isolated A4 document"
               className="liquid-btn-ghost px-3 py-2 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
@@ -1578,7 +1938,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() => void handlePrintA4()}
               className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -1806,6 +2166,14 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     )}
                     <Icon className="relative z-10 w-3.5 h-3.5" />
                     <span className="relative z-10">{label}</span>
+                    {id === 'audit' && totalVoiceMemos > 0 && (
+                      <span
+                        data-testid="audit-tab-voice-badge"
+                        className="relative z-10 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold bg-sky-600 text-white"
+                      >
+                        {totalVoiceMemos}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1968,12 +2336,13 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           <button
                             type="button"
                             data-testid="notice-regen-number-btn"
-                            title="Auto-generate next Notice Number (900001+)"
+                            title="Auto-generate next Notice Number using configured pattern"
                             onClick={() => {
-                              const nextNum = generateNoticeNumber(
-                                existingNumbersByMode.map.note.length,
+                              const nextNum = generateConfiguredDocumentNumber(
+                                'note',
+                                globalDefaults.numberGenerator,
                                 [...existingNumbersByMode.map.note, quotation.quoteNumber]
-                              );
+                              ).number;
                               onChangeQuotation({
                                 ...quotation,
                                 quoteNumber: nextNum,
@@ -2121,12 +2490,13 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           <button
                             type="button"
                             data-testid="invoice-regen-number-btn"
-                            title="Auto-generate next Invoice Number (500001+)"
+                            title="Auto-generate next Invoice Number using configured pattern"
                             onClick={() => {
-                              const nextNum = generateInvoiceNumber(
-                                existingNumbersByMode.map.invoice.length,
+                              const nextNum = generateConfiguredDocumentNumber(
+                                'invoice',
+                                globalDefaults.numberGenerator,
                                 [...existingNumbersByMode.map.invoice, quotation.quoteNumber]
-                              );
+                              ).number;
                               onChangeQuotation({
                                 ...quotation,
                                 quoteNumber: nextNum,
@@ -2185,10 +2555,94 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           label="Due Date"
                           value={quotation.payload.invoiceDueDate || quotation.payload.validUntil}
                           pairedRangeDate={quotation.payload.issueDate}
-                          onChange={(nextIso) => updatePayload({ invoiceDueDate: nextIso })}
+                          onChange={(nextIso) => {
+                            setValidityCustomMode(false);
+                            updatePayload({ invoiceDueDate: nextIso });
+                          }}
                           isDark={isDarkTheme}
                           testId="date-picker-invoice-due"
                         />
+                        <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                          {(
+                            [
+                              ['30d', '30 Days'],
+                              ['1y', '1 Year'],
+                              ['custom', 'Custom'],
+                            ] as Array<[ValidityPresetOption, string]>
+                          ).map(([opt, label]) => {
+                            const active =
+                              opt === 'custom'
+                                ? validityCustomMode || inferredInvoiceDue.preset === 'custom'
+                                : !validityCustomMode && inferredInvoiceDue.preset === opt;
+                            return (
+                              <button
+                                key={opt}
+                                type="button"
+                                data-testid={`invoice-due-preset-${opt}`}
+                                onClick={() => {
+                                  if (opt === 'custom') {
+                                    setValidityCustomMode(true);
+                                    const days = inferredInvoiceDue.days || customValidityDays || 45;
+                                    setCustomValidityDays(days);
+                                    updatePayload({
+                                      invoiceDueDate: computeValidUntilDate(
+                                        quotation.payload.issueDate,
+                                        'custom',
+                                        days
+                                      ),
+                                    });
+                                  } else {
+                                    setValidityCustomMode(false);
+                                    updatePayload({
+                                      invoiceDueDate: computeValidUntilDate(
+                                        quotation.payload.issueDate,
+                                        opt
+                                      ),
+                                    });
+                                  }
+                                }}
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer border transition-all ${
+                                  active
+                                    ? 'liquid-btn-primary border-white/60'
+                                    : 'liquid-btn-ghost border-slate-900/10 dark:border-sky-200/15'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {(validityCustomMode || inferredInvoiceDue.preset === 'custom') && (
+                          <div className="flex items-center gap-1.5 mt-1.5">
+                            <input
+                              type="number"
+                              min={1}
+                              max={3650}
+                              aria-label="Custom due days"
+                              value={
+                                validityCustomMode
+                                  ? customValidityDays
+                                  : inferredInvoiceDue.days
+                              }
+                              onChange={(e) => {
+                                const days = Math.max(1, Math.min(3650, Number(e.target.value) || 1));
+                                setValidityCustomMode(true);
+                                setCustomValidityDays(days);
+                                updatePayload({
+                                  invoiceDueDate: computeValidUntilDate(
+                                    quotation.payload.issueDate,
+                                    'custom',
+                                    days
+                                  ),
+                                });
+                              }}
+                              className="liquid-input w-20 px-2 py-1 rounded-full text-[11px] font-mono-num"
+                            />
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                              days from issue
+                            </span>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -2202,8 +2656,8 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           type="button"
                           data-testid="invoice-regen-po-btn"
                           onClick={() => {
-                            const nextPo = generateInvoicePoNumber(
-                              existingNumbersByMode.invoicePos.length,
+                            const nextPo = generateConfiguredInvoicePoNumber(
+                              globalDefaults.numberGenerator,
                               [
                                 ...existingNumbersByMode.invoicePos,
                                 quotation.payload.invoicePoNumber || '',
@@ -2281,105 +2735,138 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       </div>
                     </div>
 
-                    {/* Inline Invoice Bank & Wire Transfer Editor */}
+                    {/* Centralized Bank & Wire Transfer Details (Collapsible Per-Document Override) */}
                     {mergedConfig.showBankDetails && (
                       <div
                         data-testid="invoice-bank-editor"
                         className="p-3 rounded-2xl bg-white/45 dark:bg-slate-900/40 border border-white/70 dark:border-sky-200/15 space-y-2"
                       >
-                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                          Bank &amp; Wire Transfer Details
-                        </p>
-                        <div className="grid grid-cols-2 gap-2">
-                          <input
-                            type="text"
-                            placeholder="Bank Name"
-                            value={
-                              quotation.payload.bankDetails?.bankName ??
-                              DEFAULT_BANK_DETAILS.bankName
-                            }
-                            onChange={(e) =>
-                              updatePayload({
-                                bankDetails: {
-                                  ...DEFAULT_BANK_DETAILS,
-                                  ...(quotation.payload.bankDetails || {}),
-                                  bankName: e.target.value,
-                                },
-                              })
-                            }
-                            className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
-                          />
-                          <input
-                            type="text"
-                            placeholder="Branch Name"
-                            value={
-                              quotation.payload.bankDetails?.branchName ??
-                              DEFAULT_BANK_DETAILS.branchName
-                            }
-                            onChange={(e) =>
-                              updatePayload({
-                                bankDetails: {
-                                  ...DEFAULT_BANK_DETAILS,
-                                  ...(quotation.payload.bankDetails || {}),
-                                  branchName: e.target.value,
-                                },
-                              })
-                            }
-                            className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
-                          />
-                          <input
-                            type="text"
-                            placeholder="Account Name"
-                            value={
-                              quotation.payload.bankDetails?.accountName ??
-                              DEFAULT_BANK_DETAILS.accountName
-                            }
-                            onChange={(e) =>
-                              updatePayload({
-                                bankDetails: {
-                                  ...DEFAULT_BANK_DETAILS,
-                                  ...(quotation.payload.bankDetails || {}),
-                                  accountName: e.target.value,
-                                },
-                              })
-                            }
-                            className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
-                          />
-                          <input
-                            type="text"
-                            placeholder="Account Number"
-                            value={quotation.payload.bankDetails?.accountNumber ?? ''}
-                            onChange={(e) =>
-                              updatePayload({
-                                bankDetails: {
-                                  ...DEFAULT_BANK_DETAILS,
-                                  ...(quotation.payload.bankDetails || {}),
-                                  accountNumber: e.target.value,
-                                },
-                              })
-                            }
-                            className="liquid-input px-2.5 py-1.5 rounded-full text-xs font-mono-num"
-                          />
-                          <input
-                            type="text"
-                            placeholder="SWIFT / BIC Code"
-                            value={
-                              quotation.payload.bankDetails?.swiftCode ??
-                              DEFAULT_BANK_DETAILS.swiftCode ??
-                              ''
-                            }
-                            onChange={(e) =>
-                              updatePayload({
-                                bankDetails: {
-                                  ...DEFAULT_BANK_DETAILS,
-                                  ...(quotation.payload.bankDetails || {}),
-                                  swiftCode: e.target.value,
-                                },
-                              })
-                            }
-                            className="liquid-input px-2.5 py-1.5 rounded-full text-xs font-mono-num col-span-2"
-                          />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                              Bank &amp; Wire Transfer Details
+                            </p>
+                            <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                              {effectiveBankDetails.bankName || 'Not set'} ·{' '}
+                              {overrideStatus.hasCustomBank
+                                ? 'Custom override for this invoice'
+                                : 'Managed globally in Settings'}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {onOpenSettings && (
+                              <button
+                                type="button"
+                                onClick={onOpenSettings}
+                                className="text-[10.5px] font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+                              >
+                                Settings
+                              </button>
+                            )}
+                            {overrideStatus.hasCustomBank && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updatePayload(
+                                    { bankDetails: { ...globalDefaults.bankDetails } },
+                                    'Reset Bank Details',
+                                    'Restored global bank transfer details from Settings'
+                                  )
+                                }
+                                className="text-[10.5px] font-medium text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                              >
+                                Reset
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setOverrideBankOpen((v) => !v)}
+                              className="liquid-btn-ghost px-2 py-1 rounded-full text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <span>{overrideBankOpen ? 'Hide' : 'Override'}</span>
+                              {overrideBankOpen ? (
+                                <ChevronUp className="w-3 h-3" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3" />
+                              )}
+                            </button>
+                          </div>
                         </div>
+
+                        {overrideBankOpen && (
+                          <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-slate-900/10 dark:border-sky-200/15">
+                            <input
+                              type="text"
+                              placeholder="Bank Name"
+                              value={effectiveBankDetails.bankName}
+                              onChange={(e) =>
+                                updatePayload({
+                                  bankDetails: {
+                                    ...effectiveBankDetails,
+                                    bankName: e.target.value,
+                                  },
+                                })
+                              }
+                              className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Branch Name"
+                              value={effectiveBankDetails.branchName}
+                              onChange={(e) =>
+                                updatePayload({
+                                  bankDetails: {
+                                    ...effectiveBankDetails,
+                                    branchName: e.target.value,
+                                  },
+                                })
+                              }
+                              className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Account Name"
+                              value={effectiveBankDetails.accountName}
+                              onChange={(e) =>
+                                updatePayload({
+                                  bankDetails: {
+                                    ...effectiveBankDetails,
+                                    accountName: e.target.value,
+                                  },
+                                })
+                              }
+                              className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Account Number"
+                              value={effectiveBankDetails.accountNumber}
+                              onChange={(e) =>
+                                updatePayload({
+                                  bankDetails: {
+                                    ...effectiveBankDetails,
+                                    accountNumber: e.target.value,
+                                  },
+                                })
+                              }
+                              className="liquid-input px-2.5 py-1.5 rounded-full text-xs font-mono-num"
+                            />
+                            <input
+                              type="text"
+                              placeholder="SWIFT / BIC Code"
+                              value={effectiveBankDetails.swiftCode || ''}
+                              onChange={(e) =>
+                                updatePayload({
+                                  bankDetails: {
+                                    ...effectiveBankDetails,
+                                    swiftCode: e.target.value,
+                                  },
+                                })
+                              }
+                              className="liquid-input px-2.5 py-1.5 rounded-full text-xs font-mono-num col-span-2"
+                            />
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2405,12 +2892,13 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           <button
                             type="button"
                             data-testid="quotation-regen-number-btn"
-                            title="Auto-generate next Quote Number (100001+)"
+                            title="Auto-generate next Quote Number using configured pattern"
                             onClick={() => {
-                              const nextNum = generateQuoteNumber(
-                                existingNumbersByMode.map.quotation.length,
+                              const nextNum = generateConfiguredDocumentNumber(
+                                'quotation',
+                                globalDefaults.numberGenerator,
                                 [...existingNumbersByMode.map.quotation, quotation.quoteNumber]
-                              );
+                              ).number;
                               onChangeQuotation({
                                 ...quotation,
                                 quoteNumber: nextNum,
@@ -2461,7 +2949,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           </label>
                           <InfoTooltip
                             title="Quotation Validity Deadline"
-                            content="Controls the client validity countdown badge on the Live QR Portal and locks the validity range visually in the calendar."
+                            content="Defaults to 30 days (configurable in Settings). Use quick presets below to override to 30 Days, 1 Year, or a Custom duration for this document."
                             isDark={isDarkTheme}
                             testId="info-valid-until"
                           />
@@ -2470,10 +2958,106 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           label="Valid Until"
                           value={quotation.payload.validUntil}
                           pairedRangeDate={quotation.payload.issueDate}
-                          onChange={(nextIso) => updatePayload({ validUntil: nextIso })}
+                          onChange={(nextIso) => {
+                            setValidityCustomMode(false);
+                            updatePayload({ validUntil: nextIso });
+                          }}
                           isDark={isDarkTheme}
                           testId="date-picker-valid-until"
                         />
+                        <div
+                          data-testid="builder-validity-presets"
+                          className="flex flex-wrap items-center gap-1 mt-1.5"
+                        >
+                          {(
+                            [
+                              ['30d', '30 Days'],
+                              ['1y', '1 Year'],
+                              ['custom', 'Custom'],
+                            ] as Array<[ValidityPresetOption, string]>
+                          ).map(([opt, label]) => {
+                            const active =
+                              opt === 'custom'
+                                ? validityCustomMode || inferredValidity.preset === 'custom'
+                                : !validityCustomMode && inferredValidity.preset === opt;
+                            return (
+                              <button
+                                key={opt}
+                                type="button"
+                                data-testid={`builder-validity-preset-${opt}`}
+                                onClick={() => {
+                                  if (opt === 'custom') {
+                                    setValidityCustomMode(true);
+                                    const days = inferredValidity.days || customValidityDays || 45;
+                                    setCustomValidityDays(days);
+                                    updatePayload(
+                                      {
+                                        validUntil: computeValidUntilDate(
+                                          quotation.payload.issueDate,
+                                          'custom',
+                                          days
+                                        ),
+                                      },
+                                      'Validity Updated',
+                                      `Set Valid Until to custom ${days} days`
+                                    );
+                                  } else {
+                                    setValidityCustomMode(false);
+                                    updatePayload(
+                                      {
+                                        validUntil: computeValidUntilDate(
+                                          quotation.payload.issueDate,
+                                          opt
+                                        ),
+                                      },
+                                      'Validity Updated',
+                                      `Set Valid Until preset to ${label}`
+                                    );
+                                  }
+                                }}
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer border transition-all ${
+                                  active
+                                    ? 'liquid-btn-primary border-white/60'
+                                    : 'liquid-btn-ghost border-slate-900/10 dark:border-sky-200/15'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {(validityCustomMode || inferredValidity.preset === 'custom') && (
+                          <div className="flex items-center gap-1.5 mt-1.5">
+                            <input
+                              type="number"
+                              min={1}
+                              max={3650}
+                              data-testid="builder-validity-custom-days"
+                              aria-label="Custom validity days"
+                              value={
+                                validityCustomMode
+                                  ? customValidityDays
+                                  : inferredValidity.days
+                              }
+                              onChange={(e) => {
+                                const days = Math.max(1, Math.min(3650, Number(e.target.value) || 1));
+                                setValidityCustomMode(true);
+                                setCustomValidityDays(days);
+                                updatePayload({
+                                  validUntil: computeValidUntilDate(
+                                    quotation.payload.issueDate,
+                                    'custom',
+                                    days
+                                  ),
+                                });
+                              }}
+                              className="liquid-input w-20 px-2 py-1 rounded-full text-[11px] font-mono-num"
+                            />
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                              days ({inferredValidity.days}d span)
+                            </span>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -2656,9 +3240,21 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
 
                 {/* Editable Client Details */}
                 <div className="pt-3 border-t border-slate-900/10 dark:border-sky-200/15 space-y-2.5">
-                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Client Details (Inline Editable)
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Client Details (Inline Editable)
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="details-customer-voice-memo-btn"
+                      onClick={openCustomerVoiceMemo}
+                      className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-semibold text-sky-700 dark:text-sky-300 flex items-center gap-1 cursor-pointer"
+                      title="Record a voice memo for this customer request and transcribe to audit log"
+                    >
+                      <Mic className="w-3 h-3" />
+                      <span>Voice Memo</span>
+                    </button>
+                  </div>
                   <div className="grid grid-cols-2 gap-2.5">
                     <input
                       type="text"
@@ -2812,11 +3408,22 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      {isInvoiceWorkspace
-                        ? 'Invoice Notes & Remittance Instructions'
-                        : 'Notes & Delivery Instructions'}
-                    </label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                        {isInvoiceWorkspace
+                          ? 'Invoice Notes & Remittance Instructions'
+                          : 'Notes & Delivery Instructions'}
+                      </label>
+                      <button
+                        type="button"
+                        data-testid="notes-voice-memo-btn"
+                        onClick={openCustomerVoiceMemo}
+                        className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <Mic className="w-3 h-3" />
+                        <span>Dictate Request Memo</span>
+                      </button>
+                    </div>
                     <textarea
                       rows={2}
                       value={quotation.payload.notes}
@@ -2955,25 +3562,58 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         : 'Your quotation has no line items yet.'}
                     </p>
                   ) : (
-                    quotation.payload.lineItems.map((li, idx) => (
+                    quotation.payload.lineItems.map((li, idx) => {
+                      const itemMemoCount = countVoiceMemosForLineItem(
+                        quotation.payload.auditLog || [],
+                        li.id
+                      );
+                      return (
                       <div
                         key={li.id}
                         className="p-3.5 rounded-2xl bg-white/55 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15 space-y-2.5"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
                             {li.imageDataUrl && (
                               <img
                                 src={li.imageDataUrl}
                                 alt={li.name}
-                                className="w-7 h-7 rounded-[22px] object-cover border border-slate-200/80"
+                                className="w-7 h-7 rounded-[22px] object-cover border border-slate-200/80 shrink-0"
                               />
                             )}
-                            <span className="text-[11px] font-mono-num font-semibold text-sky-700 dark:text-sky-300">
+                            <span className="text-[11px] font-mono-num font-semibold text-sky-700 dark:text-sky-300 truncate">
                               {isNoticeWorkspace ? `Notice Item #${idx + 1}` : `Item #${idx + 1}`}
                             </span>
+                            {itemMemoCount > 0 && (
+                              <button
+                                type="button"
+                                data-testid={`line-item-voice-count-${idx}`}
+                                onClick={() => {
+                                  setAuditLineItemFilter(li.id);
+                                  setAuditFilter('line_item');
+                                  setSubTab('audit');
+                                }}
+                                className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-800 dark:text-sky-200 border border-sky-400/30 flex items-center gap-1 cursor-pointer shrink-0"
+                                title="View voice memos attached to this line item in the Audit Log"
+                              >
+                                <Mic className="w-2.5 h-2.5" />
+                                <span>
+                                  {itemMemoCount} {itemMemoCount === 1 ? 'Memo' : 'Memos'}
+                                </span>
+                              </button>
+                            )}
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              data-testid={`line-item-voice-memo-btn-${idx}`}
+                              onClick={() => openLineItemVoiceMemo(li)}
+                              className="px-2 py-0.5 rounded-full bg-sky-500/10 hover:bg-sky-500/20 text-[10px] font-semibold text-sky-700 dark:text-sky-300 flex items-center gap-1 cursor-pointer transition-colors"
+                              title={`Record a voice memo for ${li.name || 'this item'}`}
+                            >
+                              <Mic className="w-3 h-3" />
+                              <span>Voice</span>
+                            </button>
                             <label className="text-[10px] font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer">
                               Photo
                               <input
@@ -3086,7 +3726,8 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           </div>
                         </div>
                       </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -3121,6 +3762,14 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   />
                 </div>
 
+                {/* Workspace-Tailored Quick Layouts, Item Detail Toggles & Studio Customizations */}
+                <WorkspaceCustomizationPanel
+                  mode={activeDocumentMode}
+                  mergedConfig={mergedConfig}
+                  isDarkTheme={isDarkTheme}
+                  onUpdateOverride={updateOverride}
+                />
+
                 {/* Visibility Toggles (Fluid Liquid Glass Toggle Switches with Contextual 'i' Info Icons) */}
                 <div className="space-y-2 pt-2 border-t border-slate-900/10 dark:border-sky-200/15">
                   <div className="flex items-center gap-1.5">
@@ -3138,11 +3787,10 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     {(
                       [
                         ['showLogo', 'Header Logo', 'Displays your company logo at the top of the A4 letterhead.'],
+                        ['showCompanyContactHeader', 'Company Address & Contact Info', 'Shows company address, phone, and email in the A4 header.'],
+                        ['showClientAddressBlock', isInvoiceWorkspace ? 'Bill To / Client Card' : 'Prepared For / Client Card', 'Shows or hides the recipient business and contact block.'],
+                        ['showNotesBlock', 'Notes & Special Instructions Box', 'Displays the notes and remarks section above the footer.'],
                         ['showVatNumber', 'Show VAT / Tax Number', 'Shows tax registration numbers in the header and client box.'],
-                        ['showItemNumbers', 'Line Item # Column', 'Adds sequential row numbers to each table item.'],
-                        ['showSkuColumn', 'SKU Code Sub-Label', 'Displays SKU codes beneath each product title.'],
-                        ['showDiscountColumn', 'Itemized Discount Column', 'Shows per-item discount percentages in the pricing table.'],
-                        ['showProductThumbnails', 'Product Image Thumbnails', 'Renders photorealistic product images beside every row.'],
                         ['showTotalInWords', 'Grand Total in Words Box', 'Prints the net amount spelled out in formal legal words.'],
                         ['showPreparedBy', 'Sales Representative Block', 'Includes the sales representative contact block in the footer.'],
                         ['showWatermark', 'Watermark Layer', 'Overlays a subtle brand watermark across the center of the sheet.'],
@@ -3156,11 +3804,12 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       ] as const
                     )
                       .filter(([field]) => {
-                        // Dynamic UI hiding: strip invoice/financial-only fields cleanly in Notice Workspace
+                        // Dynamic UI hiding: strip invoice/quote-only blocks cleanly in Notice Workspace
                         if (isNoticeWorkspace) {
                           return ![
+                            'showClientAddressBlock',
+                            'showNotesBlock',
                             'showVatNumber',
-                            'showDiscountColumn',
                             'showTotalInWords',
                             'showBankDetails',
                             'showPreparedBy',
@@ -3177,11 +3826,18 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         <div className="flex-1 min-w-0">
                           <LiquidToggleSwitch
                             checked={
-                              field === 'showItemNumbers' || field === 'showSkuColumn'
+                              field === 'showCompanyContactHeader' ||
+                              field === 'showClientAddressBlock' ||
+                              field === 'showNotesBlock'
                                 ? mergedConfig[field] !== false
                                 : Boolean(mergedConfig[field])
                             }
-                            onChange={(next) => updateOverride({ [field]: next }, label)}
+                            onChange={(next) => {
+                              updateOverride({ [field]: next }, label);
+                              if (field === 'showQrCodeFooter' && next && !quotation.publicShareId) {
+                                void publishAndRenderQr();
+                              }
+                            }}
                             label={label}
                             size="sm"
                           />
@@ -3205,119 +3861,260 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     </label>
                     <input
                       type="text"
-                      value={mergedConfig.statusRibbonText || 'OFFICIAL QUOTE'}
+                      value={
+                        mergedConfig.statusRibbonText !== undefined
+                          ? mergedConfig.statusRibbonText
+                          : resolveDefaultStatusRibbonText(activeDocumentMode)
+                      }
                       onChange={(e) =>
                         updateOverride({ statusRibbonText: e.target.value }, 'Status ribbon text')
                       }
-                      placeholder="e.g. OFFICIAL QUOTE · CONFIDENTIAL · REVISED"
+                      placeholder={
+                        isNoticeWorkspace
+                          ? 'e.g. OFFICIAL NOTICE · URGENT · CIRCULAR'
+                          : isInvoiceWorkspace
+                            ? 'e.g. TAX INVOICE · ORIGINAL · COPY'
+                            : 'e.g. OFFICIAL QUOTE · CONFIDENTIAL · REVISED'
+                      }
                       className="liquid-input w-full px-3 py-1.5 rounded-full text-xs"
                     />
                   </div>
                 )}
 
                 {!isNoticeWorkspace && mergedConfig.showBankDetails && (
-                  <div className="p-3.5 rounded-2xl bg-white/45 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15 space-y-2">
-                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                      Bank &amp; Wire Transfer Details
-                    </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <input
-                        type="text"
-                        placeholder="Bank Name"
-                        value={
-                          quotation.payload.bankDetails?.bankName ?? DEFAULT_BANK_DETAILS.bankName
-                        }
-                        onChange={(e) =>
-                          updatePayload({
-                            bankDetails: {
-                              ...DEFAULT_BANK_DETAILS,
-                              ...(quotation.payload.bankDetails || {}),
-                              bankName: e.target.value,
-                            },
-                          })
-                        }
-                        className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Branch Name"
-                        value={
-                          quotation.payload.bankDetails?.branchName ??
-                          DEFAULT_BANK_DETAILS.branchName
-                        }
-                        onChange={(e) =>
-                          updatePayload({
-                            bankDetails: {
-                              ...DEFAULT_BANK_DETAILS,
-                              ...(quotation.payload.bankDetails || {}),
-                              branchName: e.target.value,
-                            },
-                          })
-                        }
-                        className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Account Holder Name"
-                        value={
-                          quotation.payload.bankDetails?.accountName ??
-                          DEFAULT_BANK_DETAILS.accountName
-                        }
-                        onChange={(e) =>
-                          updatePayload({
-                            bankDetails: {
-                              ...DEFAULT_BANK_DETAILS,
-                              ...(quotation.payload.bankDetails || {}),
-                              accountName: e.target.value,
-                            },
-                          })
-                        }
-                        className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Account Number"
-                        value={quotation.payload.bankDetails?.accountNumber ?? ''}
-                        onChange={(e) =>
-                          updatePayload({
-                            bankDetails: {
-                              ...DEFAULT_BANK_DETAILS,
-                              ...(quotation.payload.bankDetails || {}),
-                              accountNumber: e.target.value,
-                            },
-                          })
-                        }
-                        className="liquid-input px-2.5 py-1.5 rounded-full text-xs font-mono-num"
-                      />
-                      <input
-                        type="text"
-                        placeholder="SWIFT / BIC Code (Optional)"
-                        value={
-                          quotation.payload.bankDetails?.swiftCode ??
-                          DEFAULT_BANK_DETAILS.swiftCode ??
-                          ''
-                        }
-                        onChange={(e) =>
-                          updatePayload({
-                            bankDetails: {
-                              ...DEFAULT_BANK_DETAILS,
-                              ...(quotation.payload.bankDetails || {}),
-                              swiftCode: e.target.value,
-                            },
-                          })
-                        }
-                        className="liquid-input px-2.5 py-1.5 rounded-full text-xs font-mono-num col-span-2"
-                      />
+                  <div
+                    data-testid="builder-override-bank-card"
+                    className="p-3.5 rounded-2xl bg-white/45 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            Bank &amp; Wire Transfer Details
+                          </p>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold ${
+                              overrideStatus.hasCustomBank
+                                ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/25'
+                                : 'bg-sky-500/12 text-sky-800 dark:text-sky-200 border border-sky-500/20'
+                            }`}
+                          >
+                            {overrideStatus.hasCustomBank ? 'Doc Override' : 'Global Settings'}
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          {effectiveBankDetails.bankName || 'Managed globally in Settings'}
+                          {effectiveBankDetails.accountNumber
+                            ? ` · ${effectiveBankDetails.accountNumber}`
+                            : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {onOpenSettings && (
+                          <button
+                            type="button"
+                            data-testid="builder-bank-open-settings-btn"
+                            onClick={onOpenSettings}
+                            className="text-[10.5px] font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+                          >
+                            Edit Global
+                          </button>
+                        )}
+                        {overrideStatus.hasCustomBank && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updatePayload(
+                                { bankDetails: { ...globalDefaults.bankDetails } },
+                                'Reset Bank Details',
+                                'Restored global bank details from Settings'
+                              )
+                            }
+                            className="text-[10.5px] font-medium text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="builder-toggle-bank-override-btn"
+                          onClick={() => setOverrideBankOpen((v) => !v)}
+                          className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>{overrideBankOpen ? 'Hide' : 'Override'}</span>
+                          {overrideBankOpen ? (
+                            <ChevronUp className="w-3 h-3" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3" />
+                          )}
+                        </button>
+                      </div>
                     </div>
+
+                    {overrideBankOpen && (
+                      <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-900/10 dark:border-sky-200/15">
+                        <input
+                          type="text"
+                          placeholder="Bank Name"
+                          value={effectiveBankDetails.bankName}
+                          onChange={(e) =>
+                            updatePayload({
+                              bankDetails: {
+                                ...effectiveBankDetails,
+                                bankName: e.target.value,
+                              },
+                            })
+                          }
+                          className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Branch Name"
+                          value={effectiveBankDetails.branchName}
+                          onChange={(e) =>
+                            updatePayload({
+                              bankDetails: {
+                                ...effectiveBankDetails,
+                                branchName: e.target.value,
+                              },
+                            })
+                          }
+                          className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Account Holder Name"
+                          value={effectiveBankDetails.accountName}
+                          onChange={(e) =>
+                            updatePayload({
+                              bankDetails: {
+                                ...effectiveBankDetails,
+                                accountName: e.target.value,
+                              },
+                            })
+                          }
+                          className="liquid-input px-2.5 py-1.5 rounded-full text-xs"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Account Number"
+                          value={effectiveBankDetails.accountNumber}
+                          onChange={(e) =>
+                            updatePayload({
+                              bankDetails: {
+                                ...effectiveBankDetails,
+                                accountNumber: e.target.value,
+                              },
+                            })
+                          }
+                          className="liquid-input px-2.5 py-1.5 rounded-full text-xs font-mono-num"
+                        />
+                        <input
+                          type="text"
+                          placeholder="SWIFT / BIC Code (Optional)"
+                          value={effectiveBankDetails.swiftCode || ''}
+                          onChange={(e) =>
+                            updatePayload({
+                              bankDetails: {
+                                ...effectiveBankDetails,
+                                swiftCode: e.target.value,
+                              },
+                            })
+                          }
+                          className="liquid-input px-2.5 py-1.5 rounded-full text-xs font-mono-num col-span-2"
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {/* Typography, Header Layout, Paper Frame, Table Style & Custom Brand Palette */}
-                <div className="p-3.5 rounded-2xl bg-white/45 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15 space-y-3">
-                  <span className="block text-xs font-semibold">
-                    Layout, Frame, Typography &amp; Colors
-                  </span>
-                  <div className="grid grid-cols-2 gap-2.5 text-[11px]">
+                {/* Centralized Layout, Frame, Typography & Colors (Collapsible Per-Document Override) */}
+                <div
+                  data-testid="builder-override-layout-card"
+                  className="p-3.5 rounded-2xl bg-white/45 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                          Layout, Frame, Typography &amp; Colors
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold ${
+                            overrideStatus.hasCustomStyling
+                              ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/25'
+                              : 'bg-sky-500/12 text-sky-800 dark:text-sky-200 border border-sky-500/20'
+                          }`}
+                        >
+                          {overrideStatus.hasCustomStyling ? 'Doc Override' : 'Global Settings'}
+                        </span>
+                      </div>
+                      <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Centralized in Settings · Optional per-document override below
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {onOpenSettings && (
+                        <button
+                          type="button"
+                          data-testid="builder-layout-open-settings-btn"
+                          onClick={onOpenSettings}
+                          className="text-[10.5px] font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+                        >
+                          Edit Global
+                        </button>
+                      )}
+                      {overrideStatus.hasCustomStyling && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextOverrides = { ...(quotation.payload.presetOverrides || {}) };
+                            delete nextOverrides.headerBannerStyle;
+                            delete nextOverrides.paperFrameStyle;
+                            delete nextOverrides.fontFamily;
+                            delete nextOverrides.tableStyle;
+                            delete nextOverrides.layoutDensity;
+                            delete nextOverrides.cornerStyle;
+                            delete nextOverrides.accentColorOverride;
+                            delete nextOverrides.secondaryColorOverride;
+                            delete nextOverrides.paperBgColor;
+                            delete nextOverrides.tableHeaderBgOverride;
+                            delete nextOverrides.textColorOverride;
+                            delete nextOverrides.textAlignment;
+                            delete nextOverrides.typographyScale;
+                            delete nextOverrides.paperPaddingPx;
+                            updatePayload(
+                              {
+                                presetOverrides: nextOverrides,
+                                footerDisclaimer: globalDefaults.layoutStyling.footerDisclaimer,
+                              },
+                              'Reset Layout Override',
+                              'Restored global layout, typography & colors from Settings'
+                            );
+                          }}
+                          className="text-[10.5px] font-medium text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="builder-toggle-layout-override-btn"
+                        onClick={() => setOverrideLayoutOpen((v) => !v)}
+                        className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>{overrideLayoutOpen ? 'Hide' : 'Override'}</span>
+                        {overrideLayoutOpen ? (
+                          <ChevronUp className="w-3 h-3" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                  {overrideLayoutOpen && (
+                  <>
+                  <div className="grid grid-cols-2 gap-2.5 text-[11px] pt-2 border-t border-slate-900/10 dark:border-sky-200/15">
                     <div className="space-y-1">
                       <span className="block text-slate-600 dark:text-slate-300 font-medium">
                         Header Banner Style
@@ -3588,6 +4385,8 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       className="liquid-input w-full px-2.5 py-1.5 rounded-[24px] text-xs"
                     />
                   </div>
+                  </>
+                  )}
 
                   {mergedConfig.showOfficialSeal && (
                     <div className="flex items-center justify-between pt-2 border-t border-slate-900/10 dark:border-sky-200/15">
@@ -3607,104 +4406,164 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   )}
                 </div>
 
-                {/* Drag-and-Drop A4 Section Position Organizer (@dnd-kit) */}
+                {/* Drag-and-Drop A4 Section Position Organizer (@dnd-kit — Quotation & Invoice only) */}
+                {!isNoticeWorkspace && (
+                  <div
+                    data-testid="a4-section-organizer"
+                    className="p-3.5 rounded-2xl bg-white/45 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <span className="block text-xs font-semibold text-slate-900 dark:text-white">
+                          A4 Section Order (Drag &amp; Drop)
+                        </span>
+                        <span className="block text-[10.5px] text-slate-500 dark:text-slate-400">
+                          Drag handles to reposition any block on the A4{' '}
+                          {isInvoiceWorkspace ? 'invoice' : 'quotation'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateOverride(
+                            { sectionOrder: [...DEFAULT_A4_SECTION_ORDER] },
+                            'Reset A4 section order'
+                          )
+                        }
+                        className="liquid-btn-ghost px-2 py-1 rounded-full text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Reset</span>
+                      </button>
+                    </div>
+                    <SortableSectionList<A4SectionId>
+                      compact
+                      items={activeSectionOrder.map((id) => ({
+                        id,
+                        label: A4_SECTION_META[id].label,
+                        description: A4_SECTION_META[id].description,
+                      }))}
+                      onReorder={(nextOrder) =>
+                        updateOverride({ sectionOrder: nextOrder }, 'Reordered A4 document sections')
+                      }
+                    />
+                  </div>
+                )}
+
+                {/* Centralized Custom Section Headings & Labels (Collapsible Per-Document Override) */}
                 <div
-                  data-testid="a4-section-organizer"
+                  data-testid="builder-override-labels-card"
                   className="p-3.5 rounded-2xl bg-white/45 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15 space-y-2.5"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <span className="block text-xs font-semibold text-slate-900 dark:text-white">
-                        A4 Section Order (Drag &amp; Drop)
-                      </span>
-                      <span className="block text-[10.5px] text-slate-500 dark:text-slate-400">
-                        Drag handles to reposition any block on the A4 quotation
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateOverride(
-                          { sectionOrder: [...DEFAULT_A4_SECTION_ORDER] },
-                          'Reset A4 section order'
-                        )
-                      }
-                      className="liquid-btn-ghost px-2 py-1 rounded-full text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>Reset</span>
-                    </button>
-                  </div>
-                  <SortableSectionList<A4SectionId>
-                    compact
-                    items={activeSectionOrder.map((id) => ({
-                      id,
-                      label: A4_SECTION_META[id].label,
-                      description: A4_SECTION_META[id].description,
-                    }))}
-                    onReorder={(nextOrder) =>
-                      updateOverride({ sectionOrder: nextOrder }, 'Reordered A4 document sections')
-                    }
-                  />
-                </div>
-
-                {/* Custom Section Headings & Labels Editor */}
-                <div className="p-3.5 rounded-2xl bg-white/45 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                      Custom Section Headings &amp; Labels
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateOverride(
-                          { sectionLabels: { ...DEFAULT_SECTION_LABELS } },
-                          'Reset custom section labels'
-                        )
-                      }
-                      className="text-[11px] font-medium text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
-                    >
-                      Reset Labels
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(
-                      [
-                        ['preparedFor', 'Client Block Title'],
-                        ['clientContact', 'Client Contact Title'],
-                        ['notes', 'Notes Heading'],
-                        ['paymentTerms', 'Payment Terms Heading'],
-                        ['bankDetails', 'Bank Wire Heading'],
-                        ['subtotal', 'Subtotal Label'],
-                        ['netTotal', 'Net Total Label'],
-                        ['amountInWords', 'Amount in Words Title'],
-                        ['salesRep', 'Sales Rep Title'],
-                        ['authorizedSignature', 'Signature Heading'],
-                      ] as const
-                    ).map(([field, placeholder]) => (
-                      <div key={field}>
-                        <label className="block text-[10px] text-slate-500 dark:text-slate-400 mb-0.5">
-                          {placeholder}
-                        </label>
-                        <input
-                          type="text"
-                          value={activeSectionLabels[field] || ''}
-                          onChange={(e) =>
-                            updateOverride(
-                              {
-                                sectionLabels: {
-                                  ...activeSectionLabels,
-                                  [field]: e.target.value,
-                                },
-                              },
-                              `Renamed ${placeholder}`
-                            )
-                          }
-                          className="liquid-input w-full px-2.5 py-1.5 rounded-full text-xs"
-                        />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                          Custom Section Headings &amp; Labels
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold ${
+                            overrideStatus.hasCustomLabels
+                              ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/25'
+                              : 'bg-sky-500/12 text-sky-800 dark:text-sky-200 border border-sky-500/20'
+                          }`}
+                        >
+                          {overrideStatus.hasCustomLabels ? 'Doc Override' : 'Global Settings'}
+                        </span>
                       </div>
-                    ))}
+                      <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Centralized in Settings · Override headings for this document only if needed
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {onOpenSettings && (
+                        <button
+                          type="button"
+                          data-testid="builder-labels-open-settings-btn"
+                          onClick={onOpenSettings}
+                          className="text-[10.5px] font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+                        >
+                          Edit Global
+                        </button>
+                      )}
+                      {overrideStatus.hasCustomLabels && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextOverrides = { ...(quotation.payload.presetOverrides || {}) };
+                            delete nextOverrides.sectionLabels;
+                            updatePayload(
+                              { presetOverrides: nextOverrides },
+                              'Reset Section Labels',
+                              'Restored global section headings from Settings'
+                            );
+                          }}
+                          className="text-[10.5px] font-medium text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="builder-toggle-labels-override-btn"
+                        onClick={() => setOverrideLabelsOpen((v) => !v)}
+                        className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>{overrideLabelsOpen ? 'Hide' : 'Override'}</span>
+                        {overrideLabelsOpen ? (
+                          <ChevronUp className="w-3 h-3" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" />
+                        )}
+                      </button>
+                    </div>
                   </div>
+                  {overrideLabelsOpen && (
+                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-900/10 dark:border-sky-200/15">
+                      {(
+                        [
+                          ['preparedFor', isNoticeWorkspace ? 'Recipient Heading' : 'Client Block Title'],
+                          ['clientContact', isNoticeWorkspace ? 'Correspondence Title' : 'Client Contact Title'],
+                          ['notes', 'Notes Heading'],
+                          ['paymentTerms', 'Payment Terms Heading'],
+                          ['bankDetails', 'Bank Wire Heading'],
+                          ['subtotal', 'Subtotal Label'],
+                          ['netTotal', 'Net Total Label'],
+                          ['amountInWords', 'Amount in Words Title'],
+                          ['salesRep', 'Sales Rep Title'],
+                          ['authorizedSignature', 'Signature Heading'],
+                        ] as const
+                      )
+                        .filter(([field]) =>
+                          isNoticeWorkspace
+                            ? ['preparedFor', 'clientContact', 'authorizedSignature'].includes(field)
+                            : true
+                        )
+                        .map(([field, placeholder]) => (
+                        <div key={field}>
+                          <label className="block text-[10px] text-slate-500 dark:text-slate-400 mb-0.5">
+                            {placeholder}
+                          </label>
+                          <input
+                            type="text"
+                            value={activeSectionLabels[field] || ''}
+                            onChange={(e) =>
+                              updateOverride(
+                                {
+                                  sectionLabels: {
+                                    ...activeSectionLabels,
+                                    [field]: e.target.value,
+                                  },
+                                },
+                                `Renamed ${placeholder}`
+                              )
+                            }
+                            className="liquid-input w-full px-2.5 py-1.5 rounded-full text-xs"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Custom QR URL Override */}
@@ -4040,43 +4899,215 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               </div>
             )}
 
-            {/* SUB-TAB 4: AUDIT LOG */}
+            {/* SUB-TAB 4: AUDIT LOG & VOICE MEMO ANNOTATIONS */}
             {subTab === 'audit' && (
-              <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
-                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  Quotation Audit Trail ({quotation.payload.auditLog.length} events)
-                </p>
-                {quotation.payload.auditLog.length === 0 ? (
+              <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Quotation Audit Trail ({quotation.payload.auditLog.length} events)
+                    </p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {totalVoiceMemos === 0
+                        ? 'Attach AI-transcribed voice memos to line items or customer requests'
+                        : `${totalVoiceMemos} AI-transcribed voice ${totalVoiceMemos === 1 ? 'memo' : 'memos'} attached`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="audit-record-voice-memo-btn"
+                    onClick={openCustomerVoiceMemo}
+                    className="liquid-btn-primary px-3 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Mic className="w-3.5 h-3.5" />
+                    <span>Record Voice Memo</span>
+                  </button>
+                </div>
+
+                {/* Filter Pills */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      ['all', `All (${quotation.payload.auditLog.length})`],
+                      ['voice_memo', `Voice Memos (${totalVoiceMemos})`],
+                      ['line_item', 'Line Items'],
+                      ['customer_request', 'Customer Requests'],
+                      ['system', 'System'],
+                    ] as const
+                  ).map(([filterKey, filterLabel]) => {
+                    const active = auditFilter === filterKey && !auditLineItemFilter;
+                    return (
+                      <button
+                        key={filterKey}
+                        type="button"
+                        data-testid={`audit-filter-${filterKey}`}
+                        onClick={() => {
+                          setAuditLineItemFilter(null);
+                          setAuditFilter(filterKey);
+                        }}
+                        className={`px-2.5 py-1 rounded-full text-[10px] font-semibold cursor-pointer transition-colors ${
+                          active
+                            ? 'liquid-btn-primary'
+                            : 'liquid-btn-ghost text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {filterLabel}
+                      </button>
+                    );
+                  })}
+
+                  {auditLineItemFilter && (
+                    <button
+                      type="button"
+                      data-testid="audit-clear-item-filter"
+                      onClick={() => {
+                        setAuditLineItemFilter(null);
+                        setAuditFilter('all');
+                      }}
+                      className="px-2.5 py-1 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-400/30 flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Filtered to selected item</span>
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+
+                {filteredAuditEntries.length === 0 ? (
                   <p className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center">
-                    Edits to items, pricing, clients, and design will be logged here with timestamp
-                    and user attribution.
+                    {quotation.payload.auditLog.length === 0
+                      ? 'Edits to items, pricing, clients, design, and AI voice memos will be logged here with timestamp and user attribution.'
+                      : 'No audit events match the active filter.'}
                   </p>
                 ) : (
-                  <div className="space-y-2">
-                    {quotation.payload.auditLog.map((entry) => (
-                      <div
-                        key={entry.id}
-                        className="p-3 rounded-[22px] bg-white/55 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-[11px]">
-                          <span className="font-semibold text-sky-700 dark:text-sky-300">
-                            {entry.action}
-                          </span>
-                          <span className="font-mono-num text-slate-500 dark:text-slate-400">
-                            {new Date(entry.timestamp).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </span>
+                  <div className="space-y-2.5" data-testid="audit-entries-list">
+                    {filteredAuditEntries.map((entry) => {
+                      const isVoice = isVoiceMemoEntry(entry);
+                      if (isVoice) {
+                        return (
+                          <div
+                            key={entry.id}
+                            data-testid="audit-voice-memo-card"
+                            className="p-3.5 rounded-[22px] bg-gradient-to-br from-sky-500/10 via-white/65 to-cyan-500/8 dark:from-sky-500/15 dark:via-slate-900/60 dark:to-cyan-500/10 border border-sky-400/35 space-y-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-600 text-white">
+                                  <Mic className="w-2.5 h-2.5" />
+                                  <span>
+                                    {entry.voiceTargetType === 'line_item'
+                                      ? 'Line Item Memo'
+                                      : 'Customer Request'}
+                                  </span>
+                                </span>
+                                {entry.voiceTargetLabel && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white/75 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border border-slate-900/10 dark:border-sky-200/15 truncate max-w-[200px]">
+                                    {entry.voiceTargetType === 'line_item' ? (
+                                      <Package className="w-2.5 h-2.5 text-sky-600 shrink-0" />
+                                    ) : (
+                                      <UserCheck className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
+                                    )}
+                                    <span className="truncate">
+                                      {entry.voiceTargetLabel}
+                                      {entry.voiceTargetSku ? ` (${entry.voiceTargetSku})` : ''}
+                                    </span>
+                                  </span>
+                                )}
+                                {typeof entry.voiceDurationSec === 'number' &&
+                                  entry.voiceDurationSec > 0 && (
+                                    <span className="font-mono-num text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                                      {formatRecordingDuration(entry.voiceDurationSec)}
+                                    </span>
+                                  )}
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyAuditTranscript(entry)}
+                                  title="Copy transcript"
+                                  className="text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-300 cursor-pointer"
+                                >
+                                  {copiedAuditId === entry.id ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteVoiceAuditEntry(entry.id)}
+                                  title="Remove voice memo from audit log"
+                                  className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {entry.voiceSummary && (
+                              <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+                                {entry.voiceSummary}
+                              </p>
+                            )}
+
+                            <blockquote
+                              data-testid="audit-voice-transcript"
+                              className="p-2.5 rounded-[16px] bg-white/75 dark:bg-slate-950/50 border border-slate-900/8 dark:border-sky-200/12 text-xs text-slate-700 dark:text-slate-200 leading-relaxed italic"
+                            >
+                              “{entry.voiceTranscript || entry.detail}”
+                            </blockquote>
+
+                            {entry.voiceActionItems && entry.voiceActionItems.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {entry.voiceActionItems.map((tag, tagIdx) => (
+                                  <span
+                                    key={`${entry.id}-tag-${tagIdx}`}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-semibold bg-cyan-500/15 text-cyan-900 dark:text-cyan-200"
+                                  >
+                                    <Tag className="w-2.5 h-2.5" />
+                                    <span>{tag}</span>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400 pt-0.5">
+                              <span>Recorded by {entry.actor}</span>
+                              <span className="font-mono-num">
+                                {new Date(entry.timestamp).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={entry.id}
+                          className="p-3 rounded-[22px] bg-white/55 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-semibold text-sky-700 dark:text-sky-300">
+                              {entry.action}
+                            </span>
+                            <span className="font-mono-num text-slate-500 dark:text-slate-400">
+                              {new Date(entry.timestamp).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-slate-700 dark:text-slate-200">
+                            {entry.detail}
+                          </p>
+                          <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                            By {entry.actor}
+                          </p>
                         </div>
-                        <p className="mt-1 text-xs text-slate-700 dark:text-slate-200">
-                          {entry.detail}
-                        </p>
-                        <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-                          By {entry.actor}
-                        </p>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -4118,9 +5149,12 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 >
                   <QuotationPreviewA4
                     quotation={quotation}
-                    preset={activePreset}
+                    preset={{ ...activePreset, config: mergedConfig }}
                     pdfBranding={profile.pdfBranding}
                     publicShareUrl={qrShareUrl || undefined}
+                    qrDarkColor={activeQrPalette.dark}
+                    qrErrorCorrectionLevel={qrEccLevel}
+                    qrLogoStyle={activeQrLogoStyle}
                     forceShowThumbnails={
                       exportModalOpen ? exportOpts.includeProductThumbnails : undefined
                     }
@@ -4408,15 +5442,6 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       ))}
                     </div>
                   </div>
-
-                  <div className="p-3 rounded-2xl bg-white/50 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15">
-                    <LiquidToggleSwitch
-                      checked={Boolean(exportOpts.showPageNumbers)}
-                      onChange={(next) => setExportOpts((p) => ({ ...p, showPageNumbers: next }))}
-                      label="Stamp PDF Page Numbers (Page X of Y)"
-                      description="Adds discreet footer page numbering to exported PDFs"
-                    />
-                  </div>
                 </>
               )}
 
@@ -4495,12 +5520,12 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
       {/* Remade Live Quotation Portal QR Modal with Portal Customization & Zero Raw Permission JSON */}
       {qrModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-[90] bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Live Quotation QR Verification Link"
         >
-          <div className="liquid-glass-strong max-w-lg w-full max-h-[90vh] overflow-y-auto rounded-[32px] p-6 space-y-4">
+          <div className="liquid-glass-strong max-w-lg w-full max-h-[88vh] overflow-y-auto rounded-[32px] p-6 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center">
@@ -4540,40 +5565,94 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               read-only mode without logging in.
             </p>
 
-            {/* Clean Friendly Sync Status Banner (Never exposes raw Firestore JSON!) */}
-            {!qrPublishing && (
-              <div
-                className={`rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs ${
-                  qrSyncedToCloud
-                    ? 'bg-emerald-500/12 border border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
-                    : 'bg-sky-500/12 border border-sky-500/30 text-sky-900 dark:text-sky-100'
-                }`}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  {qrSyncedToCloud ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  ) : (
-                    <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+            {/* Live Visual Verification Status Indicator & One-Click Test Scan Link */}
+            <div
+              data-testid="qr-modal-status-indicator"
+              data-status={qrModalStatus.state}
+              className={`rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs border transition-colors ${
+                qrModalStatus.state === 'active'
+                  ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-900 dark:text-emerald-100'
+                  : qrModalStatus.state === 'publishing'
+                    ? 'bg-sky-500/12 border-sky-400/35 text-sky-900 dark:text-sky-100'
+                    : qrModalStatus.state === 'local'
+                      ? 'bg-sky-500/12 border-sky-500/30 text-sky-900 dark:text-sky-100'
+                      : 'bg-amber-500/12 border-amber-500/30 text-amber-900 dark:text-amber-100'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden="true">
+                  {(qrModalStatus.state === 'active' ||
+                    qrModalStatus.state === 'local' ||
+                    qrModalStatus.state === 'publishing') && (
+                    <span
+                      className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                        qrModalStatus.state === 'active' ? 'bg-emerald-400' : 'bg-sky-400'
+                      }`}
+                    />
                   )}
-                  <span className="leading-snug">
-                    {qrSyncedToCloud
-                      ? 'Published & verified live on cloud portal.'
-                      : qrNotice || 'Ready for instant local QR preview.'}
-                  </span>
+                  <span
+                    className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
+                      qrModalStatus.state === 'active'
+                        ? 'bg-emerald-500'
+                        : qrModalStatus.state === 'pending'
+                          ? 'bg-amber-500'
+                          : 'bg-sky-500'
+                    }`}
+                  />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-display font-bold tracking-tight text-xs">
+                      {qrModalStatus.label}
+                    </span>
+                    {qrModalStatus.state === 'active' ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    ) : qrModalStatus.state === 'publishing' ? (
+                      <Loader2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 animate-spin shrink-0" />
+                    ) : (
+                      <ShieldCheck className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                    )}
+                  </div>
+                  <p className="text-[11px] opacity-85 leading-snug truncate">
+                    {qrModalStatus.detail}
+                  </p>
                 </div>
-                {!qrSyncedToCloud && (
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {qrModalStatus.state === 'local' && (
                   <button
                     type="button"
                     onClick={() => void publishAndRenderQr(qrConfigDraft)}
-                    className="liquid-btn-primary px-3 py-1 rounded-full text-[11px] font-semibold shrink-0 cursor-pointer"
+                    className="liquid-btn-ghost px-2.5 py-1.5 rounded-full text-[11px] font-semibold cursor-pointer"
                   >
-                    Sync Now
+                    Sync
                   </button>
                 )}
+                {qrModalStatus.canTestScan && qrShareUrl ? (
+                  <a
+                    href={qrShareUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="qr-modal-test-scan-link"
+                    className="liquid-btn-primary px-3 py-1.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Test Scan</span>
+                  </a>
+                ) : (
+                  <span
+                    aria-disabled="true"
+                    className="px-3 py-1.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 bg-slate-900/5 dark:bg-white/10 text-slate-500 dark:text-slate-400 select-none"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Test Scan</span>
+                  </span>
+                )}
               </div>
-            )}
+            </div>
 
-            <div className="rounded-3xl bg-white p-5 flex flex-col items-center shadow-sm border border-slate-200/80">
+            <div className="rounded-3xl bg-white p-5 flex flex-col items-center shadow-sm border border-slate-200/80 space-y-3">
               {qrPublishing ? (
                 <div className="w-44 h-44 flex items-center justify-center text-xs text-slate-500">
                   Publishing verified snapshot…
@@ -4581,30 +5660,128 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               ) : (
                 qrModalImg && (
                   <img
+                    data-testid="qr-modal-image"
+                    data-qr-logo-style={activeQrLogoStyle}
                     src={qrModalImg}
                     alt="Scan with mobile camera"
                     className="w-44 h-44 object-contain"
                   />
                 )
               )}
-              <span className="mt-2.5 text-[11px] font-mono-num tracking-[0.16em] text-slate-500">
-                SCAN WITH MOBILE CAMERA
-              </span>
+              <div className="flex flex-col items-center gap-1">
+                <span className="text-[11px] font-mono-num tracking-[0.16em] text-slate-500">
+                  SCAN WITH MOBILE CAMERA
+                </span>
+                <span
+                  data-testid="qr-modal-fingerprint"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-50 border border-sky-200/80 text-[11px] font-mono-num font-semibold text-sky-800"
+                >
+                  <Fingerprint className="w-3.5 h-3.5 text-sky-600" />
+                  <span>Authenticity ID: {qrVerificationMeta.fingerprint}</span>
+                </span>
+              </div>
+
+              {/* QR Styling & High-Res PNG Download */}
+              <div className="w-full pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5" role="group" aria-label="QR code color style">
+                  {QR_PALETTE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setQrPaletteId(preset.id)}
+                      aria-label={`QR style ${preset.label}`}
+                      aria-pressed={qrPaletteId === preset.id}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1.5 border transition cursor-pointer ${
+                        qrPaletteId === preset.id
+                          ? 'bg-sky-50 border-sky-400 text-sky-900'
+                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: preset.dark }}
+                      />
+                      <span>{preset.label.split(' ')[1]}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-0.5 rounded-full bg-slate-100 p-0.5" role="group" aria-label="QR error correction level">
+                    {(['M', 'Q', 'H'] as const).map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => setQrEccLevel(lvl)}
+                        aria-pressed={qrEccLevel === lvl}
+                        title={`Error correction level ${lvl}`}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-mono-num font-bold cursor-pointer transition ${
+                          qrEccLevel === lvl
+                            ? 'bg-white text-sky-700 shadow-xs'
+                            : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        {lvl}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="qr-download-png-btn"
+                    onClick={() => void handleDownloadQrPng()}
+                    disabled={!qrShareUrl || qrPublishing}
+                    className="liquid-btn-ghost px-3 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                  >
+                    <Download className="w-3.5 h-3.5 text-sky-600" />
+                    <span>Save QR PNG</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* One-Click Embed Verification QR on A4 Document Toggle */}
+            <div
+              data-testid="qr-modal-embed-a4-row"
+              className="rounded-2xl bg-sky-500/8 dark:bg-sky-500/12 border border-sky-400/25 px-3.5 py-2.5 flex items-center justify-between gap-3"
+            >
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Embed Verification QR on A4 {qrVerificationMeta.documentLabel}
+                </p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Prints this live scannable QR code & authenticity ID in the document footer.
+                </p>
+              </div>
+              <div data-testid="qr-modal-embed-a4-toggle">
+                <LiquidToggleSwitch
+                  checked={Boolean(mergedConfig.showQrCodeFooter)}
+                  onChange={(next) =>
+                    updateOverride(
+                      { showQrCodeFooter: next },
+                      next ? 'Embedded Live Verification QR on A4' : 'Removed QR from A4 footer'
+                    )
+                  }
+                  label=""
+                  ariaLabel="Embed Verification QR on A4 Document"
+                  size="sm"
+                />
+              </div>
             </div>
 
             <div className="rounded-2xl bg-white/60 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15 p-3 space-y-2">
               <p className="text-[10px] font-semibold tracking-wider text-slate-500 dark:text-slate-400">
-                PUBLIC WEB VIEW URL:
+                PUBLIC VERIFICATION PORTAL URL:
               </p>
               <div className="flex items-center gap-2">
                 <input
                   readOnly
                   type="text"
+                  data-testid="qr-modal-share-url-input"
                   value={qrShareUrl}
                   className="liquid-input flex-1 px-3 py-2 rounded-full text-xs font-mono-num"
                 />
                 <button
                   type="button"
+                  data-testid="qr-modal-copy-url-btn"
                   onClick={() => {
                     void navigator.clipboard.writeText(qrShareUrl);
                     setCopiedUrl(true);
@@ -4616,6 +5793,17 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   <span>{copiedUrl ? 'Copied' : 'Copy'}</span>
                 </button>
               </div>
+              {originProbeStatus?.reason === 'shared_not_published_404' &&
+                !loadCustomPublicShareOrigin() && (
+                  <p
+                    data-testid="qr-origin-verified-note"
+                    className="text-[11px] leading-snug text-slate-600 dark:text-slate-300"
+                  >
+                    Using your verified active server URL so scanning never hits a 404 page. To use
+                    a public company or Vercel domain for external devices, configure it in{' '}
+                    <span className="font-semibold">Settings → Public QR &amp; Document Share URL</span>.
+                  </p>
+                )}
             </div>
 
             {/* Expandable Public QR Portal Customization Panel */}
@@ -4636,6 +5824,17 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
 
               {qrCustomizeOpen && (
                 <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-900/10 dark:border-sky-200/15 space-y-2.5">
+                  <QrLogoStylePicker
+                    compact
+                    value={qrConfigDraft.qrLogoStyle || 'classic'}
+                    onChange={(nextStyle) =>
+                      setQrConfigDraft((p) => ({ ...p, qrLogoStyle: nextStyle }))
+                    }
+                    logoUrl={activeQrLogoUrl}
+                    accentColor={activeQrPalette.dark}
+                    testIdPrefix="qr-modal-logo-style"
+                  />
+
                   <div className="grid grid-cols-2 gap-2">
                     <input
                       type="text"
@@ -4959,17 +6158,28 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     />
                   </div>
 
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Saves globally and updates all existing Quotation, Invoice, and Notice links automatically — your current URLs and QR codes never change.
+                  </p>
                   <button
                     type="button"
+                    data-testid="qr-modal-save-portal-settings-btn"
                     disabled={qrPublishing}
                     onClick={async () => {
-                      await onSaveQrVerificationConfig(qrConfigDraft);
-                      await publishAndRenderQr(qrConfigDraft);
-                      setQrCustomizeOpen(false);
+                      setQrPublishing(true);
+                      try {
+                        await onSaveQrVerificationConfig(qrConfigDraft);
+                        if (!qrShareId) {
+                          await publishAndRenderQr(qrConfigDraft);
+                        }
+                        setQrCustomizeOpen(false);
+                      } finally {
+                        setQrPublishing(false);
+                      }
                     }}
                     className="liquid-btn-primary w-full py-2 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    {qrPublishing ? 'Updating Portal…' : 'Save & Republish QR Portal'}
+                    {qrPublishing ? 'Applying to All Live Links…' : 'Save & Apply to All Existing Links'}
                   </button>
                 </div>
               )}
@@ -4986,13 +6196,13 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   }}
                   className="text-xs font-semibold text-sky-700 dark:text-sky-300 hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-40"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" />
+                  <Eye className="w-3.5 h-3.5" />
                   <span>
                     {isInvoiceWorkspace
-                      ? 'Test Open Live Invoice'
+                      ? 'Preview Invoice Here'
                       : isNoticeWorkspace
-                        ? 'Test Open Live Notice'
-                        : 'Test Open Public View'}
+                        ? 'Preview Notice Here'
+                        : 'Preview Public View'}
                   </span>
                 </button>
                 <a
@@ -5196,6 +6406,20 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
           setGmailBody(body);
         }}
       />
+
+      {/* Voice-to-Text AI Annotation Recorder Modal */}
+      {voiceMemoModalTarget && (
+        <VoiceMemoModal
+          isOpen={Boolean(voiceMemoModalTarget)}
+          initialTarget={voiceMemoModalTarget}
+          lineItems={quotation.payload.lineItems}
+          customerName={quotation.payload.customerName}
+          documentNumber={quotation.quoteNumber}
+          actorName={profile.displayName || profile.companyName || 'Sales Rep'}
+          onClose={() => setVoiceMemoModalTarget(null)}
+          onAttachVoiceMemo={handleAttachVoiceMemo}
+        />
+      )}
 
       {/* Floating Liquid Glass Quick A4 Export PDF Action Button (Bottom-Right Corner) */}
       {typeof document !== 'undefined' &&
