@@ -137,8 +137,15 @@ gmailConsentProvider.addScope(GMAIL_SEND_SCOPE);
 gmailConsentProvider.setCustomParameters({ prompt: 'consent' });
 
 // In-memory OAuth access token cache only (never stored in localStorage/sessionStorage)
+const GMAIL_TOKEN_TTL_MS = 50 * 60 * 1000;
 let cachedGmailAccessToken: string | null = null;
+let cachedGmailAccessTokenExpiresAt = 0;
 let isSigningIn = false;
+
+export function clearCachedGmailAccessToken(): void {
+  cachedGmailAccessToken = null;
+  cachedGmailAccessTokenExpiresAt = 0;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -259,7 +266,7 @@ void testConnection();
 export function subscribeAuth(callback: (user: User | null) => void) {
   return onAuthStateChanged(auth, (user) => {
     if (!user && !isSigningIn) {
-      cachedGmailAccessToken = null;
+      clearCachedGmailAccessToken();
     }
     callback(user);
   });
@@ -291,16 +298,54 @@ export async function signInWithGoogleOneClick(): Promise<{
 }
 
 export async function requestGmailAccessToken(): Promise<string | null> {
-  if (cachedGmailAccessToken) return cachedGmailAccessToken;
+  const existing = getCachedGmailAccessToken();
+  if (existing) return existing;
   isSigningIn = true;
   try {
-    const result = auth.currentUser
-      ? await reauthenticateWithPopup(auth.currentUser, gmailConsentProvider)
-      : await signInWithPopup(auth, gmailConsentProvider);
+    const currentUser = auth.currentUser;
+    const hasGoogleProvider = Boolean(
+      currentUser?.providerData?.some((p) => p.providerId === 'google.com')
+    );
+
+    let result;
+    if (currentUser && hasGoogleProvider) {
+      try {
+        result = await reauthenticateWithPopup(currentUser, gmailConsentProvider);
+      } catch (reauthErr) {
+        const code =
+          typeof reauthErr === 'object' && reauthErr !== null && 'code' in reauthErr
+            ? String((reauthErr as { code?: unknown }).code || '')
+            : '';
+        if (
+          code === 'auth/user-mismatch' ||
+          code === 'auth/credential-already-in-use' ||
+          code === 'auth/provider-already-linked' ||
+          code === 'auth/operation-not-allowed'
+        ) {
+          throw new Error(
+            'Please select the same Google account you signed in with to authorize direct Gmail sending.'
+          );
+        }
+        throw reauthErr;
+      }
+    } else {
+      // Guest or Email/Password user: avoid provider-mismatch failure in reauthenticateWithPopup
+      result = await signInWithPopup(auth, gmailConsentProvider);
+    }
+
     const credential = GoogleAuthProvider.credentialFromResult(result);
-    cachedGmailAccessToken = credential?.accessToken ?? null;
-    return cachedGmailAccessToken;
+    const token = credential?.accessToken ?? null;
+    if (token) {
+      cachedGmailAccessToken = token;
+      cachedGmailAccessTokenExpiresAt = Date.now() + GMAIL_TOKEN_TTL_MS;
+    } else {
+      clearCachedGmailAccessToken();
+    }
+    return token;
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Please select the same Google')) {
+      throw error;
+    }
     throw new Error(formatFirebaseAuthError(error));
   } finally {
     isSigningIn = false;
@@ -308,6 +353,11 @@ export async function requestGmailAccessToken(): Promise<string | null> {
 }
 
 export function getCachedGmailAccessToken(): string | null {
+  if (!cachedGmailAccessToken) return null;
+  if (Date.now() >= cachedGmailAccessTokenExpiresAt) {
+    clearCachedGmailAccessToken();
+    return null;
+  }
   return cachedGmailAccessToken;
 }
 
@@ -352,6 +402,6 @@ export async function resendVerificationEmail(): Promise<void> {
 }
 
 export async function signOutAccount(): Promise<void> {
-  cachedGmailAccessToken = null;
+  clearCachedGmailAccessToken();
   await firebaseSignOut(auth);
 }

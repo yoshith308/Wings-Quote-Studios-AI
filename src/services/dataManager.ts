@@ -1156,6 +1156,67 @@ export interface PublishPublicQuoteResult {
  * - Strips undefined fields & caps serialized size safely under 820 KB
  * - Always caches locally so "Test Open Public View" works seamlessly online & in local guest mode
  */
+const PUBLIC_OWNER_TOKENS_KEY = 'wings_public_quote_owner_tokens_v1';
+
+function readStoredOwnerTokens(): Record<string, string> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(PUBLIC_OWNER_TOKENS_KEY) || '{}');
+    if (parsed && typeof parsed === 'object') {
+      return parsed as Record<string, string>;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return {};
+}
+
+function saveStoredOwnerToken(shareId: string, token: string): void {
+  if (!shareId || !token) return;
+  try {
+    const map = readStoredOwnerTokens();
+    map[shareId] = token;
+    localStorage.setItem(PUBLIC_OWNER_TOKENS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function removeStoredOwnerToken(shareId: string): void {
+  if (!shareId) return;
+  try {
+    const map = readStoredOwnerTokens();
+    if (shareId in map) {
+      delete map[shareId];
+      localStorage.setItem(PUBLIC_OWNER_TOKENS_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+async function buildPublicQuoteAuthHeaders(
+  shareId?: string
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    if (auth.currentUser) {
+      const idToken = await auth.currentUser.getIdToken(false).catch(() => '');
+      if (idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+    }
+  } catch {
+    // Proceed without Bearer token in guest/offline mode
+  }
+  if (shareId) {
+    const ownerToken = readStoredOwnerTokens()[shareId];
+    if (ownerToken) {
+      headers['X-Quote-Owner-Token'] = ownerToken;
+    }
+  }
+  return headers;
+}
+
 export async function publishPublicQuoteSnapshot(
   snapshot: PublicQuoteSnapshot,
   isAuthenticated: boolean,
@@ -1176,12 +1237,18 @@ export async function publishPublicQuoteSnapshot(
 
   const pushToServerMirror = async (snapToSave: PublicQuoteSnapshot): Promise<boolean> => {
     try {
+      const headers = await buildPublicQuoteAuthHeaders(snapToSave.shareId);
       const res = await fetch('/api/public-quotes', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(snapToSave),
       });
-      return res.ok;
+      if (!res.ok) return false;
+      const json = (await res.json().catch(() => ({}))) as { ownerToken?: string };
+      if (typeof json.ownerToken === 'string' && json.ownerToken) {
+        saveStoredOwnerToken(snapToSave.shareId, json.ownerToken);
+      }
+      return true;
     } catch {
       return false;
     }
@@ -1505,12 +1572,21 @@ export async function propagateQrVerificationConfigToAllPublicDocs(
   // 2. Patch all matching snapshots in the Express server mirror in-place
   const serverSyncPromise = (async (): Promise<number> => {
     try {
+      const headers = await buildPublicQuoteAuthHeaders();
+      const storedTokens = readStoredOwnerTokens();
+      const ownerTokens: Record<string, string> = {};
+      for (const sid of targetShareIds) {
+        if (storedTokens[sid]) {
+          ownerTokens[sid] = storedTokens[sid];
+        }
+      }
       const res = await fetch('/api/public-quotes/sync-verification-config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           ownerId: activeOwner,
           shareIds: targetShareIds,
+          ownerTokens,
           verificationConfig: cleanConfig,
         }),
       });
@@ -1593,10 +1669,21 @@ export async function revokePublicQuoteSnapshot(
     // Ignore storage errors
   }
 
-  // 2. Remove from server-side mirror
-  const serverDelete = fetch(`/api/public-quotes/${encodeURIComponent(safeId)}`, {
-    method: 'DELETE',
-  }).catch(() => undefined);
+  // 2. Remove from server-side mirror (sending auth/owner token)
+  const serverDelete = (async () => {
+    try {
+      const headers = await buildPublicQuoteAuthHeaders(safeId);
+      const res = await fetch(`/api/public-quotes/${encodeURIComponent(safeId)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      if (res.ok) {
+        removeStoredOwnerToken(safeId);
+      }
+    } catch {
+      // Non-fatal
+    }
+  })();
 
   // 3. Remove from Firestore public_quotes/{shareId} when authenticated
   const firestoreDelete = (async () => {

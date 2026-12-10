@@ -25,6 +25,7 @@ import type {
   TemplatePreset,
 } from '../types';
 import { formatMoney } from '../utils/calculations';
+import { readJsonResponse } from '../utils/safeFetchJson';
 
 interface AiAssistantOverlayProps {
   open: boolean;
@@ -291,12 +292,12 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         }),
       });
 
-      const data = (await resp.json()) as {
+      const data = await readJsonResponse<{
         reply?: string;
         promptType?: 'none' | 'select_crm' | 'select_items';
         cursorActions?: CursorAction[];
         error?: string;
-      };
+      }>(resp, 'AI assistant could not process your request');
 
       const replyText =
         data.reply ||
@@ -318,13 +319,17 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       }
 
       void speakReply(replyText);
-    } catch {
+    } catch (err) {
+      const errDetail =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not reach the AI service right now.';
       setMessages((prev) => [
         ...prev,
         {
           id: `a_${Date.now()}`,
           role: 'assistant',
-          text: 'Could not reach the AI service right now. You can still use the CRM & Catalog selectors below to build your quotation with the virtual cursor.',
+          text: `${errDetail} You can still use the CRM & Catalog selectors below to build your quotation with the virtual cursor.`,
         },
       ]);
     } finally {
@@ -410,13 +415,27 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ audioBase64: dataUrl, mimeType: blob.type || 'audio/webm' }),
             });
-            const json = (await resp.json()) as { text?: string };
+            const json = await readJsonResponse<{ text?: string }>(
+              resp,
+              'Voice transcription failed'
+            );
             if (json.text) {
               setInput(json.text);
               void sendMessage(json.text);
             }
-          } catch {
-            // Ignore transcription failure
+          } catch (err) {
+            const msg =
+              err instanceof Error && err.message
+                ? err.message
+                : 'Could not transcribe voice audio right now.';
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `err_${Date.now()}`,
+                role: 'assistant',
+                text: `${msg} You can type your instruction directly below.`,
+              },
+            ]);
           }
         };
         reader.readAsDataURL(blob);
@@ -436,8 +455,8 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
     }
   };
 
-  // Real-time Gemini Live Voice WebSocket (/api/live)
-  const stopLiveVoice = () => {
+  // Real-time Gemini Live Voice WebSocket (/api/live) with automatic Voice Dictation fallback
+  const stopLiveVoice = (preserveStatus = false) => {
     try {
       liveWsRef.current?.close();
     } catch {
@@ -451,7 +470,9 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
     liveInCtxRef.current = null;
     liveOutCtxRef.current = null;
     setLiveActive(false);
-    setLiveStatus('');
+    if (!preserveStatus) {
+      setLiveStatus('');
+    }
   };
 
   useEffect(() => {
@@ -466,6 +487,24 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       return;
     }
 
+    let wsReady = false;
+    let fellBack = false;
+    let connectTimer: number | null = null;
+
+    const fallbackToDictation = () => {
+      if (fellBack) return;
+      fellBack = true;
+      if (connectTimer !== null) {
+        window.clearTimeout(connectTimer);
+        connectTimer = null;
+      }
+      setLiveStatus('Live voice streaming unavailable on this host — switched to Voice Dictation');
+      stopLiveVoice(true);
+      if (!recording) {
+        void toggleDictation();
+      }
+    };
+
     try {
       setLiveStatus('Connecting Gemini Live voice…');
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -479,6 +518,12 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       liveOutCtxRef.current = outCtx;
       nextPlayTimeRef.current = outCtx.currentTime;
 
+      connectTimer = window.setTimeout(() => {
+        if (!wsReady) {
+          fallbackToDictation();
+        }
+      }, 4500);
+
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(String(ev.data)) as {
@@ -491,12 +536,21 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           };
 
           if (msg.ready) {
+            wsReady = true;
+            if (connectTimer !== null) {
+              window.clearTimeout(connectTimer);
+              connectTimer = null;
+            }
             setLiveActive(true);
             setLiveStatus('Live voice active — speak naturally');
           }
           if (msg.error) {
+            if (!wsReady) {
+              fallbackToDictation();
+              return;
+            }
             setLiveStatus(msg.error);
-            stopLiveVoice();
+            stopLiveVoice(true);
           }
           if (msg.interrupted && liveOutCtxRef.current) {
             nextPlayTimeRef.current = liveOutCtxRef.current.currentTime;
@@ -543,12 +597,26 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         processor.connect(inCtx.destination);
       };
 
+      ws.onerror = () => {
+        if (!wsReady) {
+          fallbackToDictation();
+        }
+      };
+
       ws.onclose = () => {
-        stopLiveVoice();
+        if (connectTimer !== null) {
+          window.clearTimeout(connectTimer);
+          connectTimer = null;
+        }
+        if (!wsReady) {
+          fallbackToDictation();
+        } else {
+          stopLiveVoice();
+        }
       };
     } catch {
       setLiveStatus('Microphone permission required for Live Voice.');
-      stopLiveVoice();
+      stopLiveVoice(true);
     }
   };
 
@@ -687,13 +755,22 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
             {liveStatus && (
               <div className="px-4 py-2 bg-emerald-500/12 border-b border-emerald-500/25 text-[11px] text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2 shrink-0">
                 <span className="truncate">{liveStatus}</span>
-                {liveActive && (
+                {liveActive ? (
                   <button
                     type="button"
-                    onClick={stopLiveVoice}
+                    onClick={() => stopLiveVoice()}
                     className="font-semibold underline shrink-0 cursor-pointer"
                   >
                     End
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setLiveStatus('')}
+                    aria-label="Dismiss voice notice"
+                    className="font-semibold underline shrink-0 cursor-pointer"
+                  >
+                    Dismiss
                   </button>
                 )}
               </div>

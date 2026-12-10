@@ -19,6 +19,7 @@ import {
   DEFAULT_QR_SECTION_ORDER,
   normalizeSectionOrder,
 } from './layoutEngine';
+import { sanitizeSvgMarkup } from './svgSanitizer';
 
 const DEFAULT_TRANSFORM = DEFAULT_LOGO_TRANSFORM;
 const OFFICIAL_WINGS_BOTTOM_BORDER_URL = OFFICIAL_WINGS_BOTTOM_BORDER_PATH;
@@ -90,7 +91,7 @@ export function normalizePresetConfig(
     }),
     showBottomBorder: c.showBottomBorder ?? true,
     bottomBorderImageUrl: c.bottomBorderImageUrl ?? OFFICIAL_WINGS_BOTTOM_BORDER_URL,
-    bottomBorderSvg: c.bottomBorderSvg || '',
+    bottomBorderSvg: sanitizeSvgMarkup(c.bottomBorderSvg || ''),
     bottomBorderHeightPx:
       Number.isFinite(Number(c.bottomBorderHeightPx)) && Number(c.bottomBorderHeightPx) > 0
         ? Number(c.bottomBorderHeightPx)

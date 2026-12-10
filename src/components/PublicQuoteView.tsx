@@ -34,6 +34,7 @@ import {
 import type { CurrencyCode, PublicQuoteSnapshot, QrPortalSectionId, Quotation } from '../types';
 import { fetchPublicQuoteSnapshot } from '../services/dataManager';
 import { exportQuotationPreview } from '../utils/exportEngine';
+import { readJsonResponse } from '../utils/safeFetchJson';
 import {
   calculateLineItemLkr,
   calculateQuotationTotals,
@@ -446,7 +447,10 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           history: nextHistory.slice(-8).map((m) => ({ role: m.role, text: m.text })),
         }),
       });
-      const data = (await resp.json()) as { reply?: string; error?: string };
+      const data = await readJsonResponse<{ reply?: string; error?: string }>(
+        resp,
+        'AI concierge could not answer right now'
+      );
       setMessages((prev) => [
         ...prev,
         {

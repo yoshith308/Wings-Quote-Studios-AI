@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { CatalogItem, Customer, Quotation, QuotationLineItem } from '../types';
 import { createSafeId } from '../utils/calculations';
+import { readJsonResponse } from '../utils/safeFetchJson';
 
 interface AiQuoteToolsModalProps {
   open: boolean;
@@ -119,7 +120,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
           customers,
         }),
       });
-      const data = (await resp.json()) as {
+      const data = await readJsonResponse<{
         matchedCustomerId?: string;
         customerName?: string;
         paymentTerms?: string;
@@ -134,8 +135,8 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
           discountPercent: number;
         }>;
         error?: string;
-      };
-      if (!resp.ok || data.error) throw new Error(data.error || 'Voice-to-Quote conversion failed.');
+      }>(resp, 'Voice-to-Quote conversion failed.');
+      if (data.error) throw new Error(data.error);
 
       const matchedClient = data.matchedCustomerId
         ? customers.find((c) => c.id === data.matchedCustomerId)
@@ -220,7 +221,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
           customers,
         }),
       });
-      const data = (await resp.json()) as {
+      const data = await readJsonResponse<{
         matchedCustomerId?: string;
         customerName?: string;
         paymentTerms?: string;
@@ -235,8 +236,8 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
           discountPercent: number;
         }>;
         error?: string;
-      };
-      if (!resp.ok || data.error) throw new Error(data.error || 'AI quote composition failed.');
+      }>(resp, 'AI quote composition failed.');
+      if (data.error) throw new Error(data.error);
 
       const matchedClient = data.matchedCustomerId
         ? customers.find((c) => c.id === data.matchedCustomerId)
@@ -307,7 +308,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
           mimeType: rfqImage?.mimeType || 'image/png',
         }),
       });
-      const data = (await resp.json()) as {
+      const data = await readJsonResponse<{
         customerName?: string;
         contactPerson?: string;
         customerEmail?: string;
@@ -321,8 +322,8 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
           unitPriceLkr?: number;
         }>;
         error?: string;
-      };
-      if (!resp.ok || data.error) throw new Error(data.error || 'RFQ extraction failed.');
+      }>(resp, 'RFQ extraction failed.');
+      if (data.error) throw new Error(data.error);
 
       const mappedItems: QuotationLineItem[] = (data.lineItems || []).map((li) => ({
         id: createSafeId('li'),
@@ -366,8 +367,11 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ quotation }),
       });
-      const data = (await resp.json()) as MarginAuditResult & { error?: string };
-      if (!resp.ok || data.error) throw new Error(data.error || 'Deal audit failed.');
+      const data = await readJsonResponse<MarginAuditResult & { error?: string }>(
+        resp,
+        'Deal audit failed.'
+      );
+      if (data.error) throw new Error(data.error);
       setAudit(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to run deal audit.');

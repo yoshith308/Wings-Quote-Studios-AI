@@ -33,6 +33,7 @@ import {
   OFFICIAL_WINGS_LOGO_PATH,
 } from '../utils/defaultPresets';
 import { amountToWords } from '../utils/publicQuoteNormalizer';
+import { sanitizeSvgMarkup } from '../utils/svgSanitizer';
 import {
   computeAuthenticityFingerprint,
   renderBrandedQrDataUrl,
@@ -1790,41 +1791,50 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
         </div>
       )}
 
-      {/* Custom Watermark Layer */}
-      {mergedConfig.showWatermark &&
-        (mergedConfig.watermarkImageUrl || mergedConfig.watermarkText) && (
-          <div
-            className="absolute inset-0 flex items-center justify-center pointer-events-none overflow-hidden"
-            style={{ zIndex: allowInteractiveOverlays && interactiveDragMode ? 12 : 1 }}
+      {/* Custom Watermark Layer — smooth fluid toggle transition */}
+      {(mergedConfig.watermarkImageUrl || mergedConfig.watermarkText) && (
+        <div
+          data-testid={pageNumber === 1 ? 'a4-watermark-overlay' : undefined}
+          data-watermark-visible={mergedConfig.showWatermark ? 'true' : 'false'}
+          data-export-ignore={!mergedConfig.showWatermark ? 'true' : undefined}
+          aria-hidden={!mergedConfig.showWatermark}
+          className="absolute inset-0 flex items-center justify-center pointer-events-none overflow-hidden transition-[opacity,transform,filter] duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+          style={{
+            zIndex: allowInteractiveOverlays && interactiveDragMode && mergedConfig.showWatermark ? 12 : 1,
+            opacity: mergedConfig.showWatermark ? 1 : 0,
+            transform: mergedConfig.showWatermark ? 'scale(1)' : 'scale(0.93)',
+            filter: mergedConfig.showWatermark ? 'blur(0px)' : 'blur(8px)',
+            willChange: 'transform, opacity, filter',
+          }}
+        >
+          <DraggableOverlayBox
+            label="Watermark"
+            transform={mergedConfig.watermarkTransform}
+            enabled={allowInteractiveOverlays && interactiveDragMode && mergedConfig.showWatermark}
+            previewScale={previewScale}
+            snapGridSize={snapGridSize}
+            maxOffset={320}
+            onChange={(next) => onUpdateElementTransform?.('watermark', next)}
           >
-            <DraggableOverlayBox
-              label="Watermark"
-              transform={mergedConfig.watermarkTransform}
-              enabled={allowInteractiveOverlays && interactiveDragMode}
-              previewScale={previewScale}
-              snapGridSize={snapGridSize}
-              maxOffset={320}
-              onChange={(next) => onUpdateElementTransform?.('watermark', next)}
-            >
-              {mergedConfig.watermarkImageUrl ? (
-                <img
-                  src={mergedConfig.watermarkImageUrl}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  draggable={false}
-                  className="w-80 h-auto object-contain"
-                />
-              ) : (
-                <span
-                  className="font-display font-bold tracking-[0.22em] text-5xl whitespace-nowrap"
-                  style={{ color: secondary }}
-                >
-                  {mergedConfig.watermarkText}
-                </span>
-              )}
-            </DraggableOverlayBox>
-          </div>
-        )}
+            {mergedConfig.watermarkImageUrl ? (
+              <img
+                src={mergedConfig.watermarkImageUrl}
+                alt=""
+                referrerPolicy="no-referrer"
+                draggable={false}
+                className="w-80 h-auto object-contain"
+              />
+            ) : (
+              <span
+                className="font-display font-bold tracking-[0.22em] text-5xl whitespace-nowrap"
+                style={{ color: secondary }}
+              >
+                {mergedConfig.watermarkText}
+              </span>
+            )}
+          </DraggableOverlayBox>
+        </div>
+      )}
 
       {/* Main Page Content Container */}
       <div
@@ -1842,55 +1852,58 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
       </div>
 
       {/* Custom Bottom Border Layer — full-width edge-to-edge */}
-      {mergedConfig.showBottomBorder && (
-        <div
-          data-testid={pageNumber === 1 ? 'a4-bottom-border' : undefined}
-          className="absolute inset-x-0 bottom-0 pointer-events-none flex items-end justify-center"
-          style={{
-            minHeight: `${bottomBorderHeight}px`,
-            zIndex: allowInteractiveOverlays && interactiveDragMode ? 14 : 3,
-          }}
-        >
-          <DraggableOverlayBox
-            label="Bottom Border"
-            transform={mergedConfig.bottomBorderTransform}
-            enabled={allowInteractiveOverlays && interactiveDragMode}
-            previewScale={previewScale}
-            snapGridSize={snapGridSize}
-            origin="bottom center"
-            onChange={(next) => onUpdateElementTransform?.('bottomBorder', next)}
-            className="w-full"
+      {mergedConfig.showBottomBorder && (() => {
+        const sanitizedBorderSvg = sanitizeSvgMarkup(mergedConfig.bottomBorderSvg);
+        return (
+          <div
+            data-testid={pageNumber === 1 ? 'a4-bottom-border' : undefined}
+            className="absolute inset-x-0 bottom-0 pointer-events-none flex items-end justify-center"
+            style={{
+              minHeight: `${bottomBorderHeight}px`,
+              zIndex: allowInteractiveOverlays && interactiveDragMode ? 14 : 3,
+            }}
           >
-            {resolvedBottomBorderImage ? (
-              <img
-                src={resolvedBottomBorderImage}
-                alt="Official Wings Enterprises Bottom Border"
-                referrerPolicy="no-referrer"
-                draggable={false}
-                className="w-full h-auto block"
-                style={{
-                  maxHeight: `${Math.max(bottomBorderHeight + 56, 128)}px`,
-                  objectFit: 'fill',
-                }}
-              />
-            ) : mergedConfig.bottomBorderSvg ? (
-              <div
-                className="w-full"
-                style={{ height: `${bottomBorderHeight}px` }}
-                dangerouslySetInnerHTML={{ __html: mergedConfig.bottomBorderSvg }}
-              />
-            ) : (
-              <div
-                className="w-full"
-                style={{
-                  height: `${bottomBorderHeight}px`,
-                  background: `linear-gradient(90deg, ${secondary} 0%, ${accent} 100%)`,
-                }}
-              />
-            )}
-          </DraggableOverlayBox>
-        </div>
-      )}
+            <DraggableOverlayBox
+              label="Bottom Border"
+              transform={mergedConfig.bottomBorderTransform}
+              enabled={allowInteractiveOverlays && interactiveDragMode}
+              previewScale={previewScale}
+              snapGridSize={snapGridSize}
+              origin="bottom center"
+              onChange={(next) => onUpdateElementTransform?.('bottomBorder', next)}
+              className="w-full"
+            >
+              {resolvedBottomBorderImage ? (
+                <img
+                  src={resolvedBottomBorderImage}
+                  alt="Official Wings Enterprises Bottom Border"
+                  referrerPolicy="no-referrer"
+                  draggable={false}
+                  className="w-full h-auto block"
+                  style={{
+                    maxHeight: `${Math.max(bottomBorderHeight + 56, 128)}px`,
+                    objectFit: 'fill',
+                  }}
+                />
+              ) : sanitizedBorderSvg ? (
+                <div
+                  className="w-full"
+                  style={{ height: `${bottomBorderHeight}px` }}
+                  dangerouslySetInnerHTML={{ __html: sanitizedBorderSvg }}
+                />
+              ) : (
+                <div
+                  className="w-full"
+                  style={{
+                    height: `${bottomBorderHeight}px`,
+                    background: `linear-gradient(90deg, ${secondary} 0%, ${accent} 100%)`,
+                  }}
+                />
+              )}
+            </DraggableOverlayBox>
+          </div>
+        );
+      })()}
     </div>
   );
 

@@ -20,6 +20,7 @@ import type { CatalogItem } from '../types';
 import { formatMoney } from '../utils/calculations';
 import { hasDuplicateActiveSku, parseCatalogCsv } from '../utils/crmRadar';
 import { generateUniqueSku, loadSkuFormatConfig } from '../utils/skuGenerator';
+import { readJsonResponse } from '../utils/safeFetchJson';
 import { MagneticGlassCard } from './MagneticGlassCard';
 import { LiquidSelect } from './LiquidSelect';
 
@@ -180,15 +181,15 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           sku: form.sku.trim(),
         }),
       });
-      const data = (await resp.json()) as {
+      const data = await readJsonResponse<{
         weight?: string;
         materialComposition?: string;
         metadataSummary?: string;
         suggestedUnit?: string;
         error?: string;
-      };
-      if (!resp.ok || data.error) {
-        throw new Error(data.error || 'AI spec enrichment failed.');
+      }>(resp, 'AI spec enrichment failed.');
+      if (data.error) {
+        throw new Error(data.error);
       }
       setForm((p) => ({
         ...p,

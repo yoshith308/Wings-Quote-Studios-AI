@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { readJsonResponse } from '../utils/safeFetchJson';
 import {
   DndContext,
   closestCenter,
@@ -288,9 +289,11 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           baselineWarnings,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Forecast request failed');
-      setForecast(data as InventoryForecastResult);
+      const data = await readJsonResponse<InventoryForecastResult>(
+        res,
+        'Forecast request failed'
+      );
+      setForecast(data);
     } catch (err) {
       setForecastError(err instanceof Error ? err.message : 'Unable to generate forecast.');
     } finally {

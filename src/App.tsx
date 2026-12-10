@@ -1330,13 +1330,25 @@ function WingsAppContent() {
 
   const handleDeleteCustomer = useCallback(
     async (customerId: string) => {
+      const previousCustomers = customers;
       setCustomers((prev) => prev.filter((c) => c.id !== customerId));
       if (isAuthenticated) {
-        await deleteCustomerFromFirestore(ownerId, customerId);
+        try {
+          await deleteCustomerFromFirestore(ownerId, customerId);
+        } catch (err) {
+          setCustomers(previousCustomers);
+          notify(
+            err instanceof Error
+              ? `Could not remove client from cloud: ${err.message}`
+              : 'Could not remove client from cloud database. Changes were restored.',
+            'err'
+          );
+          return;
+        }
       }
       notify('Removed client from CRM');
     },
-    [isAuthenticated, notify, ownerId]
+    [customers, isAuthenticated, notify, ownerId]
   );
 
   // One-click CRM Auto-Fill WITHOUT erasing existing line items
@@ -1846,14 +1858,26 @@ function WingsAppContent() {
 
   const handleDeleteQuotation = useCallback(
     async (quoteId: string) => {
+      const previousQuotations = quotations;
       const target = quotations.find((q) => q.id === quoteId);
       const mode = target?.payload?.documentMode;
       setQuotations((prev) => prev.filter((q) => q.id !== quoteId));
-      if (target?.publicShareId) {
-        await revokePublicQuoteSnapshot(target.publicShareId, isAuthenticated);
-      }
-      if (isAuthenticated) {
-        await deleteQuotationFromFirestore(ownerId, quoteId);
+      try {
+        if (isAuthenticated) {
+          await deleteQuotationFromFirestore(ownerId, quoteId);
+        }
+        if (target?.publicShareId) {
+          await revokePublicQuoteSnapshot(target.publicShareId, isAuthenticated);
+        }
+      } catch (err) {
+        setQuotations(previousQuotations);
+        notify(
+          err instanceof Error
+            ? `Could not delete document from cloud: ${err.message}`
+            : 'Could not delete document from cloud database. Changes were restored.',
+          'err'
+        );
+        return;
       }
       notify(
         mode === 'invoice'
@@ -2259,6 +2283,8 @@ function WingsAppContent() {
             customers={customers}
             quotations={quotations}
             isLoading={isHydrating}
+            companyName={profile.companyName}
+            defaultCurrency={profile.defaultCurrency}
             onSaveCustomer={async (c, existingId) => {
               await handleSaveCustomer(c, existingId);
             }}

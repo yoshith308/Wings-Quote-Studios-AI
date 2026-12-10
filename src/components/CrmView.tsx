@@ -17,9 +17,10 @@ import {
   ExternalLink,
   Loader2,
 } from 'lucide-react';
-import type { Customer, Quotation } from '../types';
+import type { CurrencyCode, Customer, Quotation } from '../types';
 import { formatMoney } from '../utils/calculations';
 import { computeCrmFollowUpRadar, type CrmFollowUpSignal } from '../utils/crmRadar';
+import { readJsonResponse } from '../utils/safeFetchJson';
 import { MagneticGlassCard } from './MagneticGlassCard';
 import { LiquidSkeleton } from './LiquidSkeleton';
 
@@ -27,6 +28,8 @@ interface CrmViewProps {
   customers: Customer[];
   quotations: Quotation[];
   isLoading?: boolean;
+  companyName?: string;
+  defaultCurrency?: CurrencyCode;
   onSaveCustomer: (
     customer: Omit<Customer, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
     existingId?: string
@@ -45,10 +48,21 @@ const EMPTY_CLIENT = {
   notes: '',
 };
 
+function escapeVCardValue(val?: string): string {
+  return (val || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\r?\n/g, '\\n')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .trim();
+}
+
 export const CrmView: React.FC<CrmViewProps> = ({
   customers,
   quotations,
   isLoading = false,
+  companyName = 'Wings Enterprises',
+  defaultCurrency = 'LKR',
   onSaveCustomer,
   onDeleteCustomer,
   onAutoFillQuote,
@@ -62,6 +76,10 @@ export const CrmView: React.FC<CrmViewProps> = ({
 
   const [qrClient, setQrClient] = useState<Customer | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [qrError, setQrError] = useState<string | null>(null);
+
+  const [deleteTarget, setDeleteTarget] = useState<Customer | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const [followUpDraft, setFollowUpDraft] = useState<{
     signal: CrmFollowUpSignal;
@@ -122,25 +140,48 @@ export const CrmView: React.FC<CrmViewProps> = ({
   };
 
   const openQrVCard = async (c: Customer) => {
+    setQrDataUrl('');
+    setQrError(null);
     setQrClient(c);
-    const payload = JSON.stringify({
-      type: 'wings-crm',
-      businessName: c.businessName,
-      contactPerson: c.contactPerson,
-      email: c.email,
-      phone: c.phone,
-      address: c.address,
-      taxNumber: c.taxNumber,
-    });
-    const img = await QRCode.toDataURL(payload, {
-      width: 280,
-      margin: 1,
-      color: { dark: '#0369a1', light: '#ffffff' },
-    });
-    setQrDataUrl(img);
+
+    const vcardLines = [
+      'BEGIN:VCARD',
+      'VERSION:3.0',
+      `FN:${escapeVCardValue(c.contactPerson || c.businessName)}`,
+      `ORG:${escapeVCardValue(c.businessName)}`,
+    ];
+    if (c.phone) vcardLines.push(`TEL;TYPE=WORK,VOICE:${escapeVCardValue(c.phone)}`);
+    if (c.email) vcardLines.push(`EMAIL;TYPE=WORK:${escapeVCardValue(c.email)}`);
+    if (c.address) vcardLines.push(`ADR;TYPE=WORK:;;${escapeVCardValue(c.address)};;;;`);
+    if (c.taxNumber) vcardLines.push(`NOTE:Tax/VAT: ${escapeVCardValue(c.taxNumber)}`);
+    vcardLines.push('END:VCARD');
+
+    try {
+      const img = await QRCode.toDataURL(vcardLines.join('\r\n'), {
+        width: 280,
+        margin: 1,
+        color: { dark: '#0369a1', light: '#ffffff' },
+      });
+      setQrDataUrl(img);
+    } catch {
+      setQrError('Unable to generate contact QR code right now. Please try again.');
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      await onDeleteCustomer(deleteTarget.id);
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const handleAiFollowUpDraft = async (signal: CrmFollowUpSignal) => {
+    const resolvedCompany = companyName.trim() || 'Wings Enterprises';
+    const formattedTotal = formatMoney(signal.grandTotalLkr, defaultCurrency);
     setDraftingId(signal.quotationId);
     try {
       const resp = await fetch('/api/ai/crm-followup-email', {
@@ -150,24 +191,28 @@ export const CrmView: React.FC<CrmViewProps> = ({
           customerName: signal.customerName,
           contactPerson: signal.contactPerson,
           quoteNumber: signal.quoteNumber,
-          grandTotalDisplay: formatMoney(signal.grandTotalLkr, 'LKR'),
+          grandTotalDisplay: formattedTotal,
           status: signal.status,
           ageDays: signal.ageDays,
+          companyName: resolvedCompany,
         }),
       });
-      const data = (await resp.json()) as { subject?: string; body?: string; error?: string };
+      const data = await readJsonResponse<{ subject?: string; body?: string; error?: string }>(
+        resp,
+        'AI follow-up email generation failed'
+      );
       setFollowUpDraft({
         signal,
-        subject: data.subject || `Follow-Up: Quotation ${signal.quoteNumber}`,
+        subject: data.subject || `Follow-Up: Quotation ${signal.quoteNumber} — ${resolvedCompany}`,
         body:
           data.body ||
-          `Dear ${signal.contactPerson},\n\nFollowing up on quotation ${signal.quoteNumber} (${formatMoney(signal.grandTotalLkr, 'LKR')}). Please let us know how we can assist.\n\nBest regards,\nWings Enterprises`,
+          `Dear ${signal.contactPerson},\n\nFollowing up on quotation ${signal.quoteNumber} (${formattedTotal}). Please let us know how we can assist.\n\nBest regards,\n${resolvedCompany}`,
       });
     } catch {
       setFollowUpDraft({
         signal,
-        subject: `Follow-Up: Quotation ${signal.quoteNumber}`,
-        body: `Dear ${signal.contactPerson},\n\nFollowing up on quotation ${signal.quoteNumber} (${formatMoney(signal.grandTotalLkr, 'LKR')}). Please let us know if you would like product samples or updated lead times.\n\nBest regards,\nWings Enterprises`,
+        subject: `Follow-Up: Quotation ${signal.quoteNumber} — ${resolvedCompany}`,
+        body: `Dear ${signal.contactPerson},\n\nFollowing up on quotation ${signal.quoteNumber} (${formattedTotal}). Please let us know if you would like product samples or updated lead times.\n\nBest regards,\n${resolvedCompany}`,
       });
     } finally {
       setDraftingId(null);
@@ -275,7 +320,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                     {sig.customerName}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
-                    {formatMoney(sig.grandTotalLkr, 'LKR')} · {sig.status} · {sig.ageDays}d old
+                    {formatMoney(sig.grandTotalLkr, defaultCurrency)} · {sig.status} · {sig.ageDays}d old
                   </p>
                   <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
                     {sig.recommendedAction}
@@ -315,23 +360,42 @@ export const CrmView: React.FC<CrmViewProps> = ({
       {isLoading ? (
         <LiquidSkeleton variant="crm" count={3} />
       ) : filtered.length === 0 ? (
-        <div className="liquid-glass rounded-[28px] py-16 px-6 text-center">
-          <Users className="w-10 h-10 text-sky-600/60 mx-auto mb-3" />
-          <p className="text-base font-display font-semibold text-slate-900 dark:text-white">
-            No CRM clients added yet
-          </p>
-          <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-            Add your manufacturing buyers, distributors, or corporate clients here to enable
-            one-click quotation auto-fill, AI cursor targeting, QR vCards, and smart follow-ups.
-          </p>
-          <button
-            type="button"
-            onClick={openCreate}
-            className="mt-5 liquid-btn-primary px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer"
-          >
-            Add First Client
-          </button>
-        </div>
+        customers.length > 0 ? (
+          <div className="liquid-glass rounded-[28px] py-16 px-6 text-center">
+            <Search className="w-10 h-10 text-sky-600/60 mx-auto mb-3" />
+            <p className="text-base font-display font-semibold text-slate-900 dark:text-white">
+              No matching clients found
+            </p>
+            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              No CRM profiles match &ldquo;{search.trim()}&rdquo;. Try a different name, email, or phone number.
+            </p>
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              className="mt-5 liquid-btn-ghost px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer"
+            >
+              Clear Search
+            </button>
+          </div>
+        ) : (
+          <div className="liquid-glass rounded-[28px] py-16 px-6 text-center">
+            <Users className="w-10 h-10 text-sky-600/60 mx-auto mb-3" />
+            <p className="text-base font-display font-semibold text-slate-900 dark:text-white">
+              No CRM clients added yet
+            </p>
+            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              Add your manufacturing buyers, distributors, or corporate clients here to enable
+              one-click quotation auto-fill, AI cursor targeting, QR vCards, and smart follow-ups.
+            </p>
+            <button
+              type="button"
+              onClick={openCreate}
+              className="mt-5 liquid-btn-primary px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer"
+            >
+              Add First Client
+            </button>
+          </div>
+        )
       ) : (
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {filtered.map((client) => {
@@ -382,7 +446,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                       {stats.count} quotation(s)
                     </span>
                     <span className="font-mono-num font-semibold text-sky-700 dark:text-sky-300">
-                      {formatMoney(stats.totalLkr, 'LKR')}
+                      {formatMoney(stats.totalLkr, defaultCurrency)}
                     </span>
                   </div>
                 </div>
@@ -415,7 +479,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void onDeleteCustomer(client.id)}
+                    onClick={() => setDeleteTarget(client)}
                     aria-label={`Delete ${client.businessName}`}
                     className="liquid-btn-ghost p-2 rounded-full text-red-600 cursor-pointer"
                   >
@@ -426,6 +490,60 @@ export const CrmView: React.FC<CrmViewProps> = ({
               </MagneticGlassCard>
             );
           })}
+        </div>
+      )}
+
+      {/* Confirm Delete Client Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Delete CRM Client"
+        >
+          <div className="liquid-glass-strong max-w-md w-full rounded-[30px] p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-display font-bold text-slate-900 dark:text-white">
+                  Delete Client Profile?
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+                  Are you sure you want to permanently remove{' '}
+                  <span className="font-semibold text-slate-900 dark:text-white">
+                    {deleteTarget.businessName}
+                  </span>{' '}
+                  from your CRM directory? Existing saved quotations will not be deleted.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleting}
+                aria-label="Cancel delete client"
+                className="liquid-btn-ghost w-8 h-8 rounded-full flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleting}
+                className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDelete()}
+                disabled={deleting}
+                className="px-5 py-2 rounded-full text-xs font-semibold bg-red-600 hover:bg-red-700 text-white shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {deleting ? 'Deleting…' : 'Delete Client'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -444,21 +562,31 @@ export const CrmView: React.FC<CrmViewProps> = ({
                   {qrClient.businessName}
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Structured Wings CRM vCard QR
+                  Standard vCard 3.0 Contact QR
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setQrClient(null)}
+                onClick={() => {
+                  setQrClient(null);
+                  setQrDataUrl('');
+                  setQrError(null);
+                }}
                 aria-label="Close QR vCard"
                 className="liquid-btn-ghost w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {qrDataUrl && (
+            {qrError ? (
+              <p className="text-xs text-red-600 dark:text-red-300 py-4">{qrError}</p>
+            ) : qrDataUrl ? (
               <div className="bg-white p-4 rounded-2xl inline-block shadow-sm">
                 <img src={qrDataUrl} alt="Client CRM QR Code" className="w-52 h-52 mx-auto" />
+              </div>
+            ) : (
+              <div className="py-10 flex items-center justify-center">
+                <Loader2 className="w-6 h-6 animate-spin text-sky-600 dark:text-sky-400" />
               </div>
             )}
             <p className="text-xs text-slate-600 dark:text-slate-300">

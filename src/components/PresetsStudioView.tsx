@@ -58,6 +58,7 @@ import {
   resolvePresetFolder,
   saveCustomFolders,
 } from '../utils/presetFolders';
+import { sanitizeSvgMarkup } from '../utils/svgSanitizer';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidToggleSwitch } from './LiquidToggleSwitch';
 import { LiquidSelect } from './LiquidSelect';
@@ -359,18 +360,25 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
     setSavingPreset(true);
     try {
       const now = new Date().toISOString();
+      const sanitizedPreset: TemplatePreset = {
+        ...editingPreset,
+        config: {
+          ...editingPreset.config,
+          bottomBorderSvg: sanitizeSvgMarkup(editingPreset.config.bottomBorderSvg),
+        },
+      };
       const target: TemplatePreset = saveAsCopy
         ? {
-            ...editingPreset,
+            ...sanitizedPreset,
             id: createSafeId('preset'),
             ownerId,
-            name: `${editingPreset.name} (Copy)`,
+            name: `${sanitizedPreset.name} (Copy)`,
             isOfficial: false,
             createdAt: now,
             updatedAt: now,
           }
         : {
-            ...editingPreset,
+            ...sanitizedPreset,
             updatedAt: now,
           };
       await onSavePreset(target, saveAsCopy);
@@ -435,7 +443,10 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
           watermarkTransform: { ...DEFAULT_WATERMARK_TRANSFORM },
           showBottomBorder: true,
           bottomBorderImageUrl: '',
-          bottomBorderSvg: typeof data.bottomBorderSvg === 'string' ? data.bottomBorderSvg : '',
+          bottomBorderSvg:
+            typeof data.bottomBorderSvg === 'string'
+              ? sanitizeSvgMarkup(data.bottomBorderSvg)
+              : '',
           bottomBorderHeightPx: 42,
           bottomBorderTransform: { ...DEFAULT_BORDER_TRANSFORM },
           emptyLetterheadMode: false,
