@@ -2,14 +2,9 @@ export const INITIAL_OWNER_EMAIL = 'yoshithvihansa9@gmail.com';
 
 export type ApprovalRole = 'owner' | 'member';
 export type AccessRequestStatus = 'pending' | 'approved' | 'declined' | 'removed';
-export type VerificationChannel = 'email' | 'sms' | 'phone_call' | 'whatsapp';
+export type VerificationChannel = 'email' | 'sms';
 
-export const VERIFICATION_CHANNELS: readonly VerificationChannel[] = [
-  'email',
-  'sms',
-  'phone_call',
-  'whatsapp',
-] as const;
+export const VERIFICATION_CHANNELS: readonly VerificationChannel[] = ['email', 'sms'] as const;
 
 export interface VerificationChannelMeta {
   id: VerificationChannel;
@@ -22,33 +17,35 @@ export interface VerificationChannelMeta {
 export const VERIFICATION_CHANNEL_OPTIONS: readonly VerificationChannelMeta[] = [
   {
     id: 'email',
-    label: 'Code via Email',
+    label: 'Email Verification',
     shortLabel: 'Email',
     badgeLabel: 'Verified via Email',
-    subtitle: 'Automatic Firebase link or 6-digit email code',
+    subtitle: 'Firebase built-in email link or configured SMTP 6-digit code',
   },
   {
     id: 'sms',
-    label: 'Code via SMS',
+    label: 'SMS 6-Digit Code',
     shortLabel: 'SMS',
     badgeLabel: 'Verified via SMS',
-    subtitle: '6-digit text via Firebase Phone Auth',
-  },
-  {
-    id: 'phone_call',
-    label: 'Code via Phone Call',
-    shortLabel: 'Phone Call',
-    badgeLabel: 'Verified via Phone Call',
-    subtitle: 'Automated voice call code playback',
-  },
-  {
-    id: 'whatsapp',
-    label: 'Code via WhatsApp',
-    shortLabel: 'WhatsApp',
-    badgeLabel: 'Verified via WhatsApp',
-    subtitle: 'Instant WhatsApp verification handshake',
+    subtitle: 'Real 6-digit SMS delivered via Firebase Phone Auth',
   },
 ] as const;
+
+export interface VerificationChannelsStatus {
+  email: {
+    available: true;
+    mode: 'smtp_otp' | 'firebase_email_link';
+  };
+  sms: {
+    available: true;
+    provider: 'firebase_phone';
+  };
+}
+
+export const DEFAULT_VERIFICATION_CHANNELS_STATUS: VerificationChannelsStatus = {
+  email: { available: true, mode: 'firebase_email_link' },
+  sms: { available: true, provider: 'firebase_phone' },
+};
 
 export interface RequestSecurityDetails {
   ipAddress: string;
@@ -98,6 +95,26 @@ export interface BlockedUserRecord {
   blockedAt: string;
   reason: string;
   securityDetails?: RequestSecurityDetails;
+}
+
+export type DetectedPhoneNumberSource =
+  | 'firebase_auth'
+  | 'user_profile'
+  | 'team_directory';
+
+export interface DetectedPhoneNumber {
+  id: string;
+  e164: string;
+  maskedNumber: string;
+  source: DetectedPhoneNumberSource;
+  sourceLabel: string;
+}
+
+export interface PhoneDirectoryRecord {
+  email: string;
+  phoneNumbers: string[];
+  updatedBy: string;
+  updatedAt: string;
 }
 
 export type ApprovalGateStep =
@@ -437,21 +454,19 @@ export function formatCountdownTimer(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-export type NonEmailVerificationChannel = 'sms' | 'phone_call' | 'whatsapp';
-export type ChannelCooldownMap = Record<NonEmailVerificationChannel, number>;
+export type ChannelCooldownMap = Record<VerificationChannel, number>;
 
 export function createInitialChannelCooldowns(initialValue = 0): ChannelCooldownMap {
   const safe = Math.max(0, Math.floor(Number.isFinite(initialValue) ? initialValue : 0));
   return {
+    email: safe,
     sms: safe,
-    phone_call: safe,
-    whatsapp: safe,
   };
 }
 
 export function setChannelCooldownValue(
   prev: ChannelCooldownMap,
-  channel: NonEmailVerificationChannel,
+  channel: VerificationChannel,
   seconds: number
 ): ChannelCooldownMap {
   const safeSec = Math.max(0, Math.ceil(Number.isFinite(seconds) ? seconds : 0));
@@ -462,21 +477,19 @@ export function setChannelCooldownValue(
 }
 
 export function tickChannelCooldowns(prev: ChannelCooldownMap): ChannelCooldownMap {
+  const nextEmail = prev.email <= 1 ? 0 : prev.email - 1;
   const nextSms = prev.sms <= 1 ? 0 : prev.sms - 1;
-  const nextCall = prev.phone_call <= 1 ? 0 : prev.phone_call - 1;
-  const nextWa = prev.whatsapp <= 1 ? 0 : prev.whatsapp - 1;
-  if (nextSms === prev.sms && nextCall === prev.phone_call && nextWa === prev.whatsapp) {
+  if (nextEmail === prev.email && nextSms === prev.sms) {
     return prev;
   }
   return {
+    email: nextEmail,
     sms: nextSms,
-    phone_call: nextCall,
-    whatsapp: nextWa,
   };
 }
 
 export function isValidVerificationChannel(val: unknown): val is VerificationChannel {
-  return val === 'email' || val === 'sms' || val === 'phone_call' || val === 'whatsapp';
+  return val === 'email' || val === 'sms';
 }
 
 export function formatVerificationChannelBadge(
@@ -493,46 +506,7 @@ export function formatVerificationChannelBadge(
   };
 }
 
-/**
- * Formats a 6-digit security code for crystal-clear digit-by-digit Web Speech API voice playback.
- */
-export function formatSpokenVerificationCode(code: string): string {
-  const digits = String(code || '')
-    .replace(/\D/g, '')
-    .slice(0, 6);
-  if (digits.length !== 6) return '';
-  const spoken = digits.split('').join(', ');
-  return `Wings Enterprises one-time security verification code: ${spoken}. Repeating your 6-digit code: ${spoken}.`;
-}
 
-/**
- * Builds a strict, sanitized https://wa.me/<digits>?text=... verification handshake URL.
- * Rejects non-digit phone schemes to prevent open-redirect or script injection.
- */
-export function buildWhatsAppVerificationUrl(
-  phoneNumber: string,
-  code: string,
-  accountEmail?: string
-): string {
-  const digits = String(phoneNumber || '').replace(/\D/g, '');
-  if (digits.length < 8 || digits.length > 15) {
-    return '';
-  }
-  const cleanCode = String(code || '')
-    .replace(/\D/g, '')
-    .slice(0, 6);
-  if (cleanCode.length !== 6) {
-    return '';
-  }
-  const safeEmail = String(accountEmail || '').trim().slice(0, 120);
-  const messageLines = [
-    `Wings Quote Studio · 2-Step Verification`,
-    `Verification Code: ${cleanCode}`,
-    ...(safeEmail ? [`Account: ${safeEmail}`] : []),
-    `Valid for 10 minutes. Enter this 6-digit code in the Wings portal to complete Step 1 verification.`,
-  ];
-  return `https://wa.me/${digits}?text=${encodeURIComponent(messageLines.join('\n'))}`;
-}
 
 
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ShieldCheck,
@@ -14,43 +14,37 @@ import {
   Clock,
   LogOut,
   RefreshCw,
-  KeyRound,
   Ban,
   Smartphone,
-  PhoneCall,
-  MessageCircle,
-  Volume2,
-  ExternalLink,
-  Eye,
-  EyeOff,
 } from 'lucide-react';
 import { OFFICIAL_WINGS_LOGO_PATH } from '../utils/defaultPresets';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
+import { LiquidOtpInput } from './LiquidOtpInput';
+import { LiquidSelect, type LiquidSelectOption } from './LiquidSelect';
+import {
+  DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
+  createInitialChannelCooldowns,
+  formatCountdownTimer,
+  formatVerificationChannelBadge,
+  setChannelCooldownValue,
+  tickChannelCooldowns,
+  type ChannelCooldownMap,
+  type DetectedPhoneNumber,
+  type EmailVerificationDeliveryMode,
+  type RequestSecurityDetails,
+  type VerificationChannel,
+} from '../utils/accessApproval';
 import {
   clearMfaRecaptcha,
-  clearVerificationLinkCooldown,
   confirmStandaloneSmsVerification,
+  getFirebaseErrorCode,
   getVerificationLinkCooldownRemaining,
   reloadCurrentUserEmailVerified,
   sendFirebaseVerificationEmail,
   startStandaloneSmsVerification,
   type StandaloneSmsSession,
 } from '../services/firebase';
-import {
-  DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
-  VERIFICATION_CHANNEL_OPTIONS,
-  createInitialChannelCooldowns,
-  formatCountdownTimer,
-  formatSpokenVerificationCode,
-  formatVerificationChannelBadge,
-  setChannelCooldownValue,
-  tickChannelCooldowns,
-  type ChannelCooldownMap,
-  type EmailVerificationDeliveryMode,
-  type NonEmailVerificationChannel,
-  type RequestSecurityDetails,
-  type VerificationChannel,
-} from '../utils/accessApproval';
+import { normalizeInternationalPhone, validateInternationalPhone } from '../utils/mfaPhoneUtils';
 import { LIQUID_MODAL_SPRING } from '../utils/liquidModalMotion';
 
 export interface ApprovalGateProps {
@@ -84,6 +78,10 @@ interface AuthScreenProps {
   onToggleTheme: () => void;
 }
 
+type UiEmailDeliveryMode = 'checking' | EmailVerificationDeliveryMode;
+
+const SMS_RECAPTCHA_CONTAINER_ID = 'auth-sms-recaptcha-container';
+
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   onGoogleSignIn,
   onEmailSignIn,
@@ -102,448 +100,373 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
 
-  // 2-Step Verification state (one-time for brand-new users — 4 optional channels)
-  const [selectedChannel, setSelectedChannel] = useState<VerificationChannel>('email');
-  const [deliveryMode, setDeliveryMode] = useState<'checking' | EmailVerificationDeliveryMode>(
-    'checking'
-  );
-  const [otpCode, setOtpCode] = useState('');
-  const [otpSending, setOtpSending] = useState(false);
-  const [otpVerifying, setOtpVerifying] = useState(false);
-  const [otpCooldown, setOtpCooldown] = useState(0);
-  const [otpCooldownTotal, setOtpCooldownTotal] = useState(DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
-  const [otpChallengeToken, setOtpChallengeToken] = useState<string | null>(null);
-  const [emailVerifiedDetected, setEmailVerifiedDetected] = useState(false);
-  const [otpSentTo, setOtpSentTo] = useState<string | null>(null);
-  const [otpError, setOtpError] = useState<string | null>(null);
-  const [otpInfo, setOtpInfo] = useState<string | null>(null);
-  const autoSentEmailRef = useRef<string | null>(null);
-  const confirmingVerificationRef = useRef(false);
-
-  // SMS, Phone Call, and WhatsApp channel state (zero new environment variables)
-  const [phoneInput, setPhoneInput] = useState('');
-  const [channelCode, setChannelCode] = useState('');
-  const [channelSending, setChannelSending] = useState(false);
-  const [channelVerifying, setChannelVerifying] = useState(false);
+  // Step 1: 2-Channel Firebase-Native Verification (Email default | Optional SMS via Firebase Phone Auth)
+  const [activeChannel, setActiveChannel] = useState<VerificationChannel>('email');
   const [channelCooldowns, setChannelCooldowns] = useState<ChannelCooldownMap>(() =>
     createInitialChannelCooldowns(0)
   );
   const [channelCooldownTotals, setChannelCooldownTotals] = useState<ChannelCooldownMap>(() =>
     createInitialChannelCooldowns(DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC)
   );
-  const [channelError, setChannelError] = useState<string | null>(null);
-  const [channelInfo, setChannelInfo] = useState<string | null>(null);
-  const [channelMaskedDest, setChannelMaskedDest] = useState<string | null>(null);
-  const [channelChallengeToken, setChannelChallengeToken] = useState<string | null>(null);
+
+  // Email Channel State
+  const [emailDeliveryMode, setEmailDeliveryMode] = useState<UiEmailDeliveryMode>('checking');
+  const [emailOtpCode, setEmailOtpCode] = useState('');
+  const [emailChallengeToken, setEmailChallengeToken] = useState<string | null>(null);
+  const [emailSending, setEmailSending] = useState(false);
+  const [emailVerifying, setEmailVerifying] = useState(false);
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [emailInfo, setEmailInfo] = useState<string | null>(null);
+
+  // SMS Channel State (Firebase Phone Auth + Email-to-Mobile Auto-Detection)
+  const [detectingNumbers, setDetectingNumbers] = useState(false);
+  const [detectedNumbers, setDetectedNumbers] = useState<DetectedPhoneNumber[]>([]);
+  const [selectedNumberId, setSelectedNumberId] = useState<string>('');
+  const [useManualPhone, setUseManualPhone] = useState(false);
+  const [manualPhoneInput, setManualPhoneInput] = useState('');
   const [smsSession, setSmsSession] = useState<StandaloneSmsSession | null>(null);
-  const [voiceSpokenCode, setVoiceSpokenCode] = useState<string | null>(null);
-  const [voiceSpeaking, setVoiceSpeaking] = useState(false);
-  const [showVoiceCodeHint, setShowVoiceCodeHint] = useState(false);
-  const [whatsappLaunchUrl, setWhatsappLaunchUrl] = useState<string | null>(null);
-  const [whatsappCodeHint, setWhatsappCodeHint] = useState<string | null>(null);
-  const [showWhatsappCodeHint, setShowWhatsappCodeHint] = useState(false);
+  const [smsOtpCode, setSmsOtpCode] = useState('');
+  const [smsSending, setSmsSending] = useState(false);
+  const [smsVerifying, setSmsVerifying] = useState(false);
+  const [smsError, setSmsError] = useState<string | null>(null);
+  const [smsErrorCode, setSmsErrorCode] = useState<string | null>(null);
+  const [smsInfo, setSmsInfo] = useState<string | null>(null);
 
+  const autoSentEmailRef = useRef<string | null>(null);
+  const confirmingVerificationRef = useRef(false);
+
+  // Independent per-channel 1-second cooldown ticker
+  const hasActiveCooldown = channelCooldowns.email > 0 || channelCooldowns.sms > 0;
   useEffect(() => {
-    if (otpCooldown <= 0) return;
-    const t = window.setInterval(() => {
-      setOtpCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => window.clearInterval(t);
-  }, [otpCooldown]);
-
-  const hasActiveChannelCooldown =
-    channelCooldowns.sms > 0 ||
-    channelCooldowns.phone_call > 0 ||
-    channelCooldowns.whatsapp > 0;
-
-  useEffect(() => {
-    if (!hasActiveChannelCooldown) return;
-    const t = window.setInterval(() => {
+    if (!hasActiveCooldown) return;
+    const timer = window.setInterval(() => {
       setChannelCooldowns((prev) => tickChannelCooldowns(prev));
     }, 1000);
-    return () => window.clearInterval(t);
-  }, [hasActiveChannelCooldown]);
+    return () => window.clearInterval(timer);
+  }, [hasActiveCooldown]);
 
-  useEffect(() => {
-    return () => {
-      try {
-        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-          window.speechSynthesis.cancel();
-        }
-      } catch {
-        // Ignore speech synthesis cleanup restrictions
-      }
-      clearMfaRecaptcha();
-    };
-  }, []);
-
-  const startCooldownTimer = useCallback((seconds: number) => {
+  const startChannelCooldown = useCallback((channel: VerificationChannel, seconds: number) => {
     const safeSec = Math.max(1, Math.ceil(seconds));
-    setOtpCooldownTotal((prev) => (safeSec > prev ? safeSec : DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC));
-    setOtpCooldown(safeSec);
+    setChannelCooldownTotals((prev) => ({
+      ...prev,
+      [channel]:
+        safeSec > prev[channel] ? safeSec : DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
+    }));
+    setChannelCooldowns((prev) => setChannelCooldownValue(prev, channel, safeSec));
   }, []);
 
-  const startChannelCooldownTimer = useCallback(
-    (channel: NonEmailVerificationChannel, seconds: number) => {
-      const safeSec = Math.max(1, Math.ceil(seconds));
-      setChannelCooldownTotals((prev) => ({
-        ...prev,
-        [channel]: safeSec > prev[channel] ? safeSec : DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
-      }));
-      setChannelCooldowns((prev) => setChannelCooldownValue(prev, channel, safeSec));
-    },
-    []
-  );
-
-  const speakVerificationCode = useCallback((code: string) => {
-    const phrase = formatSpokenVerificationCode(code);
-    if (!phrase || typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      return false;
-    }
+  const loadDetectedPhoneNumbers = useCallback(async () => {
+    setDetectingNumbers(true);
     try {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(phrase);
-      utterance.lang = 'en-US';
-      utterance.rate = 0.86;
-      utterance.pitch = 1.0;
-      utterance.onstart = () => setVoiceSpeaking(true);
-      utterance.onend = () => setVoiceSpeaking(false);
-      utterance.onerror = () => setVoiceSpeaking(false);
-      window.speechSynthesis.speak(utterance);
-      return true;
-    } catch {
-      setVoiceSpeaking(false);
-      return false;
-    }
-  }, []);
-
-  const handleSelectChannel = useCallback((nextChannel: VerificationChannel) => {
-    setSelectedChannel(nextChannel);
-    setChannelError(null);
-    setChannelInfo(null);
-    setChannelCode('');
-    setChannelChallengeToken(null);
-    setChannelMaskedDest(null);
-    setSmsSession(null);
-    setVoiceSpokenCode(null);
-    setVoiceSpeaking(false);
-    setShowVoiceCodeHint(false);
-    setWhatsappLaunchUrl(null);
-    setWhatsappCodeHint(null);
-    setShowWhatsappCodeHint(false);
-    try {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-    } catch {
-      // Ignore
-    }
-    if (nextChannel !== 'sms') {
-      clearMfaRecaptcha();
-    }
-  }, []);
-
-  const handleSendFirebaseLink = useCallback(async () => {
-    if (otpSending || otpCooldown > 0) return;
-    setOtpSending(true);
-    setOtpError(null);
-    setOtpInfo(null);
-    try {
-      const result = await sendFirebaseVerificationEmail();
-      startCooldownTimer(result.cooldownRemainingSec || DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
-      setOtpInfo(
-        result.alreadySentRecently
-          ? `A verification link was already sent to ${approvalGate?.email || 'your email'}. Check your inbox or spam folder, or resend once the countdown finishes.`
-          : `A fresh verification link was sent to ${approvalGate?.email || 'your email'}. Open the link in your inbox (or spam folder) — this portal will detect verification automatically.`
-      );
-    } catch (err) {
-      const remaining = getVerificationLinkCooldownRemaining(approvalGate?.email);
-      if (remaining > 0) {
-        startCooldownTimer(remaining);
-      }
-      setOtpError(
-        err instanceof Error ? err.message : 'Unable to send verification link right now.'
-      );
-    } finally {
-      setOtpSending(false);
-    }
-  }, [approvalGate?.email, otpCooldown, otpSending, startCooldownTimer]);
-
-  const handleConfirmFirebaseVerification = useCallback(async () => {
-    if (!approvalGate || confirmingVerificationRef.current || otpVerifying) return;
-    confirmingVerificationRef.current = true;
-    setOtpVerifying(true);
-    setOtpError(null);
-    setOtpInfo(null);
-    let wasEmailVerified = false;
-    try {
-      const { emailVerified, freshIdToken } = await reloadCurrentUserEmailVerified();
-      if (!emailVerified) {
-        setEmailVerifiedDetected(false);
-        setDeliveryMode((prev) => (prev === 'checking' ? 'firebase_email_link' : prev));
-        setOtpError(
-          'Your email is not verified yet. Open the verification email in your inbox, click the link, then click "I\'ve Verified My Email" again.'
-        );
+      const resp = await authFetch('/api/auth/phone-numbers', { method: 'GET' });
+      if (!resp.ok) {
+        setDetectedNumbers([]);
+        setSelectedNumberId('');
+        setUseManualPhone(true);
         return;
       }
-      wasEmailVerified = true;
-      setEmailVerifiedDetected(true);
-      clearVerificationLinkCooldown(approvalGate.email);
-      const clientTimezone =
-        typeof Intl !== 'undefined'
-          ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
-          : '';
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (freshIdToken) {
-        headers.Authorization = `Bearer ${freshIdToken}`;
-      }
-      const resp = await authFetch('/api/auth/confirm-firebase-email-verification', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          displayName: approvalGate.displayName,
-          timezone: clientTimezone,
-        }),
-      });
       const data = await readJsonResponse<{
         ok?: boolean;
-        emailOtpVerified?: boolean;
-        verificationChannel?: VerificationChannel;
-        maskedDestination?: string;
-        securityDetails?: RequestSecurityDetails;
-      }>(resp, 'Unable to confirm email verification');
-      await approvalGate.onOtpVerified(data.securityDetails, {
-        verificationChannel: data.verificationChannel || 'email',
-        maskedDestination: data.maskedDestination || approvalGate.email,
-      });
-    } catch (err) {
-      setDeliveryMode((prev) =>
-        prev === 'checking'
-          ? wasEmailVerified
-            ? 'firebase_verified'
-            : 'firebase_email_link'
-          : prev
-      );
-      setOtpError(
-        err instanceof Error ? err.message : 'Unable to confirm email verification right now.'
-      );
+        numbers?: DetectedPhoneNumber[];
+      }>(resp, 'Unable to detect linked mobile numbers');
+
+      const list = Array.isArray(data.numbers) ? data.numbers : [];
+      setDetectedNumbers(list);
+      if (list.length > 0) {
+        setSelectedNumberId((prev) =>
+          list.some((item) => item.id === prev) ? prev : list[0].id
+        );
+        setUseManualPhone(false);
+      } else {
+        setSelectedNumberId('');
+        setUseManualPhone(true);
+      }
+    } catch {
+      setDetectedNumbers([]);
+      setSelectedNumberId('');
+      setUseManualPhone(true);
     } finally {
-      confirmingVerificationRef.current = false;
-      setOtpVerifying(false);
+      setDetectingNumbers(false);
     }
-  }, [approvalGate, otpVerifying]);
+  }, []);
 
-  const handleSendOtp = useCallback(async () => {
-    if (otpSending || otpCooldown > 0) return;
-    setOtpSending(true);
-    setOtpError(null);
-    setOtpInfo(null);
-    try {
-      const resp = await authFetch('/api/auth/send-email-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      });
-      if (!resp.ok) {
-        let parsed: { error?: string; retryAfterSec?: number } | null = null;
-        try {
-          parsed = (await resp.json()) as { error?: string; retryAfterSec?: number };
-        } catch {
-          parsed = null;
-        }
-        if (parsed?.retryAfterSec && Number(parsed.retryAfterSec) > 0) {
-          startCooldownTimer(Number(parsed.retryAfterSec));
-        }
-        throw new Error(
-          parsed?.error || `Unable to send verification code (HTTP ${resp.status})`
-        );
+  const handleConfirmFirebaseEmailVerification = useCallback(
+    async (opts?: { silentIfUnverified?: boolean }) => {
+      if (!approvalGate || approvalGate.step !== 'email_otp') return;
+      if (confirmingVerificationRef.current) return;
+      confirmingVerificationRef.current = true;
+      if (!opts?.silentIfUnverified) {
+        setEmailVerifying(true);
+        setEmailError(null);
       }
-      const data = await readJsonResponse<{
-        ok?: boolean;
-        deliveryMethod?: EmailVerificationDeliveryMode;
-        maskedEmail?: string;
-        cooldownSec?: number;
-        retryAfterSec?: number;
-        challengeToken?: string;
-        error?: string;
-      }>(resp, 'Unable to send verification code');
 
-      const method: EmailVerificationDeliveryMode = data.deliveryMethod || 'smtp_otp';
-      setDeliveryMode(method);
-      setOtpSentTo(data.maskedEmail || approvalGate?.email || 'your email');
+      let resolvedEmailVerified = false;
+      try {
+        const reloaded = await reloadCurrentUserEmailVerified();
+        resolvedEmailVerified = reloaded.emailVerified;
 
-      if (method === 'smtp_otp') {
-        setOtpChallengeToken(typeof data.challengeToken === 'string' ? data.challengeToken : null);
-        startCooldownTimer(Number(data.cooldownSec) || DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
-        setOtpInfo(
-          `A 6-digit verification code was sent to ${data.maskedEmail || approvalGate?.email}.`
-        );
-      } else if (method === 'firebase_verified') {
-        setOtpChallengeToken(null);
-        setEmailVerifiedDetected(true);
-        setOtpCooldown(0);
-        setOtpInfo(null);
-      } else if (method === 'firebase_email_link') {
-        setOtpChallengeToken(null);
-        const existingCooldown = getVerificationLinkCooldownRemaining(approvalGate?.email);
-        if (existingCooldown > 0) {
-          startCooldownTimer(existingCooldown);
-          setOtpInfo(
-            `A verification link was sent to ${approvalGate?.email || data.maskedEmail}. Open your inbox, click the link, and this portal will update automatically.`
-          );
-        } else {
-          try {
-            const linkRes = await sendFirebaseVerificationEmail();
-            startCooldownTimer(
-              linkRes.cooldownRemainingSec || DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC
-            );
-            setOtpInfo(
-              `A verification link was sent to ${approvalGate?.email || data.maskedEmail}. Open your inbox, click the link, and this portal will update automatically.`
-            );
-          } catch (linkErr) {
-            const remaining = getVerificationLinkCooldownRemaining(approvalGate?.email);
-            if (remaining > 0) {
-              startCooldownTimer(remaining);
-            }
-            setOtpError(
-              linkErr instanceof Error
-                ? linkErr.message
-                : 'Wait for the countdown timer to finish, then click "Resend Verification Link".'
+        if (!reloaded.emailVerified) {
+          setEmailDeliveryMode((prev) => (prev === 'checking' ? 'firebase_email_link' : prev));
+          if (!opts?.silentIfUnverified) {
+            setEmailError(
+              'We have not detected your email confirmation yet. Open the Firebase verification link in your inbox (or spam folder), then click Continue again.'
             );
           }
+          return;
+        }
+
+        setEmailDeliveryMode('firebase_verified');
+        const clientTimezone =
+          typeof Intl !== 'undefined'
+            ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+            : '';
+        const resp = await authFetch('/api/auth/confirm-firebase-email-verification', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            displayName: approvalGate.displayName,
+            timezone: clientTimezone,
+          }),
+        });
+        const data = await readJsonResponse<{
+          ok?: boolean;
+          verificationChannel?: VerificationChannel;
+          maskedDestination?: string;
+          securityDetails?: RequestSecurityDetails;
+        }>(resp, 'Unable to confirm email verification');
+
+        await approvalGate.onOtpVerified(data.securityDetails, {
+          verificationChannel: 'email',
+          maskedDestination: data.maskedDestination || approvalGate.email,
+        });
+      } catch (err) {
+        setEmailDeliveryMode((prev) =>
+          prev === 'checking'
+            ? resolvedEmailVerified
+              ? 'firebase_verified'
+              : 'firebase_email_link'
+            : prev
+        );
+        if (!opts?.silentIfUnverified) {
+          setEmailError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to confirm email verification right now. Please try again.'
+          );
+        }
+      } finally {
+        confirmingVerificationRef.current = false;
+        if (!opts?.silentIfUnverified) {
+          setEmailVerifying(false);
         }
       }
-    } catch (err) {
-      setDeliveryMode('smtp_otp');
-      setOtpError(
-        err instanceof Error ? err.message : 'Unable to send 6-digit verification code.'
-      );
-    } finally {
-      setOtpSending(false);
-    }
-  }, [approvalGate?.email, otpCooldown, otpSending, startCooldownTimer]);
+    },
+    [approvalGate]
+  );
 
-  // Auto-initiate Step 1 verification (or auto-confirm immediately when returning from email verification deep link)
+  const triggerEmailVerificationDispatch = useCallback(
+    async (opts?: { isResend?: boolean }) => {
+      if (!approvalGate || approvalGate.step !== 'email_otp') return;
+      if (emailSending) return;
+      if (opts?.isResend && channelCooldowns.email > 0) return;
+
+      setEmailSending(true);
+      setEmailError(null);
+      if (opts?.isResend) {
+        setEmailInfo(null);
+      }
+
+      try {
+        const resp = await authFetch('/api/auth/send-email-otp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+
+        if (!resp.ok) {
+          let parsed: { error?: string; retryAfterSec?: number } | null = null;
+          try {
+            parsed = (await resp.json()) as { error?: string; retryAfterSec?: number };
+          } catch {
+            parsed = null;
+          }
+          if (parsed?.retryAfterSec && Number(parsed.retryAfterSec) > 0) {
+            startChannelCooldown('email', Number(parsed.retryAfterSec));
+          }
+          setEmailDeliveryMode((prev) => (prev === 'checking' ? 'firebase_email_link' : prev));
+          throw new Error(
+            parsed?.error || `Unable to send email verification (HTTP ${resp.status})`
+          );
+        }
+
+        const data = await readJsonResponse<{
+          ok?: boolean;
+          deliveryMode?: EmailVerificationDeliveryMode;
+          emailVerified?: boolean;
+          cooldownSec?: number;
+          challengeToken?: string;
+        }>(resp, 'Unable to dispatch email verification');
+
+        if (data.deliveryMode === 'smtp_otp' && data.challengeToken) {
+          setEmailDeliveryMode('smtp_otp');
+          setEmailChallengeToken(data.challengeToken);
+          setEmailOtpCode('');
+          startChannelCooldown(
+            'email',
+            Number(data.cooldownSec) || DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC
+          );
+          setEmailInfo(
+            `A 6-digit verification code was sent to ${approvalGate.email}. Enter it below within 10 minutes.`
+          );
+          return;
+        }
+
+        // Firebase built-in Email Verification path (zero SMTP secrets required)
+        const reloaded = await reloadCurrentUserEmailVerified();
+        if (reloaded.emailVerified || data.emailVerified) {
+          setEmailDeliveryMode('firebase_verified');
+          setEmailInfo(
+            `Your email (${approvalGate.email}) is already verified with Firebase. Click Continue below to request one-time owner approval.`
+          );
+          return;
+        }
+
+        setEmailDeliveryMode('firebase_email_link');
+        const sendRes = await sendFirebaseVerificationEmail();
+        startChannelCooldown(
+          'email',
+          sendRes.cooldownRemainingSec || DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC
+        );
+        setEmailInfo(
+          sendRes.alreadySentRecently
+            ? `A verification link was already sent to ${approvalGate.email}. Open the link in your inbox or spam folder, then return here.`
+            : `A verification link was sent to ${approvalGate.email}. Open it to confirm your email and continue automatically.`
+        );
+      } catch (err) {
+        const rem = getVerificationLinkCooldownRemaining(approvalGate.email);
+        if (rem > 0) {
+          startChannelCooldown('email', rem);
+        }
+        setEmailDeliveryMode((prev) => (prev === 'checking' ? 'firebase_email_link' : prev));
+        setEmailError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to send the verification email right now. Please try again.'
+        );
+      } finally {
+        setEmailSending(false);
+      }
+    },
+    [approvalGate, channelCooldowns.email, emailSending, startChannelCooldown]
+  );
+
+  // Initialize Step 1 once per user email; reset cleanly whenever leaving Step 1
   useEffect(() => {
     if (approvalGate?.step === 'email_otp' && approvalGate.email) {
       if (autoSentEmailRef.current !== approvalGate.email) {
         autoSentEmailRef.current = approvalGate.email;
-        setDeliveryMode('checking');
-        setEmailVerifiedDetected(false);
+        setActiveChannel('email');
+        setEmailDeliveryMode('checking');
+        setEmailError(null);
+        setEmailInfo(null);
+        setSmsError(null);
+        setSmsErrorCode(null);
+        setSmsInfo(null);
+        setSmsSession(null);
+        setSmsOtpCode('');
+
+        const existingRem = getVerificationLinkCooldownRemaining(approvalGate.email);
+        if (existingRem > 0) {
+          startChannelCooldown('email', existingRem);
+        }
+
+        void loadDetectedPhoneNumbers();
+
         if (approvalGate.autoVerifyFromDeepLink) {
-          void (async () => {
-            try {
-              const { emailVerified } = await reloadCurrentUserEmailVerified();
-              if (emailVerified) {
-                setEmailVerifiedDetected(true);
-                await handleConfirmFirebaseVerification();
-                return;
-              }
-            } catch {
-              // Fall back to standard send/check flow
-            }
-            await handleSendOtp();
-          })();
+          void handleConfirmFirebaseEmailVerification({ silentIfUnverified: false });
         } else {
-          void handleSendOtp();
+          void triggerEmailVerificationDispatch({ isResend: false });
         }
       }
     } else {
       autoSentEmailRef.current = null;
       confirmingVerificationRef.current = false;
-      setSelectedChannel('email');
-      setDeliveryMode('checking');
-      setOtpCode('');
-      setOtpChallengeToken(null);
-      setEmailVerifiedDetected(false);
-      setOtpError(null);
-      setOtpInfo(null);
-      setOtpSentTo(null);
-      setOtpCooldown(0);
-      setPhoneInput('');
-      setChannelCode('');
-      setChannelChallengeToken(null);
-      setChannelMaskedDest(null);
-      setChannelError(null);
-      setChannelInfo(null);
-      setChannelCooldowns(createInitialChannelCooldowns(0));
-      setChannelCooldownTotals(
-        createInitialChannelCooldowns(DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC)
-      );
+      clearMfaRecaptcha(SMS_RECAPTCHA_CONTAINER_ID);
+      setActiveChannel('email');
+      setEmailDeliveryMode('checking');
+      setEmailOtpCode('');
+      setEmailChallengeToken(null);
+      setEmailError(null);
+      setEmailInfo(null);
+      setDetectingNumbers(false);
+      setDetectedNumbers([]);
+      setSelectedNumberId('');
+      setUseManualPhone(false);
+      setManualPhoneInput('');
       setSmsSession(null);
-      setVoiceSpokenCode(null);
-      setWhatsappLaunchUrl(null);
-      setWhatsappCodeHint(null);
+      setSmsOtpCode('');
+      setSmsError(null);
+      setSmsErrorCode(null);
+      setSmsInfo(null);
+      setChannelCooldowns(createInitialChannelCooldowns(0));
     }
-  }, [approvalGate, handleConfirmFirebaseVerification, handleSendOtp]);
+  }, [
+    approvalGate?.step,
+    approvalGate?.email,
+    approvalGate?.autoVerifyFromDeepLink,
+    handleConfirmFirebaseEmailVerification,
+    loadDetectedPhoneNumbers,
+    startChannelCooldown,
+    triggerEmailVerificationDispatch,
+  ]);
 
-  // Live "Email Verified" auto-detection while waiting on a Firebase verification link
-  // (checks on window focus, tab visibility change, and gently every 5s while tab is visible)
+  // Automatic tab-return & 5-second background detection when waiting for Firebase email link click
   useEffect(() => {
     if (
       approvalGate?.step !== 'email_otp' ||
-      selectedChannel !== 'email' ||
-      deliveryMode !== 'firebase_email_link'
+      activeChannel !== 'email' ||
+      emailDeliveryMode !== 'firebase_email_link'
     ) {
       return;
     }
-    let cancelled = false;
-    const checkNow = async () => {
-      if (
-        cancelled ||
-        confirmingVerificationRef.current ||
-        otpVerifying ||
-        emailVerifiedDetected
-      ) {
-        return;
-      }
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      try {
-        const { emailVerified } = await reloadCurrentUserEmailVerified();
-        if (!cancelled && emailVerified && !confirmingVerificationRef.current) {
-          setEmailVerifiedDetected(true);
-          void handleConfirmFirebaseVerification();
-        }
-      } catch {
-        // Ignore transient network reload errors
-      }
+
+    const checkOnReturn = () => {
+      if (document.visibilityState === 'hidden') return;
+      void handleConfirmFirebaseEmailVerification({ silentIfUnverified: true });
     };
-    const handleVisibility = () => {
+
+    const pollInterval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void checkNow();
+        void handleConfirmFirebaseEmailVerification({ silentIfUnverified: true });
       }
-    };
-    window.addEventListener('focus', checkNow);
-    document.addEventListener('visibilitychange', handleVisibility);
-    const pollTimer = window.setInterval(() => {
-      void checkNow();
     }, 5000);
+
+    window.addEventListener('focus', checkOnReturn);
+    document.addEventListener('visibilitychange', checkOnReturn);
+
     return () => {
-      cancelled = true;
-      window.removeEventListener('focus', checkNow);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.clearInterval(pollTimer);
+      window.clearInterval(pollInterval);
+      window.removeEventListener('focus', checkOnReturn);
+      document.removeEventListener('visibilitychange', checkOnReturn);
     };
   }, [
+    activeChannel,
     approvalGate?.step,
-    selectedChannel,
-    deliveryMode,
-    emailVerifiedDetected,
-    handleConfirmFirebaseVerification,
-    otpVerifying,
+    emailDeliveryMode,
+    handleConfirmFirebaseEmailVerification,
   ]);
 
-  const handleVerifyOtp = async (e: React.FormEvent) => {
+  const handleVerifySmtpEmailOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!approvalGate || otpVerifying) return;
-    const cleanCode = otpCode.replace(/\D/g, '').slice(0, 6);
+    if (!approvalGate || emailVerifying) return;
+    const cleanCode = emailOtpCode.replace(/\D/g, '').slice(0, 6);
     if (cleanCode.length !== 6) {
-      setOtpError('Please enter the 6-digit verification code sent to your email.');
+      setEmailError('Please enter all 6 digits of your email verification code.');
       return;
     }
-    setOtpVerifying(true);
-    setOtpError(null);
-    setOtpInfo(null);
+
+    setEmailVerifying(true);
+    setEmailError(null);
     try {
       const clientTimezone =
         typeof Intl !== 'undefined'
@@ -556,84 +479,118 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           code: cleanCode,
           displayName: approvalGate.displayName,
           timezone: clientTimezone,
-          ...(otpChallengeToken ? { challengeToken: otpChallengeToken } : {}),
+          ...(emailChallengeToken ? { challengeToken: emailChallengeToken } : {}),
         }),
       });
       const data = await readJsonResponse<{
         ok?: boolean;
-        emailOtpVerified?: boolean;
         verificationChannel?: VerificationChannel;
         maskedDestination?: string;
         securityDetails?: RequestSecurityDetails;
-      }>(resp, 'Code verification failed');
+      }>(resp, 'Email verification failed');
+
       await approvalGate.onOtpVerified(data.securityDetails, {
-        verificationChannel: data.verificationChannel || 'email',
-        maskedDestination: data.maskedDestination || otpSentTo || approvalGate.email,
+        verificationChannel: 'email',
+        maskedDestination: data.maskedDestination || approvalGate.email,
       });
     } catch (err) {
-      setOtpError(err instanceof Error ? err.message : 'Invalid verification code.');
+      setEmailError(err instanceof Error ? err.message : 'Invalid email verification code.');
     } finally {
-      setOtpVerifying(false);
+      setEmailVerifying(false);
     }
   };
 
+  // SMS Channel helpers
+  const selectedDetectedNumber = useMemo(
+    () => detectedNumbers.find((n) => n.id === selectedNumberId) || detectedNumbers[0] || null,
+    [detectedNumbers, selectedNumberId]
+  );
+
+  const dropdownOptions = useMemo<LiquidSelectOption[]>(
+    () =>
+      detectedNumbers.map((num) => ({
+        value: num.id,
+        label: num.maskedNumber,
+        description: num.sourceLabel,
+      })),
+    [detectedNumbers]
+  );
+
+  const isShowingManualPhone = useManualPhone || detectedNumbers.length === 0;
+
   const handleSendSmsCode = async () => {
-    if (channelSending || channelCooldowns.sms > 0) return;
-    setChannelSending(true);
-    setChannelError(null);
-    setChannelInfo(null);
+    if (smsSending || channelCooldowns.sms > 0) return;
+
+    let targetPhone = '';
+    if (!isShowingManualPhone && selectedDetectedNumber) {
+      targetPhone = selectedDetectedNumber.e164;
+    } else {
+      const trimmed = manualPhoneInput.trim();
+      const candidate = trimmed.startsWith('+') ? trimmed : `+${trimmed.replace(/\D/g, '')}`;
+      const normalized = normalizeInternationalPhone(candidate);
+      const phoneError = validateInternationalPhone(normalized);
+      if (phoneError) {
+        setSmsError(phoneError);
+        setSmsErrorCode('auth/invalid-phone-number');
+        return;
+      }
+      targetPhone = normalized;
+    }
+
+    setSmsSending(true);
+    setSmsError(null);
+    setSmsErrorCode(null);
+    setSmsInfo(null);
     try {
       const session = await startStandaloneSmsVerification(
-        phoneInput,
-        'auth-sms-recaptcha-container'
+        targetPhone,
+        SMS_RECAPTCHA_CONTAINER_ID
       );
       setSmsSession(session);
-      setChannelMaskedDest(session.maskedPhone);
-      setChannelCode('');
-      startChannelCooldownTimer('sms', DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
-      setChannelInfo(
-        `A 6-digit SMS verification code was sent to ${session.maskedPhone} via Firebase Phone Auth.`
+      setSmsOtpCode('');
+      startChannelCooldown('sms', DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
+      setSmsInfo(
+        `A 6-digit SMS code was sent to ${session.maskedPhoneNumber}. Enter it below to verify once.`
       );
     } catch (err) {
-      const errCode = (err as { code?: string } | null)?.code || '';
-      const errMsg =
+      const code = getFirebaseErrorCode(err);
+      setSmsErrorCode(code || null);
+      setSmsError(
         err instanceof Error
           ? err.message
-          : 'Unable to send SMS code right now. Switch to Email, Phone Call, or WhatsApp below.';
-      if (errCode === 'auth/too-many-requests' || /too-many-requests|too many sms/i.test(errMsg)) {
-        startChannelCooldownTimer('sms', DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
-      }
-      setChannelError(errMsg);
+          : 'Unable to send the SMS verification code right now. You can switch to Email Verification below.'
+      );
     } finally {
-      setChannelSending(false);
+      setSmsSending(false);
     }
   };
 
   const handleVerifySmsCode = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!approvalGate || !smsSession || channelVerifying) return;
-    const cleanCode = channelCode.replace(/\D/g, '').slice(0, 6);
+    if (!approvalGate || !smsSession || smsVerifying) return;
+    const cleanCode = smsOtpCode.replace(/\D/g, '').slice(0, 6);
     if (cleanCode.length !== 6) {
-      setChannelError('Enter the exact 6-digit SMS verification code.');
+      setSmsError('Please enter all 6 digits of your SMS verification code.');
       return;
     }
-    setChannelVerifying(true);
-    setChannelError(null);
-    setChannelInfo(null);
+
+    setSmsVerifying(true);
+    setSmsError(null);
+    setSmsErrorCode(null);
     try {
-      const { freshIdToken } = await confirmStandaloneSmsVerification(smsSession, cleanCode);
+      const confirmed = await confirmStandaloneSmsVerification(
+        smsSession.verificationId,
+        cleanCode
+      );
       const clientTimezone =
         typeof Intl !== 'undefined'
           ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
           : '';
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (freshIdToken) {
-        headers.Authorization = `Bearer ${freshIdToken}`;
-      }
       const resp = await authFetch('/api/auth/confirm-firebase-sms-verification', {
         method: 'POST',
-        headers,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          expectedPhoneNumber: confirmed.phoneNumber || smsSession.phoneNumber,
           displayName: approvalGate.displayName,
           timezone: clientTimezone,
         }),
@@ -644,143 +601,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         maskedDestination?: string;
         securityDetails?: RequestSecurityDetails;
       }>(resp, 'Unable to confirm SMS verification');
+
       await approvalGate.onOtpVerified(data.securityDetails, {
-        verificationChannel: data.verificationChannel || 'sms',
-        maskedDestination: data.maskedDestination || smsSession.maskedPhone,
+        verificationChannel: 'sms',
+        maskedDestination:
+          data.maskedDestination || confirmed.maskedPhoneNumber || smsSession.maskedPhoneNumber,
       });
     } catch (err) {
-      setChannelError(err instanceof Error ? err.message : 'SMS verification failed.');
+      const code = getFirebaseErrorCode(err);
+      setSmsErrorCode(code || null);
+      setSmsError(err instanceof Error ? err.message : 'Invalid SMS verification code.');
     } finally {
-      setChannelVerifying(false);
+      setSmsVerifying(false);
     }
   };
 
-  const handleSendSystemChannelOtp = async (channel: 'phone_call' | 'whatsapp') => {
-    if (channelSending || channelCooldowns[channel] > 0) return;
-    setChannelSending(true);
-    setChannelError(null);
-    setChannelInfo(null);
-    try {
-      const resp = await authFetch('/api/auth/send-verification-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          channel,
-          phoneNumber: phoneInput,
-        }),
-      });
-      if (!resp.ok) {
-        let parsed: { error?: string; retryAfterSec?: number } | null = null;
-        try {
-          parsed = (await resp.json()) as { error?: string; retryAfterSec?: number };
-        } catch {
-          parsed = null;
-        }
-        if (parsed?.retryAfterSec && Number(parsed.retryAfterSec) > 0) {
-          startChannelCooldownTimer(channel, Number(parsed.retryAfterSec));
-        }
-        throw new Error(parsed?.error || `Unable to initiate verification (HTTP ${resp.status})`);
-      }
-
-      const data = await readJsonResponse<{
-        ok?: boolean;
-        channel?: 'phone_call' | 'whatsapp';
-        maskedDestination?: string;
-        cooldownSec?: number;
-        challengeToken?: string;
-        spokenCode?: string;
-        whatsappUrl?: string;
-        whatsappCode?: string;
-      }>(resp, 'Unable to initiate verification');
-
-      setChannelMaskedDest(data.maskedDestination || phoneInput);
-      setChannelChallengeToken(typeof data.challengeToken === 'string' ? data.challengeToken : null);
-      setChannelCode('');
-      startChannelCooldownTimer(
-        channel,
-        Number(data.cooldownSec) || DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC
-      );
-
-      if (channel === 'phone_call') {
-        const code = typeof data.spokenCode === 'string' ? data.spokenCode : '';
-        setVoiceSpokenCode(code || null);
-        setShowVoiceCodeHint(false);
-        const spoke = code ? speakVerificationCode(code) : false;
-        setChannelInfo(
-          spoke
-            ? `Automated voice call active for ${data.maskedDestination || 'your number'}. Listen to the 6-digit code and enter it below.`
-            : `Voice verification code ready for ${data.maskedDestination || 'your number'}. Tap "Replay Voice Code" or reveal the audio-muted fallback below.`
-        );
-      } else {
-        setWhatsappLaunchUrl(typeof data.whatsappUrl === 'string' ? data.whatsappUrl : null);
-        setWhatsappCodeHint(typeof data.whatsappCode === 'string' ? data.whatsappCode : null);
-        setShowWhatsappCodeHint(false);
-        setChannelInfo(
-          `WhatsApp verification handshake ready for ${data.maskedDestination || 'your WhatsApp number'}. Open WhatsApp below to dispatch your 6-digit code, then enter it here.`
-        );
-      }
-    } catch (err) {
-      setChannelError(
-        err instanceof Error ? err.message : 'Unable to send verification code right now.'
-      );
-    } finally {
-      setChannelSending(false);
-    }
-  };
-
-  const handleVerifySystemChannelOtp = async (
-    e: React.FormEvent,
-    channel: 'phone_call' | 'whatsapp'
-  ) => {
-    e.preventDefault();
-    if (!approvalGate || channelVerifying) return;
-    const cleanCode = channelCode.replace(/\D/g, '').slice(0, 6);
-    if (cleanCode.length !== 6) {
-      setChannelError('Enter the exact 6-digit verification code.');
-      return;
-    }
-    setChannelVerifying(true);
-    setChannelError(null);
-    setChannelInfo(null);
-    try {
-      const clientTimezone =
-        typeof Intl !== 'undefined'
-          ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
-          : '';
-      const resp = await authFetch('/api/auth/verify-verification-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          channel,
-          code: cleanCode,
-          displayName: approvalGate.displayName,
-          timezone: clientTimezone,
-          ...(channelChallengeToken ? { challengeToken: channelChallengeToken } : {}),
-          ...(channelMaskedDest ? { maskedDestination: channelMaskedDest } : {}),
-        }),
-      });
-      const data = await readJsonResponse<{
-        ok?: boolean;
-        verificationChannel?: VerificationChannel;
-        maskedDestination?: string;
-        securityDetails?: RequestSecurityDetails;
-      }>(resp, 'Verification code check failed');
-      try {
-        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-          window.speechSynthesis.cancel();
-        }
-      } catch {
-        // Ignore
-      }
-      await approvalGate.onOtpVerified(data.securityDetails, {
-        verificationChannel: data.verificationChannel || channel,
-        maskedDestination: data.maskedDestination || channelMaskedDest || undefined,
-      });
-    } catch (err) {
-      setChannelError(err instanceof Error ? err.message : 'Invalid verification code.');
-    } finally {
-      setChannelVerifying(false);
-    }
+  const handleSwitchToEmailChannel = () => {
+    setActiveChannel('email');
+    setSmsError(null);
+    setSmsErrorCode(null);
   };
 
   const handleGoogle = async () => {
@@ -819,7 +658,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       } else {
         await onEmailSignUp(email.trim(), password, displayName.trim());
         setInfoNotice(
-          'Account created! Complete the one-time email verification code to request workspace access.'
+          'Account created! Complete the one-time Email or SMS verification to request workspace access.'
         );
       }
     } catch (err) {
@@ -828,6 +667,34 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setLoading(false);
     }
   };
+
+  const smsSendButtonLabel = useMemo(() => {
+    if (smsSending) return 'Sending SMS Code…';
+    if (channelCooldowns.sms > 0) return `Resend SMS in ${formatCountdownTimer(channelCooldowns.sms)}`;
+    if (smsSession) return 'Resend 6-Digit SMS Code';
+    if (!isShowingManualPhone && detectedNumbers.length === 1 && selectedDetectedNumber) {
+      return `Send SMS Code to ${selectedDetectedNumber.maskedNumber}`;
+    }
+    return 'Send 6-Digit SMS Code';
+  }, [
+    smsSending,
+    channelCooldowns.sms,
+    smsSession,
+    isShowingManualPhone,
+    detectedNumbers.length,
+    selectedDetectedNumber,
+  ]);
+
+  const showSwitchToEmailCta = Boolean(
+    smsError &&
+      (smsErrorCode === 'auth/operation-not-allowed' ||
+        smsErrorCode === 'auth/requires-recent-login' ||
+        smsErrorCode === 'auth/too-many-requests' ||
+        smsErrorCode === 'auth/captcha-check-failed' ||
+        smsErrorCode === 'auth/credential-already-in-use' ||
+        smsErrorCode === 'auth/quota-exceeded' ||
+        /email verification|not enabled|recent|captcha|too many/i.test(smsError))
+  );
 
   return (
     <div className="min-h-screen liquid-canvas flex items-center justify-center px-4 py-10 relative overflow-hidden">
@@ -879,1167 +746,869 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       </div>
 
       <AnimatePresence mode="wait">
-      <motion.div
-        key={approvalGate ? `gate_${approvalGate.step}` : 'auth_form'}
-        initial={{ opacity: 0, y: 22, scale: 0.93 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        exit={{ opacity: 0, y: 12, scale: 0.95 }}
-        transition={{
-          ...LIQUID_MODAL_SPRING,
-          opacity: { duration: 0.22, ease: [0.16, 1, 0.3, 1] },
-        }}
-        className="liquid-glass-strong max-w-md w-full rounded-[34px] p-8 sm:p-9 relative"
-      >
-        <div className="flex flex-col items-center text-center">
-          <div className="p-3.5 rounded-3xl bg-white/90 dark:bg-white/95 border border-sky-200/70 shadow-sm">
-            <img
-              src={OFFICIAL_WINGS_LOGO_PATH}
-              alt="Wings Enterprises"
-              referrerPolicy="no-referrer"
-              className="h-14 w-auto object-contain"
-            />
-          </div>
-
-          {approvalGate ? (
-            <>
-              <div
-                className={`mt-4 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold border ${
-                  approvalGate.step === 'blocked' || approvalGate.step === 'declined'
-                    ? 'bg-red-500/12 text-red-700 dark:text-red-300 border-red-500/25'
-                    : 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/20'
-                }`}
-              >
-                {approvalGate.step === 'blocked' || approvalGate.step === 'declined' ? (
-                  <Ban className="w-3.5 h-3.5" />
-                ) : (
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {approvalGate.step === 'email_otp'
-                    ? 'Step 1 of 2 · One-Time Security Check'
-                    : approvalGate.step === 'waiting_approval'
-                      ? 'Step 2 of 2 · One-Time Owner Approval'
-                      : 'Account Blocked · Access Revoked'}
-                </span>
-              </div>
-
-              <h1 className="mt-4 text-2xl sm:text-3xl font-display font-bold text-slate-900 dark:text-white tracking-tight">
-                {approvalGate.step === 'email_otp'
-                  ? '2-Step Verification'
-                  : approvalGate.step === 'waiting_approval'
-                    ? 'Waiting for Approval'
-                    : 'Account Blocked'}
-              </h1>
-              <p className="mt-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                {approvalGate.step === 'email_otp'
-                  ? selectedChannel === 'email'
-                    ? deliveryMode === 'firebase_verified'
-                      ? `Your email (${approvalGate.email}) is verified via Google Authentication. Continue to request one-time workspace approval.`
-                      : deliveryMode === 'firebase_email_link'
-                        ? `Open the verification email sent to ${approvalGate.email} and click the link, or pick SMS, Phone Call, or WhatsApp below.`
-                        : deliveryMode === 'checking'
-                          ? `Preparing one-time verification for ${approvalGate.email}…`
-                          : `Enter the 6-digit code sent to ${otpSentTo || approvalGate.email} to verify once.`
-                    : selectedChannel === 'sms'
-                      ? 'Verify with a 6-digit SMS code delivered via Firebase Phone Auth.'
-                      : selectedChannel === 'phone_call'
-                        ? 'Listen to an automated voice call speaking your 6-digit security code.'
-                        : 'Verify quickly with a 6-digit WhatsApp verification handshake.'
-                  : approvalGate.step === 'waiting_approval'
-                    ? 'Your identity is verified and security details (device, IP, browser, location, and timestamp) have been sent to the workspace owners.'
-                    : 'This account has been blocked and all pending or prior workspace access has been automatically revoked by an owner.'}
-              </p>
-            </>
-          ) : (
-            <>
-              {/* Sign In / Sign Up Mode Switcher */}
-              <div className="mt-5 grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-900/5 dark:bg-white/5 w-full">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('signin');
-                    setError(null);
-                    setInfoNotice(null);
-                  }}
-                  className={`py-2 rounded-full text-xs font-semibold transition-all cursor-pointer ${
-                    mode === 'signin'
-                      ? 'liquid-jelly-pill text-slate-950 dark:text-white'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  Sign In
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('signup');
-                    setError(null);
-                    setInfoNotice(null);
-                  }}
-                  className={`py-2 rounded-full text-xs font-semibold transition-all cursor-pointer ${
-                    mode === 'signup'
-                      ? 'liquid-jelly-pill text-slate-950 dark:text-white'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  Create Account
-                </button>
-              </div>
-
-              <h1 className="mt-5 text-2xl sm:text-3xl font-display font-bold text-slate-900 dark:text-white tracking-tight">
-                {mode === 'signin' ? 'Sign in to Wings Suite' : 'Create Wings Account'}
-              </h1>
-              <p className="mt-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                {mode === 'signin'
-                  ? 'Restore your private quotations, CRM clients, catalog items, and custom A4 templates.'
-                  : 'Create a completely clean, private workspace with editable Wings A4 presets ready.'}
-              </p>
-            </>
-          )}
-        </div>
-
-        {/* One-Time 2-Step Verification Card (4 Optional Channels) */}
-        {approvalGate?.step === 'email_otp' && (
-          <div className="mt-6 space-y-4">
-            {/* 2x2 Liquid Glass Verification Channel Selector */}
-            <div className="space-y-1.5">
-              <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 text-left px-1">
-                Choose Verification Method
-              </p>
-              <div
-                role="radiogroup"
-                aria-label="2-Step Verification Method"
-                className="grid grid-cols-2 gap-2"
-              >
-                {VERIFICATION_CHANNEL_OPTIONS.map((opt) => {
-                  const active = selectedChannel === opt.id;
-                  const ChannelIcon =
-                    opt.id === 'email'
-                      ? Mail
-                      : opt.id === 'sms'
-                        ? Smartphone
-                        : opt.id === 'phone_call'
-                          ? PhoneCall
-                          : MessageCircle;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      data-testid={`verify-channel-${opt.id}`}
-                      onClick={() => handleSelectChannel(opt.id)}
-                      className={`rounded-2xl px-3 py-2.5 text-left transition-all border cursor-pointer flex items-center gap-2.5 ${
-                        active
-                          ? 'bg-sky-500/14 dark:bg-sky-400/18 border-sky-500/45 text-slate-900 dark:text-white shadow-sm'
-                          : 'bg-white/55 dark:bg-slate-900/40 border-white/75 dark:border-sky-200/15 text-slate-600 dark:text-slate-300 hover:bg-white/75 dark:hover:bg-slate-900/55'
-                      }`}
-                    >
-                      <span
-                        className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 border ${
-                          active
-                            ? 'bg-sky-600 text-white border-sky-500/40'
-                            : 'bg-slate-900/[0.04] dark:bg-white/[0.06] text-sky-700 dark:text-sky-300 border-slate-900/8 dark:border-white/10'
-                        }`}
-                      >
-                        <ChannelIcon className="w-3.5 h-3.5" />
-                      </span>
-                      <span className="min-w-0">
-                        <span className="block text-[11.5px] font-semibold leading-tight truncate">
-                          {opt.label}
-                        </span>
-                        <span className="block text-[9.5px] text-slate-500 dark:text-slate-400 leading-tight truncate mt-0.5">
-                          {opt.id === 'email' ? 'Default' : 'Optional'}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+        <motion.div
+          key={approvalGate ? `gate_${approvalGate.step}` : 'auth_form'}
+          initial={{ opacity: 0, y: 22, scale: 0.93 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 12, scale: 0.95 }}
+          transition={{
+            ...LIQUID_MODAL_SPRING,
+            opacity: { duration: 0.22, ease: [0.16, 1, 0.3, 1] },
+          }}
+          className="liquid-glass-strong max-w-md w-full rounded-[34px] p-8 sm:p-9 relative"
+        >
+          <div className="flex flex-col items-center text-center">
+            <div className="p-3.5 rounded-3xl bg-white/90 dark:bg-white/95 border border-sky-200/70 shadow-sm">
+              <img
+                src={OFFICIAL_WINGS_LOGO_PATH}
+                alt="Wings Enterprises"
+                referrerPolicy="no-referrer"
+                className="h-14 w-auto object-contain"
+              />
             </div>
 
-            {selectedChannel === 'email' && deliveryMode === 'checking' && (
-              <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-5 flex flex-col items-center gap-2.5 text-center">
-                <RefreshCw className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin" />
-                <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
-                  Verifying email delivery channel…
-                </p>
-              </div>
-            )}
-
-            {selectedChannel === 'email' && deliveryMode === 'firebase_verified' && (
-              <div className="space-y-3">
-                <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 p-4 text-left space-y-1.5">
-                  <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>Email Verified via Google / Firebase Auth</span>
-                  </div>
-                  <p className="text-[11.5px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                    Google has already confirmed ownership of{' '}
-                    <span className="font-semibold text-slate-900 dark:text-white">
-                      {approvalGate.email}
-                    </span>
-                    . Proceed to Step 2 so an existing workspace owner can approve your one-time
-                    access.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={otpVerifying}
-                  onClick={() => void handleConfirmFirebaseVerification()}
-                  className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                >
-                  <span>{otpVerifying ? 'Confirming…' : 'Continue to Owner Approval'}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void approvalGate.onSignOut()}
-                  className="liquid-btn-ghost w-full h-10 px-3.5 rounded-2xl text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Sign Out</span>
-                </button>
-              </div>
-            )}
-
-            {selectedChannel === 'email' && deliveryMode === 'firebase_email_link' && (
-              <div className="space-y-3">
+            {approvalGate ? (
+              <>
                 <div
-                  className={`rounded-2xl p-4 text-left space-y-2.5 border transition-colors ${
-                    emailVerifiedDetected
-                      ? 'bg-emerald-500/12 border-emerald-500/30'
-                      : 'bg-sky-500/10 border-sky-500/25'
+                  className={`mt-4 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold border ${
+                    approvalGate.step === 'blocked' || approvalGate.step === 'declined'
+                      ? 'bg-red-500/12 text-red-700 dark:text-red-300 border-red-500/25'
+                      : 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/20'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div
-                      className={`flex items-center gap-2 text-xs font-semibold ${
-                        emailVerifiedDetected
-                          ? 'text-emerald-700 dark:text-emerald-300'
-                          : 'text-sky-700 dark:text-sky-300'
-                      }`}
-                    >
-                      {emailVerifiedDetected ? (
-                        <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      ) : (
-                        <Mail className="w-4 h-4 shrink-0" />
-                      )}
-                      <span>
-                        {emailVerifiedDetected
-                          ? 'Email Verified!'
-                          : 'Firebase Verification Link Sent'}
-                      </span>
-                    </div>
-                    {emailVerifiedDetected ? (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 shrink-0">
-                        <CheckCircle2 className="w-3 h-3" />
-                        Verified
-                      </span>
+                  {approvalGate.step === 'blocked' || approvalGate.step === 'declined' ? (
+                    <Ban className="w-3.5 h-3.5" />
+                  ) : approvalGate.step === 'email_otp' ? (
+                    activeChannel === 'sms' ? (
+                      <Smartphone className="w-3.5 h-3.5" />
                     ) : (
-                      <span
-                        data-testid="resend-countdown-badge"
-                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold border shrink-0 ${
-                          otpCooldown > 0
-                            ? 'bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border-sky-500/25'
-                            : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
-                        }`}
-                      >
-                        <Clock className="w-3 h-3" />
-                        {otpCooldown > 0
-                          ? `Resend in ${formatCountdownTimer(otpCooldown)}`
-                          : 'Ready to resend'}
-                      </span>
-                    )}
-                  </div>
-
-                  <p className="text-[11.5px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                    {emailVerifiedDetected ? (
-                      <>
-                        Your address{' '}
-                        <span className="font-semibold text-slate-900 dark:text-white">
-                          {approvalGate.email}
-                        </span>{' '}
-                        has been confirmed. Proceeding to Owner Approval…
-                      </>
-                    ) : (
-                      <>
-                        Click the verification link sent to{' '}
-                        <span className="font-semibold text-slate-900 dark:text-white">
-                          {approvalGate.email}
-                        </span>
-                        . This portal automatically detects verification, or press the button below
-                        once you&apos;ve clicked the link.
-                      </>
-                    )}
-                  </p>
-
-                  {!emailVerifiedDetected && (
-                    <div className="pt-0.5 space-y-1">
-                      <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-sky-600 dark:bg-sky-400 transition-[width] duration-1000 ease-linear"
-                          style={{
-                            width:
-                              otpCooldown > 0
-                                ? `${Math.max(
-                                    2,
-                                    Math.min(
-                                      100,
-                                      Math.round(
-                                        (otpCooldown /
-                                          Math.max(1, otpCooldownTotal)) *
-                                          100
-                                      )
-                                    )
-                                  )}%`
-                                : '0%',
-                          }}
-                        />
-                      </div>
-                      <div className="flex items-center justify-between text-[10.5px] text-slate-500 dark:text-slate-400">
-                        <span>
-                          {otpCooldown > 0
-                            ? `Resend unlocks in ${otpCooldown}s (default ${otpCooldownTotal}s cooldown)`
-                            : 'Timer finished — you can safely resend the verification link now.'}
-                        </span>
-                      </div>
-                    </div>
+                      <Mail className="w-3.5 h-3.5" />
+                    )
+                  ) : (
+                    <ShieldCheck className="w-3.5 h-3.5" />
                   )}
-                </div>
-
-                <button
-                  type="button"
-                  disabled={otpVerifying}
-                  onClick={() => void handleConfirmFirebaseVerification()}
-                  className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
                   <span>
-                    {otpVerifying
-                      ? 'Checking Verification…'
-                      : emailVerifiedDetected
-                        ? 'Email Verified · Continue to Approval'
-                        : "I've Verified My Email · Continue"}
+                    {approvalGate.step === 'email_otp'
+                      ? 'Step 1 of 2 · One-Time Security Check'
+                      : approvalGate.step === 'waiting_approval'
+                        ? 'Step 2 of 2 · One-Time Owner Approval'
+                        : 'Account Blocked · Access Revoked'}
                   </span>
-                </button>
-
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    disabled={otpSending || otpCooldown > 0 || emailVerifiedDetected}
-                    onClick={() => void handleSendFirebaseLink()}
-                    className="liquid-btn-ghost flex-1 h-10 px-3 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${otpSending ? 'animate-spin' : ''}`} />
-                    <span>
-                      {otpSending
-                        ? 'Sending…'
-                        : otpCooldown > 0
-                          ? `Resend Link (${formatCountdownTimer(otpCooldown)})`
-                          : 'Resend Verification Link'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void approvalGate.onSignOut()}
-                    className="liquid-btn-ghost h-10 px-3.5 rounded-2xl text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>Sign Out</span>
-                  </button>
                 </div>
-              </div>
-            )}
 
-            {selectedChannel === 'email' && deliveryMode === 'smtp_otp' && (
+                <h1 className="mt-4 text-2xl sm:text-3xl font-display font-bold text-slate-900 dark:text-white tracking-tight">
+                  {approvalGate.step === 'email_otp'
+                    ? activeChannel === 'sms'
+                      ? 'SMS 2-Step Verification'
+                      : 'Email 2-Step Verification'
+                    : approvalGate.step === 'waiting_approval'
+                      ? 'Waiting for Approval'
+                      : 'Account Blocked'}
+                </h1>
+                <p className="mt-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {approvalGate.step === 'email_otp'
+                    ? activeChannel === 'sms'
+                      ? 'Verify your mobile number with a real 6-digit Firebase SMS code before requesting one-time workspace approval.'
+                      : 'Confirm your email address once before requesting one-time workspace owner approval.'
+                    : approvalGate.step === 'waiting_approval'
+                      ? 'Your identity is verified and security details (device, IP, browser, location, and timestamp) have been sent to the workspace owners.'
+                      : 'This account has been blocked and all pending or prior workspace access has been automatically revoked by an owner.'}
+                </p>
+              </>
+            ) : (
               <>
-                <form onSubmit={handleVerifyOtp} className="space-y-3">
-                  <div className="relative">
-                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      maxLength={6}
-                      value={otpCode}
-                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="Enter 6-digit code"
-                      aria-label="6-Digit Email Verification Code"
-                      className="liquid-input w-full pl-10 pr-4 py-3 rounded-2xl text-center text-lg font-mono-num font-bold tracking-[0.32em]"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={otpVerifying || otpCode.length !== 6}
-                    className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold cursor-pointer disabled:opacity-60"
-                  >
-                    {otpVerifying ? 'Verifying Code…' : 'Verify 6-Digit Code'}
-                  </button>
-                </form>
-
-                <div className="flex items-center justify-between gap-2">
+                {/* Sign In / Sign Up Mode Switcher */}
+                <div className="mt-5 grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-900/5 dark:bg-white/5 w-full">
                   <button
                     type="button"
-                    disabled={otpSending || otpCooldown > 0}
-                    onClick={() => void handleSendOtp()}
-                    className="liquid-btn-ghost flex-1 h-10 px-3 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    onClick={() => {
+                      setMode('signin');
+                      setError(null);
+                      setInfoNotice(null);
+                    }}
+                    className={`py-2 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                      mode === 'signin'
+                        ? 'liquid-jelly-pill text-slate-950 dark:text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${otpSending ? 'animate-spin' : ''}`} />
-                    <span>
-                      {otpSending
-                        ? 'Sending…'
-                        : otpCooldown > 0
-                          ? `Resend Code (${otpCooldown}s)`
-                          : otpSentTo
-                            ? 'Resend 6-Digit Code'
-                            : 'Send 6-Digit Code'}
-                    </span>
+                    Sign In
                   </button>
-
                   <button
                     type="button"
-                    onClick={() => void approvalGate.onSignOut()}
-                    className="liquid-btn-ghost h-10 px-3.5 rounded-2xl text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1.5 cursor-pointer"
+                    onClick={() => {
+                      setMode('signup');
+                      setError(null);
+                      setInfoNotice(null);
+                    }}
+                    className={`py-2 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                      mode === 'signup'
+                        ? 'liquid-jelly-pill text-slate-950 dark:text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
                   >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>Sign Out</span>
+                    Create Account
                   </button>
                 </div>
+
+                <h1 className="mt-5 text-2xl sm:text-3xl font-display font-bold text-slate-900 dark:text-white tracking-tight">
+                  {mode === 'signin' ? 'Sign in to Wings Suite' : 'Create Wings Account'}
+                </h1>
+                <p className="mt-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {mode === 'signin'
+                    ? 'Restore your private quotations, CRM clients, catalog items, and custom A4 templates.'
+                    : 'Create a completely clean, private workspace with editable Wings A4 presets ready.'}
+                </p>
               </>
             )}
+          </div>
 
-            {selectedChannel === 'email' && otpInfo && (
-              <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200 flex items-start gap-2 leading-relaxed">
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{otpInfo}</span>
-              </div>
-            )}
-
-            {selectedChannel === 'email' && otpError && (
+          {/* Step 1: 2-Channel Verification (Email Default | Optional Firebase Phone Auth SMS) */}
+          {approvalGate?.step === 'email_otp' && (
+            <div data-testid="step1-verification-card" className="mt-6 space-y-4">
+              {/* 2-Option Liquid Glass Channel Switcher */}
               <div
-                role="alert"
-                className="rounded-2xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs text-red-700 dark:text-red-300 flex items-start gap-2 leading-relaxed"
+                role="tablist"
+                aria-label="Choose Step 1 verification method"
+                className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-900/5 dark:bg-white/5"
               >
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{otpError}</span>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeChannel === 'email'}
+                  data-testid="channel-tab-email"
+                  onClick={() => {
+                    setActiveChannel('email');
+                    setSmsError(null);
+                  }}
+                  className={`py-2 px-3 rounded-full text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                    activeChannel === 'email'
+                      ? 'liquid-jelly-pill text-slate-950 dark:text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Mail className="w-3.5 h-3.5 shrink-0" />
+                  <span>Email (Default)</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeChannel === 'sms'}
+                  data-testid="channel-tab-sms"
+                  onClick={() => {
+                    setActiveChannel('sms');
+                    setEmailError(null);
+                  }}
+                  className={`py-2 px-3 rounded-full text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                    activeChannel === 'sms'
+                      ? 'liquid-jelly-pill text-slate-950 dark:text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                  <span>SMS 6-Digit</span>
+                </button>
               </div>
-            )}
 
-            {/* CHANNEL 2: SMS Verification (Firebase Phone Auth — Zero New Secrets) */}
-            {selectedChannel === 'sms' && (
-              <div className="space-y-3">
-                <div id="auth-sms-recaptcha-container" className="min-h-0" />
-                <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-4 text-left space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-sky-700 dark:text-sky-300">
-                      <Smartphone className="w-4 h-4 shrink-0" />
-                      <span>SMS 6-Digit Verification</span>
-                    </div>
-                    {channelCooldowns.sms > 0 && (
-                      <span
-                        data-testid="sms-cooldown-badge"
-                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25"
-                      >
-                        <Clock className="w-3 h-3" />
-                        {formatCountdownTimer(channelCooldowns.sms)}
-                      </span>
-                    )}
-                  </div>
-                  <div className="space-y-2">
-                    <input
-                      type="tel"
-                      value={phoneInput}
-                      onChange={(e) => setPhoneInput(e.target.value)}
-                      placeholder="+94 77 123 4567"
-                      aria-label="Mobile number with country code"
-                      className="liquid-input w-full px-3.5 py-2.5 rounded-2xl text-sm font-mono-num"
-                    />
-                    <button
-                      type="button"
-                      disabled={channelSending || channelCooldowns.sms > 0 || !phoneInput.trim()}
-                      onClick={() => void handleSendSmsCode()}
-                      className="liquid-btn-primary w-full h-10 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
-                    >
-                      <Smartphone className="w-3.5 h-3.5" />
-                      <span>
-                        {channelSending
-                          ? 'Sending SMS…'
-                          : channelCooldowns.sms > 0
-                            ? `Resend SMS (${formatCountdownTimer(channelCooldowns.sms)})`
-                            : smsSession
-                              ? 'Resend 6-Digit SMS Code'
-                              : 'Send 6-Digit SMS Code'}
-                      </span>
-                    </button>
-                  </div>
-
-                  {channelCooldowns.sms > 0 && (
-                    <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-sky-600 dark:bg-sky-400 transition-[width] duration-1000 ease-linear"
-                        style={{
-                          width: `${Math.max(
-                            2,
-                            Math.min(
-                              100,
-                              Math.round(
-                                (channelCooldowns.sms / Math.max(1, channelCooldownTotals.sms)) *
-                                  100
-                              )
-                            )
-                          )}%`,
-                        }}
-                      />
-                    </div>
-                  )}
+              {/* Signed-In Account Email Banner */}
+              <div className="rounded-2xl px-3.5 py-2.5 bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Mail className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
+                    {approvalGate.email}
+                  </span>
                 </div>
-
-                {smsSession && (
-                  <form onSubmit={handleVerifySmsCode} className="space-y-2.5">
-                    <div className="relative">
-                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        maxLength={6}
-                        value={channelCode}
-                        onChange={(e) => setChannelCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="Enter 6-digit SMS code"
-                        aria-label="6-Digit SMS Verification Code"
-                        className="liquid-input w-full pl-10 pr-4 py-3 rounded-2xl text-center text-lg font-mono-num font-bold tracking-[0.32em]"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={channelVerifying || channelCode.length !== 6}
-                      className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold cursor-pointer disabled:opacity-60"
-                    >
-                      {channelVerifying ? 'Verifying SMS Code…' : 'Verify SMS Code & Continue'}
-                    </button>
-                  </form>
+                {activeChannel === 'sms' && (
+                  <button
+                    type="button"
+                    disabled={detectingNumbers}
+                    onClick={() => void loadDetectedPhoneNumbers()}
+                    title="Refresh detected mobile numbers"
+                    className="liquid-btn-ghost px-2 py-1 rounded-full text-[10.5px] font-semibold text-sky-700 dark:text-sky-300 inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${detectingNumbers ? 'animate-spin' : ''}`} />
+                    <span>Detect</span>
+                  </button>
                 )}
-
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleSelectChannel('email')}
-                    className="liquid-btn-ghost flex-1 h-10 px-3 rounded-2xl text-xs font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
-                  >
-                    Switch to Email Verification
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void approvalGate.onSignOut()}
-                    className="liquid-btn-ghost h-10 px-3.5 rounded-2xl text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>Sign Out</span>
-                  </button>
-                </div>
               </div>
-            )}
 
-            {/* CHANNEL 3: Automated Phone Call Verification (System Voice Playback — Zero New Secrets) */}
-            {selectedChannel === 'phone_call' && (
-              <div className="space-y-3">
-                <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-4 text-left space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-sky-700 dark:text-sky-300">
-                      <PhoneCall className="w-4 h-4 shrink-0" />
-                      <span>Automated Voice Call Verification</span>
-                    </div>
-                    {channelCooldowns.phone_call > 0 && (
-                      <span
-                        data-testid="phone-call-cooldown-badge"
-                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25"
-                      >
-                        <Clock className="w-3 h-3" />
-                        {formatCountdownTimer(channelCooldowns.phone_call)}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Enter your phone number to start an automated voice call that clearly speaks
-                    your one-time 6-digit security code twice.
-                  </p>
-                  <div className="space-y-2">
-                    <input
-                      type="tel"
-                      value={phoneInput}
-                      onChange={(e) => setPhoneInput(e.target.value)}
-                      placeholder="+94 77 123 4567"
-                      aria-label="Phone number for voice call verification"
-                      className="liquid-input w-full px-3.5 py-2.5 rounded-2xl text-sm font-mono-num"
-                    />
-                    <button
-                      type="button"
-                      disabled={
-                        channelSending || channelCooldowns.phone_call > 0 || !phoneInput.trim()
-                      }
-                      onClick={() => void handleSendSystemChannelOtp('phone_call')}
-                      className="liquid-btn-primary w-full h-10 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
-                    >
-                      <PhoneCall className="w-3.5 h-3.5" />
-                      <span>
-                        {channelSending
-                          ? 'Connecting Voice Call…'
-                          : channelCooldowns.phone_call > 0
-                            ? `Call Again in ${formatCountdownTimer(channelCooldowns.phone_call)}`
-                            : voiceSpokenCode
-                              ? 'Request New Voice Code'
-                              : 'Call & Speak 6-Digit Code'}
-                      </span>
-                    </button>
-                  </div>
-
-                  {channelCooldowns.phone_call > 0 && (
-                    <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-sky-600 dark:bg-sky-400 transition-[width] duration-1000 ease-linear"
-                        style={{
-                          width: `${Math.max(
-                            2,
-                            Math.min(
-                              100,
-                              Math.round(
-                                (channelCooldowns.phone_call /
-                                  Math.max(1, channelCooldownTotals.phone_call)) *
-                                  100
-                              )
-                            )
-                          )}%`,
-                        }}
-                      />
+              {/* CHANNEL 1: EMAIL VERIFICATION */}
+              {activeChannel === 'email' && (
+                <div data-testid="email-verification-panel" className="space-y-3.5">
+                  {emailDeliveryMode === 'checking' && (
+                    <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-5 flex flex-col items-center gap-2.5 text-center">
+                      <RefreshCw className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin" />
+                      <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                        Preparing secure email verification for {approvalGate.email}…
+                      </p>
                     </div>
                   )}
 
-                  {voiceSpokenCode && (
-                    <div className="rounded-xl bg-sky-500/10 border border-sky-500/20 p-3 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-sky-800 dark:text-sky-200">
-                          <Volume2 className={`w-3.5 h-3.5 ${voiceSpeaking ? 'animate-pulse' : ''}`} />
-                          {voiceSpeaking ? 'Speaking 6-digit code…' : 'Voice code ready'}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => speakVerificationCode(voiceSpokenCode)}
-                            className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-semibold text-sky-700 dark:text-sky-300 flex items-center gap-1 cursor-pointer"
-                          >
-                            <Volume2 className="w-3 h-3" />
-                            <span>Replay Voice Code</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setShowVoiceCodeHint((v) => !v)}
-                            className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1 cursor-pointer"
-                            title="Accessible visual fallback if device audio is muted"
-                          >
-                            {showVoiceCodeHint ? (
-                              <EyeOff className="w-3 h-3" />
-                            ) : (
-                              <Eye className="w-3 h-3" />
-                            )}
-                            <span>{showVoiceCodeHint ? 'Hide' : 'Audio Muted?'}</span>
-                          </button>
+                  {emailDeliveryMode === 'smtp_otp' && (
+                    <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-4 text-left space-y-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+                          <Mail className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                          <span>Enter 6-Digit Email Code</span>
                         </div>
-                      </div>
-                      {showVoiceCodeHint && (
-                        <div className="rounded-xl bg-white/75 dark:bg-slate-950/55 border border-sky-500/20 px-3 py-2 text-center">
-                          <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
-                            Spoken Code Transcript
-                          </span>
-                          <span className="text-base font-mono-num font-bold tracking-[0.28em] text-slate-900 dark:text-white">
-                            {voiceSpokenCode}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {channelChallengeToken && (
-                  <form
-                    onSubmit={(e) => void handleVerifySystemChannelOtp(e, 'phone_call')}
-                    className="space-y-2.5"
-                  >
-                    <div className="relative">
-                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        maxLength={6}
-                        value={channelCode}
-                        onChange={(e) => setChannelCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="Enter spoken 6-digit code"
-                        aria-label="6-Digit Phone Call Verification Code"
-                        className="liquid-input w-full pl-10 pr-4 py-3 rounded-2xl text-center text-lg font-mono-num font-bold tracking-[0.32em]"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={channelVerifying || channelCode.length !== 6}
-                      className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold cursor-pointer disabled:opacity-60"
-                    >
-                      {channelVerifying ? 'Verifying Voice Code…' : 'Verify Voice Code & Continue'}
-                    </button>
-                  </form>
-                )}
-
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleSelectChannel('email')}
-                    className="liquid-btn-ghost flex-1 h-10 px-3 rounded-2xl text-xs font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
-                  >
-                    Switch to Email Verification
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void approvalGate.onSignOut()}
-                    className="liquid-btn-ghost h-10 px-3.5 rounded-2xl text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>Sign Out</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* CHANNEL 4: WhatsApp Verification (System Handshake — Zero New Secrets) */}
-            {selectedChannel === 'whatsapp' && (
-              <div className="space-y-3">
-                <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-4 text-left space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                      <MessageCircle className="w-4 h-4 shrink-0" />
-                      <span>WhatsApp 6-Digit Verification</span>
-                    </div>
-                    {channelCooldowns.whatsapp > 0 && (
-                      <span
-                        data-testid="whatsapp-cooldown-badge"
-                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25"
-                      >
-                        <Clock className="w-3 h-3" />
-                        {formatCountdownTimer(channelCooldowns.whatsapp)}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Enter your WhatsApp number with country code to generate a secure 6-digit
-                    WhatsApp verification code.
-                  </p>
-                  <div className="space-y-2">
-                    <input
-                      type="tel"
-                      value={phoneInput}
-                      onChange={(e) => setPhoneInput(e.target.value)}
-                      placeholder="+94 77 123 4567"
-                      aria-label="WhatsApp number with country code"
-                      className="liquid-input w-full px-3.5 py-2.5 rounded-2xl text-sm font-mono-num"
-                    />
-                    <button
-                      type="button"
-                      disabled={
-                        channelSending || channelCooldowns.whatsapp > 0 || !phoneInput.trim()
-                      }
-                      onClick={() => void handleSendSystemChannelOtp('whatsapp')}
-                      className="liquid-btn-primary w-full h-10 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                      <span>
-                        {channelSending
-                          ? 'Preparing WhatsApp Code…'
-                          : channelCooldowns.whatsapp > 0
-                            ? `Resend in ${formatCountdownTimer(channelCooldowns.whatsapp)}`
-                            : whatsappLaunchUrl
-                              ? 'Generate Fresh WhatsApp Code'
-                              : 'Send WhatsApp Code'}
-                      </span>
-                    </button>
-                  </div>
-
-                  {channelCooldowns.whatsapp > 0 && (
-                    <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-emerald-600 dark:bg-emerald-400 transition-[width] duration-1000 ease-linear"
-                        style={{
-                          width: `${Math.max(
-                            2,
-                            Math.min(
-                              100,
-                              Math.round(
-                                (channelCooldowns.whatsapp /
-                                  Math.max(1, channelCooldownTotals.whatsapp)) *
-                                  100
-                              )
-                            )
-                          )}%`,
-                        }}
-                      />
-                    </div>
-                  )}
-
-                  {whatsappLaunchUrl && (
-                    <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-3 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <a
-                          href={whatsappLaunchUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="liquid-btn-ghost px-3 py-1.5 rounded-full text-[11.5px] font-semibold text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 inline-flex items-center gap-1.5"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span>Open WhatsApp Handshake</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                        {whatsappCodeHint && (
-                          <button
-                            type="button"
-                            onClick={() => setShowWhatsappCodeHint((v) => !v)}
-                            className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1 cursor-pointer"
+                        {channelCooldowns.email > 0 && (
+                          <span
+                            data-testid="email-cooldown-badge"
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25"
                           >
-                            {showWhatsappCodeHint ? (
-                              <EyeOff className="w-3 h-3" />
-                            ) : (
-                              <Eye className="w-3 h-3" />
-                            )}
-                            <span>{showWhatsappCodeHint ? 'Hide Code' : 'View Code'}</span>
-                          </button>
+                            <Clock className="w-3 h-3" />
+                            {formatCountdownTimer(channelCooldowns.email)}
+                          </span>
                         )}
                       </div>
-                      {showWhatsappCodeHint && whatsappCodeHint && (
-                        <div className="rounded-xl bg-white/75 dark:bg-slate-950/55 border border-emerald-500/20 px-3 py-2 text-center">
-                          <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
-                            WhatsApp Verification Code
-                          </span>
-                          <span className="text-base font-mono-num font-bold tracking-[0.28em] text-slate-900 dark:text-white">
-                            {whatsappCodeHint}
-                          </span>
+
+                      <form onSubmit={handleVerifySmtpEmailOtp} className="space-y-3">
+                        <LiquidOtpInput
+                          value={emailOtpCode}
+                          onChange={setEmailOtpCode}
+                          disabled={emailVerifying}
+                          ariaLabelPrefix="Email verification code digit"
+                          testIdPrefix="email-otp-digit"
+                        />
+                        <button
+                          type="submit"
+                          data-testid="verify-email-otp-btn"
+                          disabled={emailVerifying || emailOtpCode.length !== 6}
+                          className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold cursor-pointer disabled:opacity-60"
+                        >
+                          {emailVerifying
+                            ? 'Verifying Email Code…'
+                            : 'Verify Email Code & Continue'}
+                        </button>
+                      </form>
+
+                      <button
+                        type="button"
+                        data-testid="resend-email-btn"
+                        disabled={emailSending || channelCooldowns.email > 0}
+                        onClick={() => void triggerEmailVerificationDispatch({ isResend: true })}
+                        className="liquid-btn-ghost w-full h-10 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${emailSending ? 'animate-spin' : ''}`} />
+                        <span>
+                          {emailSending
+                            ? 'Sending Code…'
+                            : channelCooldowns.email > 0
+                              ? `Resend Code in ${formatCountdownTimer(channelCooldowns.email)}`
+                              : 'Resend 6-Digit Email Code'}
+                        </span>
+                      </button>
+
+                      {channelCooldowns.email > 0 && (
+                        <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-sky-600 dark:bg-sky-400 transition-[width] duration-1000 ease-linear"
+                            style={{
+                              width: `${Math.max(
+                                2,
+                                Math.min(
+                                  100,
+                                  Math.round(
+                                    (channelCooldowns.email /
+                                      Math.max(1, channelCooldownTotals.email)) *
+                                      100
+                                  )
+                                )
+                              )}%`,
+                            }}
+                          />
                         </div>
                       )}
                     </div>
                   )}
-                </div>
 
-                {channelChallengeToken && (
-                  <form
-                    onSubmit={(e) => void handleVerifySystemChannelOtp(e, 'whatsapp')}
-                    className="space-y-2.5"
-                  >
-                    <div className="relative">
-                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        maxLength={6}
-                        value={channelCode}
-                        onChange={(e) => setChannelCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="Enter 6-digit WhatsApp code"
-                        aria-label="6-Digit WhatsApp Verification Code"
-                        className="liquid-input w-full pl-10 pr-4 py-3 rounded-2xl text-center text-lg font-mono-num font-bold tracking-[0.32em]"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={channelVerifying || channelCode.length !== 6}
-                      className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold cursor-pointer disabled:opacity-60"
-                    >
-                      {channelVerifying
-                        ? 'Verifying WhatsApp Code…'
-                        : 'Verify WhatsApp Code & Continue'}
-                    </button>
-                  </form>
-                )}
+                  {emailDeliveryMode === 'firebase_email_link' && (
+                    <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-4 text-left space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+                          <Mail className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                          <span>Firebase Verification Link Sent</span>
+                        </div>
+                        {channelCooldowns.email > 0 && (
+                          <span
+                            data-testid="email-cooldown-badge"
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25"
+                          >
+                            <Clock className="w-3 h-3" />
+                            {formatCountdownTimer(channelCooldowns.email)}
+                          </span>
+                        )}
+                      </div>
 
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleSelectChannel('email')}
-                    className="liquid-btn-ghost flex-1 h-10 px-3 rounded-2xl text-xs font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
-                  >
-                    Switch to Email Verification
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void approvalGate.onSignOut()}
-                    className="liquid-btn-ghost h-10 px-3.5 rounded-2xl text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>Sign Out</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {selectedChannel !== 'email' && channelInfo && (
-              <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200 flex items-start gap-2 leading-relaxed">
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{channelInfo}</span>
-              </div>
-            )}
-
-            {selectedChannel !== 'email' && channelError && (
-              <div
-                role="alert"
-                className="rounded-2xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs text-red-700 dark:text-red-300 space-y-2.5 leading-relaxed"
-              >
-                <div className="flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{channelError}</span>
-                </div>
-                {selectedChannel === 'sms' && (
-                  <button
-                    type="button"
-                    data-testid="sms-error-switch-email"
-                    onClick={() => handleSelectChannel('email')}
-                    className="liquid-btn-ghost w-full h-9 px-3 rounded-xl text-xs font-semibold text-sky-700 dark:text-sky-300 flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Mail className="w-3.5 h-3.5" />
-                    <span>Switch to Email Verification</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Waiting for Existing-User Approval / Blocked & Revoked Card */}
-        {approvalGate && approvalGate.step !== 'email_otp' && (
-          <div className="mt-6 space-y-4">
-            <div
-              className={`rounded-2xl p-4 space-y-2.5 text-left border ${
-                approvalGate.step === 'blocked' || approvalGate.step === 'declined'
-                  ? 'bg-red-500/[0.07] dark:bg-red-950/30 border-red-500/25'
-                  : 'bg-white/55 dark:bg-slate-900/45 border-white/75 dark:border-sky-200/15'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
-                  {approvalGate.email}
-                </span>
-                {approvalGate.step === 'waiting_approval' ? (
-                  <span
-                    title={
-                      formatVerificationChannelBadge(
-                        approvalGate.verificationChannel,
-                        approvalGate.maskedDestination
-                      ).detail || undefined
-                    }
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 shrink-0"
-                  >
-                    <CheckCircle2 className="w-3 h-3" />
-                    {
-                      formatVerificationChannelBadge(
-                        approvalGate.verificationChannel,
-                        approvalGate.maskedDestination
-                      ).label
-                    }
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-red-500/15 text-red-700 dark:text-red-300 border border-red-500/25 shrink-0">
-                    <Ban className="w-3 h-3" />
-                    Blocked
-                  </span>
-                )}
-              </div>
-              <div className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300">
-                {approvalGate.step === 'waiting_approval' ? (
-                  <>
-                    <Clock className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5 animate-pulse" />
-                    <span>
-                      Listening live for owner approval… Your workspace will unlock automatically the
-                      moment any designated owner approves your request.
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <Ban className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
-                    <div className="space-y-1">
-                      <p className="text-red-800 dark:text-red-200 font-medium">
-                        {approvalGate.blockedReason ||
-                          'Your access request was declined and this account has been blocked.'}
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        Click the verification link sent to{' '}
+                        <span className="font-semibold text-slate-800 dark:text-white">
+                          {approvalGate.email}
+                        </span>
+                        , then return here — or press Continue once verified.
                       </p>
-                      {(approvalGate.blockedBy || approvalGate.blockedAt) && (
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {approvalGate.blockedBy ? `Reviewed by ${approvalGate.blockedBy}` : ''}
-                          {approvalGate.blockedBy && approvalGate.blockedAt ? ' · ' : ''}
-                          {approvalGate.blockedAt
-                            ? new Date(approvalGate.blockedAt).toLocaleString()
-                            : ''}
-                        </p>
+
+                      <button
+                        type="button"
+                        data-testid="confirm-firebase-email-btn"
+                        disabled={emailVerifying}
+                        onClick={() =>
+                          void handleConfirmFirebaseEmailVerification({
+                            silentIfUnverified: false,
+                          })
+                        }
+                        className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>
+                          {emailVerifying
+                            ? 'Checking Email Status…'
+                            : "I've Verified My Email · Continue"}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="resend-email-btn"
+                        disabled={emailSending || channelCooldowns.email > 0}
+                        onClick={() => void triggerEmailVerificationDispatch({ isResend: true })}
+                        className="liquid-btn-ghost w-full h-10 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${emailSending ? 'animate-spin' : ''}`} />
+                        <span>
+                          {emailSending
+                            ? 'Sending Verification Link…'
+                            : channelCooldowns.email > 0
+                              ? `Resend Link in ${formatCountdownTimer(channelCooldowns.email)}`
+                              : 'Resend Verification Link'}
+                        </span>
+                      </button>
+
+                      {channelCooldowns.email > 0 && (
+                        <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-sky-600 dark:bg-sky-400 transition-[width] duration-1000 ease-linear"
+                            style={{
+                              width: `${Math.max(
+                                2,
+                                Math.min(
+                                  100,
+                                  Math.round(
+                                    (channelCooldowns.email /
+                                      Math.max(1, channelCooldownTotals.email)) *
+                                      100
+                                  )
+                                )
+                              )}%`,
+                            }}
+                          />
+                        </div>
                       )}
-                      <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                        Only an approved workspace owner can unblock this account from the Access
-                        Approval Center.
+                    </div>
+                  )}
+
+                  {emailDeliveryMode === 'firebase_verified' && (
+                    <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 p-4 text-left space-y-3">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>Email Confirmed via Firebase Authentication</span>
+                      </div>
+                      <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+                        Your email address is verified. Continue to submit your one-time workspace
+                        approval request to the owners.
+                      </p>
+                      <button
+                        type="button"
+                        data-testid="confirm-firebase-email-btn"
+                        disabled={emailVerifying}
+                        onClick={() =>
+                          void handleConfirmFirebaseEmailVerification({
+                            silentIfUnverified: false,
+                          })
+                        }
+                        className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>
+                          {emailVerifying
+                            ? 'Submitting Approval Request…'
+                            : 'Continue to Owner Approval'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                  {emailInfo && (
+                    <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200 flex items-start gap-2 leading-relaxed text-left">
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{emailInfo}</span>
+                    </div>
+                  )}
+
+                  {emailError && (
+                    <div
+                      role="alert"
+                      className="rounded-2xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs text-red-700 dark:text-red-300 flex items-start gap-2 leading-relaxed text-left"
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{emailError}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* CHANNEL 2: OPTIONAL FIREBASE PHONE AUTH SMS 6-DIGIT CODE */}
+              {activeChannel === 'sms' && (
+                <div data-testid="sms-verification-panel" className="space-y-3.5">
+                  {detectingNumbers ? (
+                    <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-5 flex flex-col items-center gap-2.5 text-center">
+                      <RefreshCw className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin" />
+                      <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                        Detecting mobile numbers linked to {approvalGate.email}…
                       </p>
                     </div>
-                  </>
-                )}
-              </div>
+                  ) : (
+                    <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-4 text-left space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+                          <Smartphone className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                          <span>
+                            {!isShowingManualPhone && detectedNumbers.length >= 2
+                              ? `Select Registered Mobile (${detectedNumbers.length})`
+                              : !isShowingManualPhone && detectedNumbers.length === 1
+                                ? 'Detected Mobile Number'
+                                : 'Enter Mobile Number for SMS'}
+                          </span>
+                        </div>
+                        {channelCooldowns.sms > 0 && (
+                          <span
+                            data-testid="sms-cooldown-badge"
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25"
+                          >
+                            <Clock className="w-3 h-3" />
+                            {formatCountdownTimer(channelCooldowns.sms)}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Case A: 2+ detected numbers -> Liquid Glass Dropdown */}
+                      {!isShowingManualPhone && detectedNumbers.length >= 2 && (
+                        <div className="space-y-2">
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                            Multiple mobile numbers were detected for your email. Choose which
+                            number should receive your Firebase 6-digit SMS code:
+                          </p>
+                          <LiquidSelect
+                            value={selectedDetectedNumber?.id || ''}
+                            onChange={(val) => {
+                              setSelectedNumberId(val);
+                              setSmsError(null);
+                              setSmsErrorCode(null);
+                            }}
+                            options={dropdownOptions}
+                            ariaLabel="Select detected mobile number for SMS"
+                            placeholder="Select mobile number…"
+                            className="w-full"
+                            minMenuWidth={280}
+                          />
+                        </div>
+                      )}
+
+                      {/* Case B: Exactly 1 detected number -> Auto-selected pill */}
+                      {!isShowingManualPhone &&
+                        detectedNumbers.length === 1 &&
+                        selectedDetectedNumber && (
+                          <div className="rounded-2xl px-3.5 py-2.5 bg-sky-500/10 border border-sky-500/25 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <Smartphone className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                              <div className="min-w-0">
+                                <p className="text-xs font-mono-num font-semibold text-slate-900 dark:text-white truncate">
+                                  {selectedDetectedNumber.maskedNumber}
+                                </p>
+                                <p className="text-[10.5px] text-slate-600 dark:text-slate-300 truncate">
+                                  {selectedDetectedNumber.sourceLabel}
+                                </p>
+                              </div>
+                            </div>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-800 dark:text-sky-200 shrink-0">
+                              Auto-Selected
+                            </span>
+                          </div>
+                        )}
+
+                      {/* Case C: 0 detected numbers or manual entry */}
+                      {isShowingManualPhone && (
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                            Enter your mobile number in international format to receive a real
+                            6-digit SMS code via Firebase Phone Auth.
+                          </p>
+                          <input
+                            type="tel"
+                            value={manualPhoneInput}
+                            onChange={(e) => {
+                              setManualPhoneInput(e.target.value);
+                              setSmsError(null);
+                              setSmsErrorCode(null);
+                            }}
+                            placeholder="+94 77 123 4567"
+                            aria-label="Mobile number with country code"
+                            className="liquid-input w-full px-3.5 py-2.5 rounded-2xl text-sm font-mono-num"
+                          />
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        data-testid="send-sms-otp-btn"
+                        disabled={
+                          smsSending ||
+                          channelCooldowns.sms > 0 ||
+                          (isShowingManualPhone && !manualPhoneInput.trim())
+                        }
+                        onClick={() => void handleSendSmsCode()}
+                        className="liquid-btn-primary w-full h-10 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
+                      >
+                        <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{smsSendButtonLabel}</span>
+                      </button>
+
+                      {detectedNumbers.length > 0 && (
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUseManualPhone((prev) => !prev);
+                              setSmsError(null);
+                              setSmsErrorCode(null);
+                            }}
+                            className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+                          >
+                            {isShowingManualPhone
+                              ? 'Use detected mobile number'
+                              : 'Use a different mobile number'}
+                          </button>
+                        </div>
+                      )}
+
+                      {channelCooldowns.sms > 0 && (
+                        <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-sky-600 dark:bg-sky-400 transition-[width] duration-1000 ease-linear"
+                            style={{
+                              width: `${Math.max(
+                                2,
+                                Math.min(
+                                  100,
+                                  Math.round(
+                                    (channelCooldowns.sms /
+                                      Math.max(1, channelCooldownTotals.sms)) *
+                                      100
+                                  )
+                                )
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 6-box segmented OTP entry after SMS is dispatched */}
+                  {smsSession && (
+                    <form onSubmit={handleVerifySmsCode} className="space-y-3">
+                      <LiquidOtpInput
+                        value={smsOtpCode}
+                        onChange={setSmsOtpCode}
+                        disabled={smsVerifying}
+                        ariaLabelPrefix="SMS verification code digit"
+                        testIdPrefix="sms-otp-digit"
+                      />
+                      <button
+                        type="submit"
+                        data-testid="verify-sms-otp-btn"
+                        disabled={smsVerifying || smsOtpCode.length !== 6}
+                        className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        {smsVerifying ? 'Verifying SMS Code…' : 'Verify SMS Code & Continue'}
+                      </button>
+                    </form>
+                  )}
+
+                  {smsInfo && (
+                    <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200 flex items-start gap-2 leading-relaxed text-left">
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{smsInfo}</span>
+                    </div>
+                  )}
+
+                  {smsError && (
+                    <div
+                      role="alert"
+                      className="rounded-2xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs text-red-700 dark:text-red-300 space-y-2.5 leading-relaxed text-left"
+                    >
+                      <div className="flex items-start gap-2">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{smsError}</span>
+                      </div>
+                      {showSwitchToEmailCta && (
+                        <button
+                          type="button"
+                          data-testid="switch-to-email-fallback-btn"
+                          onClick={handleSwitchToEmailChannel}
+                          className="liquid-btn-ghost w-full py-2 px-3 rounded-xl text-xs font-semibold text-sky-800 dark:text-sky-200 border border-sky-500/25 flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                          <span>Switch to Email Verification</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Visible (never display:none / hidden) invisible-reCAPTCHA mount container for Firebase Phone Auth */}
+              <div id={SMS_RECAPTCHA_CONTAINER_ID} className="min-h-[1px]" />
+
+              <button
+                type="button"
+                onClick={() => void approvalGate.onSignOut()}
+                className="liquid-btn-ghost w-full h-10 px-3.5 rounded-2xl text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out &amp; Use Another Account</span>
+              </button>
             </div>
+          )}
 
-            <button
-              type="button"
-              onClick={() => void approvalGate.onSignOut()}
-              className="liquid-btn-ghost w-full h-11 rounded-2xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              <span>Sign Out &amp; Use Another Account</span>
-            </button>
-          </div>
-        )}
+          {/* Step 2: Waiting for Existing-User Approval / Blocked & Revoked Card */}
+          {approvalGate && approvalGate.step !== 'email_otp' && (
+            <div className="mt-6 space-y-4">
+              <div
+                className={`rounded-2xl p-4 space-y-2.5 text-left border ${
+                  approvalGate.step === 'blocked' || approvalGate.step === 'declined'
+                    ? 'bg-red-500/[0.07] dark:bg-red-950/30 border-red-500/25'
+                    : 'bg-white/55 dark:bg-slate-900/45 border-white/75 dark:border-sky-200/15'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                    {approvalGate.email}
+                  </span>
+                  {approvalGate.step === 'waiting_approval' ? (
+                    <span
+                      title={
+                        formatVerificationChannelBadge(
+                          approvalGate.verificationChannel,
+                          approvalGate.maskedDestination
+                        ).detail || undefined
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 shrink-0"
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      {
+                        formatVerificationChannelBadge(
+                          approvalGate.verificationChannel,
+                          approvalGate.maskedDestination
+                        ).label
+                      }
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-red-500/15 text-red-700 dark:text-red-300 border border-red-500/25 shrink-0">
+                      <Ban className="w-3 h-3" />
+                      Blocked
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300">
+                  {approvalGate.step === 'waiting_approval' ? (
+                    <>
+                      <Clock className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5 animate-pulse" />
+                      <span>
+                        Listening live for owner approval… Your workspace will unlock automatically
+                        the moment any designated owner approves your request.
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Ban className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <p className="text-red-800 dark:text-red-200 font-medium">
+                          {approvalGate.blockedReason ||
+                            'Your access request was declined and this account has been blocked.'}
+                        </p>
+                        {(approvalGate.blockedBy || approvalGate.blockedAt) && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {approvalGate.blockedBy ? `Reviewed by ${approvalGate.blockedBy}` : ''}
+                            {approvalGate.blockedBy && approvalGate.blockedAt ? ' · ' : ''}
+                            {approvalGate.blockedAt
+                              ? new Date(approvalGate.blockedAt).toLocaleString()
+                              : ''}
+                          </p>
+                        )}
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                          Only an approved workspace owner can unblock this account from the Access
+                          Approval Center.
+                        </p>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
 
-        {/* Standard Sign-In / Sign-Up Form */}
-        {!approvalGate && (
-          <>
-            <form onSubmit={handleEmailSubmit} className="mt-6 space-y-3">
-              {mode === 'signup' && (
+              <button
+                type="button"
+                onClick={() => void approvalGate.onSignOut()}
+                className="liquid-btn-ghost w-full h-11 rounded-2xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>Sign Out &amp; Use Another Account</span>
+              </button>
+            </div>
+          )}
+
+          {/* Standard Sign-In / Sign-Up Form */}
+          {!approvalGate && (
+            <>
+              <form onSubmit={handleEmailSubmit} className="mt-6 space-y-3">
+                {mode === 'signup' && (
+                  <div className="relative">
+                    <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder="Full Name / Business Contact"
+                      aria-label="Full Name"
+                      className="liquid-input w-full pl-10 pr-3.5 py-2.5 rounded-2xl text-sm"
+                    />
+                  </div>
+                )}
                 <div className="relative">
-                  <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
-                    type="text"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Full Name / Business Contact"
-                    aria-label="Full Name"
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="Work Email Address"
+                    aria-label="Work Email Address"
                     className="liquid-input w-full pl-10 pr-3.5 py-2.5 rounded-2xl text-sm"
                   />
                 </div>
-              )}
-              <div className="relative">
-                <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="Work Email Address"
-                  aria-label="Work Email Address"
-                  className="liquid-input w-full pl-10 pr-3.5 py-2.5 rounded-2xl text-sm"
-                />
-              </div>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={mode === 'signin' ? 'Password' : 'Create Password (min 6 chars)'}
-                  aria-label="Password"
-                  className="liquid-input w-full pl-10 pr-3.5 py-2.5 rounded-2xl text-sm"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={loading}
-                className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold cursor-pointer disabled:opacity-60"
-              >
-                {loading
-                  ? 'Authenticating…'
-                  : mode === 'signin'
-                    ? 'Sign In with Email'
-                    : 'Create Account with Email'}
-              </button>
-            </form>
-
-            <div className="my-4 flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
-              <div className="flex-1 h-px bg-slate-900/10 dark:bg-white/10" />
-              <span>OR</span>
-              <div className="flex-1 h-px bg-slate-900/10 dark:bg-white/10" />
-            </div>
-
-            <div className="space-y-3">
-              {/* Official Google One-Click Sign-In / Sign-Up Button */}
-              <button
-                type="button"
-                onClick={handleGoogle}
-                disabled={loading}
-                className="w-full h-11 px-5 rounded-2xl bg-white hover:bg-slate-50 active:scale-[0.99] text-slate-800 border border-slate-300/90 shadow-sm hover:shadow-md transition-all flex items-center justify-center gap-3 font-medium text-sm cursor-pointer disabled:opacity-60"
-              >
-                <svg
-                  version="1.1"
-                  xmlns="http://www.w3.org/2000/svg"
-                  viewBox="0 0 48 48"
-                  className="w-5 h-5 shrink-0"
-                  aria-hidden="true"
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={mode === 'signin' ? 'Password' : 'Create Password (min 6 chars)'}
+                    aria-label="Password"
+                    className="liquid-input w-full pl-10 pr-3.5 py-2.5 rounded-2xl text-sm"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold cursor-pointer disabled:opacity-60"
                 >
-                  <path
-                    fill="#EA4335"
-                    d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                  />
-                  <path
-                    fill="#4285F4"
-                    d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                  />
-                  <path fill="none" d="M0 0h48v48H0z" />
-                </svg>
-                <span>
                   {loading
-                    ? 'Connecting Google Account…'
+                    ? 'Authenticating…'
                     : mode === 'signin'
-                      ? 'Sign in with Google'
-                      : 'Sign up with Google'}
-                </span>
-              </button>
+                      ? 'Sign In with Email'
+                      : 'Create Account with Email'}
+                </button>
+              </form>
 
-              <button
-                type="button"
-                onClick={onContinueLocal}
-                className="w-full h-11 px-5 rounded-2xl liquid-btn-ghost text-sm font-medium flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                <span>Open Clean Local Workspace</span>
-                <ArrowRight className="w-4 h-4 opacity-70" />
-              </button>
-            </div>
-
-            {infoNotice && (
-              <div className="mt-4 rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200 leading-relaxed">
-                {infoNotice}
+              <div className="my-4 flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="flex-1 h-px bg-slate-900/10 dark:bg-white/10" />
+                <span>OR</span>
+                <div className="flex-1 h-px bg-slate-900/10 dark:bg-white/10" />
               </div>
-            )}
 
-            {error && (
-              <div
-                role="alert"
-                className="mt-4 rounded-2xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs text-red-700 dark:text-red-300 flex items-start gap-2.5 leading-relaxed"
-              >
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{error}</span>
+              <div className="space-y-3">
+                {/* Official Google One-Click Sign-In / Sign-Up Button */}
+                <button
+                  type="button"
+                  onClick={handleGoogle}
+                  disabled={loading}
+                  className="w-full h-11 px-5 rounded-2xl bg-white hover:bg-slate-50 active:scale-[0.99] text-slate-800 border border-slate-300/90 shadow-sm hover:shadow-md transition-all flex items-center justify-center gap-3 font-medium text-sm cursor-pointer disabled:opacity-60"
+                >
+                  <svg
+                    version="1.1"
+                    xmlns="http://www.w3.org/2000/svg"
+                    viewBox="0 0 48 48"
+                    className="w-5 h-5 shrink-0"
+                    aria-hidden="true"
+                  >
+                    <path
+                      fill="#EA4335"
+                      d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                    />
+                    <path
+                      fill="#4285F4"
+                      d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                    />
+                    <path fill="none" d="M0 0h48v48H0z" />
+                  </svg>
+                  <span>
+                    {loading
+                      ? 'Connecting Google Account…'
+                      : mode === 'signin'
+                        ? 'Sign in with Google'
+                        : 'Sign up with Google'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onContinueLocal}
+                  className="w-full h-11 px-5 rounded-2xl liquid-btn-ghost text-sm font-medium flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                  <span>Open Clean Local Workspace</span>
+                  <ArrowRight className="w-4 h-4 opacity-70" />
+                </button>
               </div>
-            )}
-          </>
-        )}
 
-        <div className="mt-6 pt-4 border-t border-slate-900/10 dark:border-sky-200/15 flex items-start gap-3 text-xs text-slate-600 dark:text-slate-400">
-          <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
-          <p>
-            {approvalGate?.step === 'blocked' || approvalGate?.step === 'declined'
-              ? 'Declined accounts are automatically blocked and all pending workspace access is revoked.'
-              : approvalGate
-                ? 'This verification and owner approval check happens only once per new account — approved members enter directly on every future sign-in.'
-                : 'New accounts verify their email once and await one-time owner approval. Approved accounts enter directly and remember your session automatically.'}
-          </p>
-        </div>
-      </motion.div>
+              {infoNotice && (
+                <div className="mt-4 rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200 leading-relaxed">
+                  {infoNotice}
+                </div>
+              )}
+
+              {error && (
+                <div
+                  role="alert"
+                  className="mt-4 rounded-2xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs text-red-700 dark:text-red-300 flex items-start gap-2.5 leading-relaxed"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{error}</span>
+                </div>
+              )}
+            </>
+          )}
+
+          <div className="mt-6 pt-4 border-t border-slate-900/10 dark:border-sky-200/15 flex items-start gap-3 text-xs text-slate-600 dark:text-slate-400">
+            <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+            <p>
+              {approvalGate?.step === 'blocked' || approvalGate?.step === 'declined'
+                ? 'Declined accounts are automatically blocked and all pending workspace access is revoked.'
+                : approvalGate
+                  ? 'This one-time verification and owner approval check happens only once per new account — approved members enter directly on every future sign-in.'
+                  : 'New accounts verify once via Email or optional SMS and await one-time owner approval. Approved accounts enter directly and remember your session automatically.'}
+            </p>
+          </div>
+        </motion.div>
       </AnimatePresence>
     </div>
   );

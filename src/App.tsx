@@ -75,6 +75,7 @@ import {
   deleteAssetFromFirestore,
   deleteCustomerFromFirestore,
   deleteEmailTemplateFromFirestore,
+  deletePhoneDirectoryEntry,
   deletePresetFromFirestore,
   deleteQuotationFromFirestore,
   enqueueOfflineMutation,
@@ -86,6 +87,7 @@ import {
   removeBlockedUserAccount,
   revokePublicQuoteSnapshot,
   saveLocalWorkspace,
+  savePhoneDirectoryEntry,
   saveProfileToFirestore,
   submitAccessRequest,
   subscribeActiveUserApprovalStatus,
@@ -93,6 +95,7 @@ import {
   subscribeApprovedUsers,
   subscribeBlockedUsers,
   subscribePendingAccessRequests,
+  subscribePhoneDirectory,
   subscribeUserApprovalGate,
   updateApprovedUserRole,
   upsertAssetToFirestore,
@@ -113,6 +116,7 @@ import {
   type ApprovedUserRecord,
   type BlockedUserRecord,
   type FirebaseAuthActionLinkState,
+  type PhoneDirectoryRecord,
   type RequestSecurityDetails,
   type VerificationChannel,
 } from './utils/accessApproval';
@@ -611,6 +615,7 @@ function WingsAppContent() {
   const [approvedUsers, setApprovedUsers] = useState<ApprovedUserRecord[]>([]);
   const [approvedUsersLoaded, setApprovedUsersLoaded] = useState<boolean>(false);
   const [blockedUsers, setBlockedUsers] = useState<BlockedUserRecord[]>([]);
+  const [phoneDirectory, setPhoneDirectory] = useState<PhoneDirectoryRecord[]>([]);
   const [bannerReviewingUid, setBannerReviewingUid] = useState<string | null>(null);
   const [approvalModalOpen, setApprovalModalOpen] = useState<boolean>(false);
   const [focusApprovalUid, setFocusApprovalUid] = useState<string | null>(
@@ -1018,6 +1023,7 @@ function WingsAppContent() {
     if (!isAuthenticated || publicShareId || !isCurrentUserOwner) {
       setPendingAccessRequests([]);
       setBlockedUsers([]);
+      setPhoneDirectory([]);
       return;
     }
     const unsubPending = subscribePendingAccessRequests((list) => {
@@ -1026,11 +1032,35 @@ function WingsAppContent() {
     const unsubBlocked = subscribeBlockedUsers((list) => {
       setBlockedUsers(list);
     });
+    const unsubPhoneDir = subscribePhoneDirectory((list) => {
+      setPhoneDirectory(list);
+    });
     return () => {
       unsubPending();
       unsubBlocked();
+      unsubPhoneDir();
     };
   }, [isAuthenticated, isCurrentUserOwner, publicShareId]);
+
+  const handleSavePhoneDirectoryEntry = useCallback(
+    async (entryEmail: string, phoneNumbers: string[]) => {
+      await savePhoneDirectoryEntry(
+        entryEmail,
+        phoneNumbers,
+        profile.email || profile.displayName || 'Workspace Owner'
+      );
+      notify(`Saved mobile numbers for ${entryEmail.trim().toLowerCase()}`);
+    },
+    [notify, profile.displayName, profile.email]
+  );
+
+  const handleDeletePhoneDirectoryEntry = useCallback(
+    async (entryEmail: string) => {
+      await deletePhoneDirectoryEntry(entryEmail);
+      notify(`Removed mobile directory entry for ${entryEmail.trim().toLowerCase()}`);
+    },
+    [notify]
+  );
 
   // Auto-open Liquid Glass Multi-Owner Approval Modal when an owner arrives via ?review_access=<uid> deep link
   useEffect(() => {
@@ -2674,7 +2704,8 @@ function WingsAppContent() {
                                   status: 'pending',
                                   emailOtpVerified: true,
                                   requestedAt: new Date().toISOString(),
-                                  verificationChannel: channelMeta?.verificationChannel || 'email',
+                                  verificationChannel:
+                                    channelMeta?.verificationChannel || 'email',
                                   maskedDestination: channelMeta?.maskedDestination,
                                   securityDetails,
                                 },
@@ -2937,6 +2968,9 @@ function WingsAppContent() {
             onRemoveApprovedUser={handleRemoveApprovedUser}
             onBlockApprovedUser={handleBlockApprovedUser}
             onUnblockUser={handleUnblockUser}
+            phoneDirectory={phoneDirectory}
+            onSavePhoneDirectoryEntry={handleSavePhoneDirectoryEntry}
+            onDeletePhoneDirectoryEntry={handleDeletePhoneDirectoryEntry}
           />
         );
     }

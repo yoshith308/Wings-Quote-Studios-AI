@@ -436,46 +436,30 @@ test('verifyChallengeTokenFallback blocks replay of consumed tokens and enforces
   }
 });
 
-test('Channel-bound HMAC tokens enforce phone_call and whatsapp channel isolation and revokeAllForUid', () => {
+test('Channel-bound HMAC tokens enforce email and sms channel isolation and revokeAllForUid', () => {
   const store = new EmailOtpStore();
   const coldInstance = new EmailOtpStore();
   const t0 = 1_750_700_000_000;
   const secret = 'channel-bound-test-secret';
 
-  const voiceIssued = store.issue('uid_ch_1:phone_call', 'buyer@wings.lk', t0, () => '482915');
-  assert.equal(voiceIssued.ok, true);
-  if (!voiceIssued.ok) return;
+  const smsIssued = store.issue('uid_ch_1:sms', 'buyer@wings.lk', t0, () => '482915');
+  assert.equal(smsIssued.ok, true);
+  if (!smsIssued.ok) return;
 
-  const voiceToken = createOtpChallengeToken({
+  const smsToken = createOtpChallengeToken({
     uid: 'uid_ch_1',
     email: 'buyer@wings.lk',
-    codeHash: voiceIssued.codeHash,
-    salt: voiceIssued.salt,
-    expiresAt: voiceIssued.expiresAt,
+    codeHash: smsIssued.codeHash,
+    salt: smsIssued.salt,
+    expiresAt: smsIssued.expiresAt,
     secret,
-    channel: 'phone_call',
+    channel: 'sms',
     maskedDestination: '+94 •••• 4567',
   });
 
-  // Attempting to replay a phone_call token on whatsapp MUST fail with 403
-  const crossChannelWhatsApp = verifyOtpChallengeToken({
-    token: voiceToken,
-    uid: 'uid_ch_1',
-    email: 'buyer@wings.lk',
-    candidateCode: '482915',
-    secret,
-    expectedChannel: 'whatsapp',
-    nowMs: t0 + 10_000,
-  });
-  assert.equal(crossChannelWhatsApp.ok, false);
-  if (!crossChannelWhatsApp.ok) {
-    assert.equal(crossChannelWhatsApp.status, 403);
-    assert.match(crossChannelWhatsApp.error, /different verification channel/i);
-  }
-
-  // Attempting to replay a phone_call token on email MUST also fail with 403
+  // Attempting to replay an sms token on email MUST fail with 403
   const crossChannelEmail = verifyOtpChallengeToken({
-    token: voiceToken,
+    token: smsToken,
     uid: 'uid_ch_1',
     email: 'buyer@wings.lk',
     candidateCode: '482915',
@@ -486,48 +470,49 @@ test('Channel-bound HMAC tokens enforce phone_call and whatsapp channel isolatio
   assert.equal(crossChannelEmail.ok, false);
   if (!crossChannelEmail.ok) {
     assert.equal(crossChannelEmail.status, 403);
+    assert.match(crossChannelEmail.error, /different verification channel/i);
   }
 
-  // Verifying with the matching phone_call channel succeeds once and rejects replay
-  const validVoice = coldInstance.verifyChallengeTokenFallback({
-    token: voiceToken,
+  // Verifying with the matching sms channel succeeds once and rejects replay
+  const validSms = coldInstance.verifyChallengeTokenFallback({
+    token: smsToken,
     uid: 'uid_ch_1',
     email: 'buyer@wings.lk',
     candidateCode: '482915',
     secret,
-    expectedChannel: 'phone_call',
+    expectedChannel: 'sms',
     nowMs: t0 + 12_000,
   });
-  assert.equal(validVoice.ok, true);
+  assert.equal(validSms.ok, true);
 
-  const replayedVoice = coldInstance.verifyChallengeTokenFallback({
-    token: voiceToken,
+  const replayedSms = coldInstance.verifyChallengeTokenFallback({
+    token: smsToken,
     uid: 'uid_ch_1',
     email: 'buyer@wings.lk',
     candidateCode: '482915',
     secret,
-    expectedChannel: 'phone_call',
+    expectedChannel: 'sms',
     nowMs: t0 + 13_000,
   });
-  assert.equal(replayedVoice.ok, false);
+  assert.equal(replayedSms.ok, false);
 
-  // WhatsApp channel issue & cooldown + revokeAllForUid
-  const waIssued = store.issue('uid_ch_1:whatsapp', 'buyer@wings.lk', t0, () => '903417');
-  assert.equal(waIssued.ok, true);
+  // Email channel issue & revokeAllForUid clears both email and sms keys
+  const emailIssued = store.issue('uid_ch_1:email', 'buyer@wings.lk', t0, () => '903417');
+  assert.equal(emailIssued.ok, true);
   store.revokeAllForUid('uid_ch_1');
-  assert.equal(store.getRecordForDebug('uid_ch_1:phone_call'), undefined);
-  assert.equal(store.getRecordForDebug('uid_ch_1:whatsapp'), undefined);
+  assert.equal(store.getRecordForDebug('uid_ch_1:sms'), undefined);
+  assert.equal(store.getRecordForDebug('uid_ch_1:email'), undefined);
 
-  // Owner alert email includes verified channel badge and masked destination
+  // Owner alert email includes verified SMS channel badge and masked destination
   const alert = buildOwnerApprovalAlertMessage({
     requesterUid: 'uid_ch_1',
     requesterName: 'Kasun Perera',
     requesterEmail: 'buyer@wings.lk',
-    verificationChannel: 'whatsapp',
+    verificationChannel: 'sms',
     maskedDestination: '+94 •••• 4567',
   });
-  assert.match(alert.text, /Verified via WhatsApp \(\+94 •••• 4567\)/);
-  assert.match(alert.html, /Verified via WhatsApp/);
+  assert.match(alert.text, /Verified via SMS \(\+94 •••• 4567\)/);
+  assert.match(alert.html, /Verified via SMS/);
 });
 
 test('markChallengeTokenConsumed prevents replaying an in-memory-verified OTP through stateless fallback', () => {
@@ -535,7 +520,7 @@ test('markChallengeTokenConsumed prevents replaying an in-memory-verified OTP th
   const t0 = 1_750_900_000_000;
   const secret = 'test-signing-secret-inmem-replay';
 
-  const issued = store.issue('uid_inmem_1:whatsapp', 'client@wings.lk', t0, () => '619482');
+  const issued = store.issue('uid_inmem_1', 'client@wings.lk', t0, () => '619482');
   assert.equal(issued.ok, true);
   if (!issued.ok) return;
 
@@ -546,12 +531,12 @@ test('markChallengeTokenConsumed prevents replaying an in-memory-verified OTP th
     salt: issued.salt,
     expiresAt: issued.expiresAt,
     secret,
-    channel: 'whatsapp',
-    maskedDestination: '+94 •••• 9012',
+    channel: 'email',
+    maskedDestination: 'cl***@wings.lk',
   });
 
   // In-memory verification succeeds and marks challengeToken consumed
-  const inMemRes = store.verify('uid_inmem_1:whatsapp', '619482', t0 + 5_000);
+  const inMemRes = store.verify('uid_inmem_1', '619482', t0 + 5_000);
   assert.equal(inMemRes.ok, true);
   store.markChallengeTokenConsumed(token, t0 + 5_000);
 
@@ -562,7 +547,7 @@ test('markChallengeTokenConsumed prevents replaying an in-memory-verified OTP th
     email: 'client@wings.lk',
     candidateCode: '619482',
     secret,
-    expectedChannel: 'whatsapp',
+    expectedChannel: 'email',
     nowMs: t0 + 6_000,
   });
   assert.equal(replayRes.ok, false);
@@ -578,12 +563,12 @@ test('markChallengeTokenConsumed prevents replaying an in-memory-verified OTP th
     email: 'client@wings.lk',
     candidateCode: '619482',
     secret,
-    expectedChannel: 'whatsapp',
+    expectedChannel: 'email',
     nowMs: t0 + 7_000,
   });
   assert.equal(coldRes.ok, true);
   if (coldRes.ok) {
-    assert.equal(coldRes.maskedDestination, '+94 •••• 9012');
+    assert.equal(coldRes.maskedDestination, 'cl***@wings.lk');
   }
 });
 

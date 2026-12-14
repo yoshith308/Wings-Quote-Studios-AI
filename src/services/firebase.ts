@@ -20,10 +20,8 @@ import {
   PhoneAuthProvider,
   PhoneMultiFactorGenerator,
   RecaptchaVerifier,
-  linkWithPhoneNumber,
   updatePhoneNumber,
   getMultiFactorResolver,
-  type ConfirmationResult,
   type MultiFactorError,
   type MultiFactorInfo,
   type MultiFactorResolver,
@@ -1036,114 +1034,65 @@ export async function verifyFirebaseEmailActionCode(oobCode: string): Promise<{
 }
 
 export interface StandaloneSmsSession {
-  mode: 'link' | 'update';
+  verificationId: string;
   phoneNumber: string;
-  maskedPhone: string;
-  confirmationResult?: ConfirmationResult;
-  verificationId?: string;
+  maskedPhoneNumber: string;
 }
 
 /**
- * Starts Step 1 SMS 2-Step Verification using the existing Firebase project config (zero new secrets).
- * Uses invisible reCAPTCHA + Firebase Phone Auth (`linkWithPhoneNumber`, or `PhoneAuthProvider.verifyPhoneNumber`
- * if a phone number is already linked to the account).
+ * Starts a real 6-digit SMS verification via Firebase Phone Auth (`PhoneAuthProvider`) using an
+ * invisible `RecaptchaVerifier`. Requires zero extra environment variables or secrets.
  */
 export async function startStandaloneSmsVerification(
-  rawPhoneNumber: string,
+  phoneNumber: string,
   recaptchaContainerId: string
 ): Promise<StandaloneSmsSession> {
   const user = auth.currentUser;
   if (!user) {
-    throw new Error('Please sign in before verifying your mobile number.');
+    throw new FirebaseAuthActionError(
+      'Please sign in before requesting an SMS verification code.',
+      'auth/user-token-expired'
+    );
   }
-  const normalizedPhone = normalizeInternationalPhone(rawPhoneNumber);
-  const validationError = validateInternationalPhone(normalizedPhone);
-  if (validationError) {
-    throw new Error(validationError);
+  const normalizedPhone = normalizeInternationalPhone(phoneNumber);
+  const phoneErr = validateInternationalPhone(normalizedPhone);
+  if (phoneErr) {
+    throw new FirebaseAuthActionError(phoneErr, 'auth/invalid-phone-number');
   }
 
-  clearMfaRecaptcha();
-  const verifier = createInvisibleRecaptchaVerifier(recaptchaContainerId);
   try {
-    await verifier.render();
-    const alreadyHasPhone = Boolean(user.phoneNumber);
-    if (!alreadyHasPhone) {
-      const confirmationResult = await linkWithPhoneNumber(user, normalizedPhone, verifier);
-      return {
-        mode: 'link',
-        phoneNumber: normalizedPhone,
-        maskedPhone: maskPhoneNumber(normalizedPhone),
-        confirmationResult,
-      };
-    }
+    const verifier = createInvisibleRecaptchaVerifier(recaptchaContainerId);
     const provider = new PhoneAuthProvider(auth);
     const verificationId = await provider.verifyPhoneNumber(normalizedPhone, verifier);
     return {
-      mode: 'update',
-      phoneNumber: normalizedPhone,
-      maskedPhone: maskPhoneNumber(normalizedPhone),
       verificationId,
+      phoneNumber: normalizedPhone,
+      maskedPhoneNumber: maskPhoneNumber(normalizedPhone),
     };
   } catch (error) {
-    clearMfaRecaptcha();
+    clearMfaRecaptcha(recaptchaContainerId);
     const code = getFirebaseErrorCode(error);
-    if (code === 'auth/provider-already-linked') {
-      const retryVerifier = createInvisibleRecaptchaVerifier(recaptchaContainerId);
-      try {
-        await retryVerifier.render();
-        const provider = new PhoneAuthProvider(auth);
-        const verificationId = await provider.verifyPhoneNumber(normalizedPhone, retryVerifier);
-        return {
-          mode: 'update',
-          phoneNumber: normalizedPhone,
-          maskedPhone: maskPhoneNumber(normalizedPhone),
-          verificationId,
-        };
-      } catch (retryErr) {
-        clearMfaRecaptcha();
-        const retryCode = getFirebaseErrorCode(retryErr);
-        if (retryCode === 'auth/requires-recent-login') {
-          throw new FirebaseAuthActionError(
-            'For security, SMS verification requires a recent sign-in. Sign out and sign back in to use SMS, or switch immediately to Email, Phone Call, or WhatsApp verification.',
-            retryCode
-          );
-        }
-        if (retryCode === 'auth/too-many-requests') {
-          throw new FirebaseAuthActionError(
-            'Too many SMS verification requests were sent recently. Wait 60 seconds before retrying SMS, or switch immediately to Email, Phone Call, or WhatsApp verification.',
-            retryCode
-          );
-        }
-        throw new FirebaseAuthActionError(formatFirebaseAuthError(retryErr, 'mfa'), retryCode);
-      }
+    if (code === 'auth/operation-not-allowed') {
+      throw new FirebaseAuthActionError(
+        'Phone / SMS verification is not enabled on this Firebase project yet. Enable Phone sign-in under Firebase Console → Authentication → Sign-in method, or switch to Email Verification below.',
+        code
+      );
     }
     if (code === 'auth/requires-recent-login') {
       throw new FirebaseAuthActionError(
-        'For security, SMS verification requires a recent sign-in. Sign out and sign back in to use SMS, or switch immediately to Email, Phone Call, or WhatsApp verification.',
+        'Your session needs a fresh sign-in before verifying a new SMS mobile number. Sign out and sign back in, or switch to Email Verification below.',
         code
       );
     }
     if (code === 'auth/too-many-requests') {
       throw new FirebaseAuthActionError(
-        'Too many SMS verification requests were sent recently. Wait 60 seconds before retrying SMS, or switch immediately to Email, Phone Call, or WhatsApp verification.',
+        'Too many SMS verification attempts right now. Wait a moment before retrying, or switch to Email Verification below.',
         code
       );
     }
-    if (code === 'auth/operation-not-allowed') {
+    if (code === 'auth/captcha-check-failed') {
       throw new FirebaseAuthActionError(
-        'SMS Phone Sign-In is not enabled in Firebase Console yet. Switch to Email, Phone Call, or WhatsApp verification below, or enable Phone sign-in in Firebase Console.',
-        code
-      );
-    }
-    if (code === 'auth/credential-already-in-use' || code === 'auth/account-exists-with-different-credential') {
-      throw new FirebaseAuthActionError(
-        'This phone number is already linked to another account. Use a different mobile number or switch to Email, Phone Call, or WhatsApp verification.',
-        code
-      );
-    }
-    if (code === 'auth/unauthorized-domain' || code === 'auth/captcha-check-failed') {
-      throw new FirebaseAuthActionError(
-        'Firebase SMS reCAPTCHA is not authorized on this preview domain yet. Use Email, Phone Call, or WhatsApp verification instead.',
+        'reCAPTCHA security verification could not complete. Retry sending the SMS code, or switch to Email Verification below.',
         code
       );
     }
@@ -1152,63 +1101,57 @@ export async function startStandaloneSmsVerification(
 }
 
 /**
- * Confirms the 6-digit SMS verification code and refreshes the Firebase ID token so the backend
- * sees the verified `phoneNumber` authoritatively on Firebase `accounts:lookup`.
+ * Confirms a 6-digit Firebase Phone Auth SMS code, binds the verified phone number onto the
+ * current Firebase account via `updatePhoneNumber`, and force-refreshes the ID token so the
+ * server can authoritatively verify `phoneNumber` via Firebase `accounts:lookup`.
  */
 export async function confirmStandaloneSmsVerification(
-  session: StandaloneSmsSession,
-  rawCode: string
-): Promise<{ phoneNumber: string; freshIdToken: string | null }> {
+  verificationId: string,
+  verificationCode: string
+): Promise<{ phoneNumber: string; maskedPhoneNumber: string; freshIdToken: string | null }> {
   const user = auth.currentUser;
   if (!user) {
-    throw new Error('Session expired. Please sign in again.');
+    throw new FirebaseAuthActionError(
+      'Your session expired. Please sign in again to finish verification.',
+      'auth/user-token-expired'
+    );
   }
-  const cleanCode = sanitizeSmsOtpCode(rawCode);
-  const codeError = validateSmsOtpCode(cleanCode);
-  if (codeError) {
-    throw new Error(codeError);
+  const codeErr = validateSmsOtpCode(verificationCode);
+  if (codeErr) {
+    throw new FirebaseAuthActionError(codeErr, 'auth/invalid-verification-code');
   }
+  const cleanedCode = sanitizeSmsOtpCode(verificationCode);
 
   try {
-    if (session.mode === 'link' && session.confirmationResult) {
-      await session.confirmationResult.confirm(cleanCode);
-    } else if (session.verificationId) {
-      const cred = PhoneAuthProvider.credential(session.verificationId, cleanCode);
-      await updatePhoneNumber(user, cred);
-    } else {
-      throw new Error('SMS verification session expired. Please request a fresh SMS code.');
-    }
-    clearMfaRecaptcha();
+    const cred = PhoneAuthProvider.credential(verificationId, cleanedCode);
+    await updatePhoneNumber(user, cred);
     await user.reload().catch(() => {});
-    const freshUser = auth.currentUser || user;
-    const freshIdToken = await freshUser.getIdToken(true).catch(() => null);
+    const refreshedUser = auth.currentUser || user;
+    const freshIdToken = await refreshedUser.getIdToken(true).catch(() => null);
+    clearMfaRecaptcha();
+    const verifiedPhone = normalizeInternationalPhone(refreshedUser.phoneNumber || '');
     return {
-      phoneNumber: freshUser.phoneNumber || session.phoneNumber,
+      phoneNumber: verifiedPhone,
+      maskedPhoneNumber: maskPhoneNumber(verifiedPhone),
       freshIdToken,
     };
   } catch (error) {
     const code = getFirebaseErrorCode(error);
     if (code === 'auth/requires-recent-login') {
       throw new FirebaseAuthActionError(
-        'For security, confirming SMS verification requires a recent sign-in. Sign out and sign back in to use SMS, or switch immediately to Email, Phone Call, or WhatsApp verification.',
+        'For security, please sign out and sign back in to confirm this SMS number, or switch to Email Verification below.',
+        code
+      );
+    }
+    if (code === 'auth/credential-already-in-use' || code === 'auth/account-exists-with-different-credential') {
+      throw new FirebaseAuthActionError(
+        'This mobile number is already linked to another Firebase account. Choose a different number or switch to Email Verification below.',
         code
       );
     }
     if (code === 'auth/too-many-requests') {
       throw new FirebaseAuthActionError(
-        'Too many SMS verification attempts right now. Wait 60 seconds before retrying SMS, or switch immediately to Email, Phone Call, or WhatsApp verification.',
-        code
-      );
-    }
-    if (code === 'auth/invalid-verification-code') {
-      throw new FirebaseAuthActionError(
-        'Incorrect 6-digit SMS code. Check your messages and try again.',
-        code
-      );
-    }
-    if (code === 'auth/code-expired' || code === 'auth/session-expired') {
-      throw new FirebaseAuthActionError(
-        'This SMS code has expired. Request a new 6-digit SMS code.',
+        'Too many SMS attempts right now. Wait a moment or switch to Email Verification below.',
         code
       );
     }

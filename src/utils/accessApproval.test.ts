@@ -1,15 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_VERIFICATION_CHANNELS_STATUS,
   DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
   INITIAL_OWNER_EMAIL,
   VERIFICATION_CHANNELS,
-  buildWhatsAppVerificationUrl,
   canDemoteOwnerRole,
   computeCooldownRemainingSec,
   createInitialChannelCooldowns,
   formatCountdownTimer,
-  formatSpokenVerificationCode,
   formatVerificationChannelBadge,
   isApprovedOwnerAccount,
   isValidVerificationChannel,
@@ -324,65 +323,52 @@ test('computeCooldownRemainingSec and formatCountdownTimer enforce default 60s v
   assert.equal(formatCountdownTimer(0), '0:00');
 });
 
-test('4-channel verification badges, spoken voice phrase, and sanitized WhatsApp handshake URL work safely', () => {
-  assert.deepEqual([...VERIFICATION_CHANNELS], ['email', 'sms', 'phone_call', 'whatsapp']);
+test('2-channel verification badges and default channel status support only Email and Firebase SMS', () => {
+  assert.deepEqual([...VERIFICATION_CHANNELS], ['email', 'sms']);
   assert.equal(isValidVerificationChannel('email'), true);
   assert.equal(isValidVerificationChannel('sms'), true);
-  assert.equal(isValidVerificationChannel('phone_call'), true);
-  assert.equal(isValidVerificationChannel('whatsapp'), true);
+  assert.equal(isValidVerificationChannel('phone_call'), false);
+  assert.equal(isValidVerificationChannel('whatsapp'), false);
   assert.equal(isValidVerificationChannel('telegram'), false);
 
   assert.deepEqual(formatVerificationChannelBadge('sms', '+94 •••• 4567'), {
     label: 'Verified via SMS',
     detail: '+94 •••• 4567',
   });
-  assert.deepEqual(formatVerificationChannelBadge('phone_call', '+94 •••• 1122'), {
-    label: 'Verified via Phone Call',
-    detail: '+94 •••• 1122',
-  });
-  assert.deepEqual(formatVerificationChannelBadge('whatsapp', '+94 •••• 8899'), {
-    label: 'Verified via WhatsApp',
-    detail: '+94 •••• 8899',
+  assert.deepEqual(formatVerificationChannelBadge('email', 'user@wings.lk'), {
+    label: 'Verified via Email',
+    detail: 'user@wings.lk',
   });
   assert.deepEqual(formatVerificationChannelBadge(undefined, null), {
     label: 'Verified via Email',
     detail: null,
   });
 
-  // Spoken voice code formats digits clearly twice
-  const spoken = formatSpokenVerificationCode('482915');
-  assert.match(spoken, /4, 8, 2, 9, 1, 5/);
-  assert.equal(formatSpokenVerificationCode('123'), '');
-
-  // WhatsApp handshake URL builds strict https://wa.me/<digits>?text=... and rejects invalid phones/codes
-  const waUrl = buildWhatsAppVerificationUrl('+94 77 123 4567', '654321', 'client@wings.lk');
-  assert.ok(waUrl.startsWith('https://wa.me/94771234567?text='));
-  assert.ok(decodeURIComponent(waUrl).includes('654321'));
-  assert.equal(buildWhatsAppVerificationUrl('javascript:alert(1)', '654321'), '');
-  assert.equal(buildWhatsAppVerificationUrl('12345', '654321'), '');
-  assert.equal(buildWhatsAppVerificationUrl('+94771234567', 'abc'), '');
+  // Both Firebase-native channels are active by default with zero extra secrets
+  assert.equal(DEFAULT_VERIFICATION_CHANNELS_STATUS.email.available, true);
+  assert.equal(DEFAULT_VERIFICATION_CHANNELS_STATUS.sms.available, true);
+  assert.equal(DEFAULT_VERIFICATION_CHANNELS_STATUS.sms.provider, 'firebase_phone');
 });
 
-test('per-channel cooldown state isolates SMS, Phone Call, and WhatsApp timers independently', () => {
+test('per-channel cooldown state isolates Email and SMS timers independently', () => {
   const initial = createInitialChannelCooldowns(0);
-  assert.deepEqual(initial, { sms: 0, phone_call: 0, whatsapp: 0 });
+  assert.deepEqual(initial, { email: 0, sms: 0 });
 
-  // Starting a 60s cooldown on SMS must NOT disable Phone Call or WhatsApp
+  // Starting a 60s cooldown on SMS must NOT disable Email
   const afterSms = setChannelCooldownValue(initial, 'sms', 60);
   assert.equal(afterSms.sms, 60);
-  assert.equal(afterSms.phone_call, 0);
-  assert.equal(afterSms.whatsapp, 0);
+  assert.equal(afterSms.email, 0);
 
-  // Starting a 30s cooldown on WhatsApp keeps SMS at 60 and Phone Call at 0
-  const afterWa = setChannelCooldownValue(afterSms, 'whatsapp', 30);
-  assert.deepEqual(afterWa, { sms: 60, phone_call: 0, whatsapp: 30 });
+  // Starting a 30s cooldown on Email keeps SMS at 60
+  const afterEmail = setChannelCooldownValue(afterSms, 'email', 30);
+  assert.deepEqual(afterEmail, { email: 30, sms: 60 });
 
   // Ticking decrements only active channels and clamps cleanly at 0
-  const afterTick = tickChannelCooldowns(afterWa);
-  assert.deepEqual(afterTick, { sms: 59, phone_call: 0, whatsapp: 29 });
+  const afterTick = tickChannelCooldowns(afterEmail);
+  assert.deepEqual(afterTick, { email: 29, sms: 59 });
 
-  const oneSecLeft = { sms: 1, phone_call: 0, whatsapp: 2 };
-  assert.deepEqual(tickChannelCooldowns(oneSecLeft), { sms: 0, phone_call: 0, whatsapp: 1 });
+  const oneSecLeft = { email: 2, sms: 1 };
+  assert.deepEqual(tickChannelCooldowns(oneSecLeft), { email: 1, sms: 0 });
 
   // No-op tick when all channels are 0 returns identical reference
   assert.strictEqual(tickChannelCooldowns(initial), initial);

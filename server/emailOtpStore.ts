@@ -134,13 +134,7 @@ export class EmailOtpStore {
   public revokeAllForUid(uid: string): void {
     const cleanUid = String(uid || '').trim();
     if (!cleanUid) return;
-    const keys = [
-      cleanUid,
-      `${cleanUid}:email`,
-      `${cleanUid}:sms`,
-      `${cleanUid}:phone_call`,
-      `${cleanUid}:whatsapp`,
-    ];
+    const keys = [cleanUid, `${cleanUid}:email`, `${cleanUid}:sms`];
     for (const k of keys) {
       this.records.delete(k);
       this.statelessFailureWindows.delete(k);
@@ -181,7 +175,7 @@ export class EmailOtpStore {
       return {
         ok: false,
         status: 400,
-        error: 'Please enter the exact 6-digit verification code sent to your email.',
+        error: 'Please enter the exact 6-digit verification code.',
       };
     }
 

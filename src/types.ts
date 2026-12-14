@@ -224,6 +224,7 @@ export interface UserProfile {
   companyName: string;
   companyAddress: string;
   companyPhone: string;
+  verifiedPhones?: string[];
   companyEmail: string;
   taxNumber: string;
   defaultCurrency: CurrencyCode;

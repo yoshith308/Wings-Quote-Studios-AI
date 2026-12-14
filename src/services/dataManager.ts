@@ -61,7 +61,9 @@ import {
   type BlockedUserRecord,
   type RequestSecurityDetails,
   type VerificationChannel,
+  type PhoneDirectoryRecord,
 } from '../utils/accessApproval';
+import { normalizeInternationalPhone, validateInternationalPhone } from '../utils/mfaPhoneUtils';
 import { authFetch } from '../utils/safeFetchJson';
 
 const LOCAL_PREFIX = 'wings_erp_cache_v1_';
@@ -1307,6 +1309,9 @@ export function subscribeUserCollections(
           companyName: String(d.companyName || DEFAULT_PDF_BRANDING.companyName),
           companyAddress: String(d.companyAddress || ''),
           companyPhone: String(d.companyPhone || ''),
+          verifiedPhones: Array.isArray(d.verifiedPhones)
+            ? d.verifiedPhones.filter((p): p is string => typeof p === 'string').slice(0, 10)
+            : undefined,
           companyEmail: String(d.companyEmail || ''),
           taxNumber: String(d.taxNumber || ''),
           defaultCurrency: (d.defaultCurrency || 'LKR') as UserProfile['defaultCurrency'],
@@ -2390,5 +2395,107 @@ export async function revokePublicQuoteSnapshot(
 
   await Promise.all([serverDelete, firestoreDelete]);
 }
+
+function parsePhoneDirectoryDoc(
+  emailKey: string,
+  d: Record<string, unknown>
+): PhoneDirectoryRecord {
+  const email = String(d.email || emailKey).trim().toLowerCase();
+  const phoneNumbers = Array.isArray(d.phoneNumbers)
+    ? d.phoneNumbers
+        .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+        .map((p) => normalizeInternationalPhone(p))
+        .filter((p) => validateInternationalPhone(p) === null)
+        .slice(0, 10)
+    : [];
+  return {
+    email,
+    phoneNumbers,
+    updatedBy: String(d.updatedBy || 'Workspace Owner'),
+    updatedAt: timestampToIso(d.updatedAt),
+  };
+}
+
+export function subscribePhoneDirectory(
+  onUpdate: (entries: PhoneDirectoryRecord[]) => void
+): () => void {
+  return onSnapshot(
+    collection(db, 'phone_directory'),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => parsePhoneDirectoryDoc(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => a.email.localeCompare(b.email));
+      onUpdate(list);
+    },
+    () => {
+      // Non-fatal if caller is not an approved owner
+    }
+  );
+}
+
+export async function savePhoneDirectoryEntry(
+  rawEmail: string,
+  rawPhoneNumbers: string[],
+  updatedBy: string
+): Promise<PhoneDirectoryRecord> {
+  const email = String(rawEmail || '').trim().toLowerCase();
+  if (!/^[^/\s@]+@[^/\s@]+\.[^/\s@]+$/.test(email) || email.length > 200) {
+    throw new Error('Please enter a valid team member email address.');
+  }
+
+  const deduped: string[] = [];
+  for (const raw of rawPhoneNumbers) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) continue;
+    const candidate = trimmed.startsWith('+') ? trimmed : `+${trimmed.replace(/\D/g, '')}`;
+    const normalized = normalizeInternationalPhone(candidate);
+    const err = validateInternationalPhone(normalized);
+    if (err) {
+      throw new Error(`Invalid mobile number "${trimmed}": ${err}`);
+    }
+    if (!deduped.includes(normalized)) {
+      deduped.push(normalized);
+    }
+    if (deduped.length >= 10) break;
+  }
+
+  if (deduped.length === 0) {
+    throw new Error('Add at least one valid international mobile number (e.g. +94 77 123 4567).');
+  }
+
+  const cleanUpdatedBy = String(updatedBy || auth.currentUser?.email || 'Workspace Owner')
+    .trim()
+    .slice(0, 200);
+  const path = `phone_directory/${email}`;
+  try {
+    await setDoc(doc(db, 'phone_directory', email), {
+      email,
+      phoneNumbers: deduped,
+      updatedBy: cleanUpdatedBy,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      email,
+      phoneNumbers: deduped,
+      updatedBy: cleanUpdatedBy,
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deletePhoneDirectoryEntry(rawEmail: string): Promise<void> {
+  const email = String(rawEmail || '').trim().toLowerCase();
+  if (!email) return;
+  const path = `phone_directory/${email}`;
+  try {
+    await deleteDoc(doc(db, 'phone_directory', email));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+
 
 

@@ -69,6 +69,50 @@ service cloud.firestore {
       );
     }
 
+    function isValidEmailDocId(emailKey) {
+      return emailKey is string
+        && emailKey.size() >= 3
+        && emailKey.size() <= 200
+        && emailKey.matches('^[^/\\s@]+@[^/\\s@]+\\.[^/\\s@]+$')
+        && emailKey == emailKey.lower();
+    }
+
+    function isValidPhoneItem(phones, idx) {
+      return phones.size() <= idx || (
+        phones[idx] is string
+        && phones[idx].size() >= 9
+        && phones[idx].size() <= 16
+        && phones[idx].matches('^\\+[1-9][0-9]{7,14}$')
+      );
+    }
+
+    function isValidPhoneList(phones) {
+      return phones is list
+        && phones.size() <= 10
+        && isValidPhoneItem(phones, 0)
+        && isValidPhoneItem(phones, 1)
+        && isValidPhoneItem(phones, 2)
+        && isValidPhoneItem(phones, 3)
+        && isValidPhoneItem(phones, 4)
+        && isValidPhoneItem(phones, 5)
+        && isValidPhoneItem(phones, 6)
+        && isValidPhoneItem(phones, 7)
+        && isValidPhoneItem(phones, 8)
+        && isValidPhoneItem(phones, 9);
+    }
+
+    function isValidPhoneDirectoryEntry(data, emailKey) {
+      return data.keys().hasAll(['email', 'phoneNumbers', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'phoneNumbers', 'updatedBy', 'updatedAt'])
+        && data.email is string
+        && data.email == emailKey
+        && data.phoneNumbers is list
+        && data.phoneNumbers.size() >= 1
+        && isValidPhoneList(data.phoneNumbers)
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 200
+        && data.updatedAt is timestamp;
+    }
+
     function isBlockedUser(userId) {
       return exists(/databases/$(database)/documents/blocked_users/$(userId));
     }
@@ -164,7 +208,7 @@ service cloud.firestore {
         && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
         && isOptionalBool(data, 'blocked')
         && isOptionalString(data, 'declineReason', 240)
-        && (!('verificationChannel' in data) || data.verificationChannel in ['email', 'sms', 'phone_call', 'whatsapp'])
+        && (!('verificationChannel' in data) || data.verificationChannel in ['email', 'sms'])
         && isOptionalString(data, 'maskedDestination', 120)
         && isValidSecurityDetails(data);
     }
@@ -190,7 +234,7 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'displayName', 'companyName', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'uid', 'displayName', 'email', 'photoUrl', 'companyName',
-          'companyAddress', 'companyPhone', 'companyEmail', 'taxNumber',
+          'companyAddress', 'companyPhone', 'verifiedPhones', 'companyEmail', 'taxNumber',
           'defaultCurrency', 'pdfBranding', 'qrVerificationConfig',
           'documentDefaults', 'conflictStrategy', 'onboardingCompleted',
           'createdAt', 'updatedAt'
@@ -203,6 +247,7 @@ service cloud.firestore {
         && isOptionalString(data, 'photoUrl', 200000)
         && isOptionalString(data, 'companyAddress', 400)
         && isOptionalString(data, 'companyPhone', 60)
+        && (!('verifiedPhones' in data) || isValidPhoneList(data.verifiedPhones))
         && isOptionalString(data, 'companyEmail', 200)
         && isOptionalString(data, 'taxNumber', 80)
         && isOptionalString(data, 'defaultCurrency', 10)
@@ -372,7 +417,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'email', 'photoUrl', 'companyName', 'companyAddress',
-          'companyPhone', 'companyEmail', 'taxNumber', 'defaultCurrency',
+          'companyPhone', 'verifiedPhones', 'companyEmail', 'taxNumber', 'defaultCurrency',
           'pdfBranding', 'qrVerificationConfig', 'documentDefaults',
           'conflictStrategy', 'onboardingCompleted', 'updatedAt'
         ]);
@@ -644,6 +689,29 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().blockedAt == request.time;
       allow delete: if isValidId(userId) && isApprovedOwner();
+    }
+
+    // Owner-managed email-to-mobile number directory for automatic Step 1 SMS detection
+    match /phone_directory/{emailKey} {
+      allow get: if isValidEmailDocId(emailKey)
+        && (
+          isApprovedOwner() ||
+          (isSignedIn() && request.auth.token.email != null && request.auth.token.email.lower() == emailKey)
+        );
+      allow list: if isApprovedOwner();
+      allow create: if isValidEmailDocId(emailKey)
+        && isApprovedOwner()
+        && isValidPhoneDirectoryEntry(incoming(), emailKey)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidEmailDocId(emailKey)
+        && isApprovedOwner()
+        && isValidPhoneDirectoryEntry(incoming(), emailKey)
+        && incoming().email == existing().email
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'phoneNumbers', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isValidEmailDocId(emailKey) && isApprovedOwner();
     }
   }
 }

@@ -34,3 +34,14 @@ test('Firestore rules enforce server timestamps, ID regex, and strict affectedKe
   assert.match(rulesText, /affectedKeys\(\)\.hasOnly\(/);
   assert.match(rulesText, /id\.matches\('\^\[a-zA-Z0-9_\\\\-\]\+\$'\)/);
 });
+
+test('Firestore rules enforce strict owner-managed /phone_directory/{emailKey}, email/sms channel allowlist, and E.164 phone list validation', () => {
+  assert.match(rulesText, /match \/phone_directory\/\{emailKey\}/);
+  assert.doesNotMatch(rulesText, /whatsapp_directory/);
+  assert.match(rulesText, /data\.verificationChannel in \['email', 'sms'\]/);
+  assert.match(rulesText, /allow list: if isApprovedOwner\(\);/);
+  assert.match(rulesText, /request\.auth\.token\.email\.lower\(\) == emailKey/);
+  assert.match(rulesText, /isValidPhoneList\(data\.phoneNumbers\)/);
+  assert.match(rulesText, /'verifiedPhones'/);
+});
+

@@ -12,6 +12,7 @@
         "companyName": { "type": "string", "maxLength": 160 },
         "companyAddress": { "type": "string", "maxLength": 400 },
         "companyPhone": { "type": "string", "maxLength": 60 },
+        "verifiedPhones": { "type": "array" },
         "companyEmail": { "type": "string", "maxLength": 200 },
         "taxNumber": { "type": "string", "maxLength": 80 },
         "defaultCurrency": { "type": "string", "maxLength": 10 },
@@ -191,7 +192,7 @@
         "declineReason": { "type": "string", "maxLength": 240 },
         "verificationChannel": {
           "type": "string",
-          "enum": ["email", "sms", "phone_call", "whatsapp"],
+          "enum": ["email", "sms"],
           "description": "The 2-step verification method completed by the user prior to owner approval."
         },
         "maskedDestination": {
@@ -229,6 +230,18 @@
         "securityDetails": { "type": "object" }
       },
       "required": ["uid", "email", "displayName", "blockedBy", "blockedAt", "reason"]
+    },
+    "PhoneDirectoryEntry": {
+      "title": "PhoneDirectoryEntry",
+      "description": "Owner-managed email-to-mobile number directory for automatic Step 1 SMS verification detection.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "phoneNumbers": { "type": "array" },
+        "updatedBy": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "phoneNumbers", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -275,6 +288,10 @@
     "/blocked_users/{userId}": {
       "schema": { "$ref": "#/entities/BlockedUser" },
       "description": "Blocked accounts whose access requests were declined or revoked by a workspace owner."
+    },
+    "/phone_directory/{emailKey}": {
+      "schema": { "$ref": "#/entities/PhoneDirectoryEntry" },
+      "description": "Owner-managed team email to E.164 mobile numbers directory (readable only by approved owners or the matching signed-in email)."
     }
   }
 }

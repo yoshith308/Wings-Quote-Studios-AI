@@ -7,10 +7,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { sanitizeSvgMarkup } from '../src/utils/svgSanitizer.js';
-import {
-  buildWhatsAppVerificationUrl,
-  type VerificationChannel,
-} from '../src/utils/accessApproval.js';
+import { type VerificationChannel } from '../src/utils/accessApproval.js';
 import {
   maskPhoneNumber,
   normalizeInternationalPhone,
@@ -27,6 +24,7 @@ import {
   resolveDesignatedOwnerEmails,
   type NormalizedSmtpConfig,
 } from './emailOtpStore.js';
+import { collectAndNormalizePhoneNumbers } from './phoneDirectory.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -259,14 +257,15 @@ const verifiedTokenCache = new Map<
 >();
 
 export async function verifyFirebaseIdTokenString(
-  rawIdToken: string
+  rawIdToken: string,
+  options?: { bypassCache?: boolean }
 ): Promise<VerifiedFirebaseUser | null> {
   const idToken = String(rawIdToken || '').trim();
   if (!idToken || idToken.length > 8192) return null;
 
   const tokenHash = crypto.createHash('sha256').update(idToken).digest('hex');
   const now = Date.now();
-  const cached = verifiedTokenCache.get(tokenHash);
+  const cached = !options?.bypassCache ? verifiedTokenCache.get(tokenHash) : undefined;
   if (cached && cached.expiresAt > now) {
     return cached.user;
   }
@@ -577,11 +576,40 @@ async function fetchPublicSnapshotFromFirestoreRest(
   }
 }
 
-function maskEmailAddress(email: string): string {
-  const [local, domain] = email.split('@');
-  if (!local || !domain) return email;
-  const visible = local.slice(0, Math.min(2, local.length));
-  return `${visible}${'*'.repeat(Math.max(2, local.length - visible.length))}@${domain}`;
+async function fetchAuthenticatedFirestoreDoc(
+  collectionPath: string,
+  docId: string,
+  callerBearerToken: string
+): Promise<Record<string, unknown> | null> {
+  const { projectId, firestoreDatabaseId } = getFirebaseRuntimeConfig();
+  if (!projectId || !callerBearerToken || !docId) return null;
+  const dbId = firestoreDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(dbId)}/documents/${collectionPath}/${encodeURIComponent(
+    docId
+  )}`;
+  try {
+    const resp = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${callerBearerToken}`,
+      },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as { fields?: Record<string, Record<string, unknown>> };
+    if (!isPlainObject(json.fields)) return null;
+    const decoded: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(json.fields)) {
+      if (isPlainObject(v)) {
+        decoded[k] = decodeFirestoreRestValue(v);
+      }
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
 }
 
 function createNodemailerTransport(cfg: NormalizedSmtpConfig, overridePort?: number) {
@@ -748,94 +776,63 @@ export function createApiApp(): express.Express {
     return candidate || bootFallbackOtpSecret;
   };
 
-  // Automatic Email 2-Step Verification (6-digit code) endpoints
-  app.post('/api/auth/send-email-otp', requireAuth, async (req, res) => {
+  // Live Step 1 channel capabilities (strictly Email + Firebase Phone Auth SMS; zero new secrets)
+  app.get('/api/auth/verification-channels', requireAuth, (_req, res) => {
+    const smtp = getSmtpTransporter();
+    return res.json({
+      ok: true,
+      channels: {
+        email: {
+          available: true,
+          mode: smtp ? 'smtp_otp' : 'firebase_email_link',
+        },
+        sms: {
+          available: true,
+          provider: 'firebase_phone',
+        },
+      },
+    });
+  });
+
+  // Auto-detect mobile numbers associated with the signed-in user's email/UID across
+  // Firebase Auth, `/users/{uid}`, and owner-managed `/phone_directory/{normalizedEmail}`.
+  // Caller's Firebase Bearer token is forwarded to Firestore REST so Firestore rules strictly enforce
+  // self-only or approved-owner read access.
+  app.get('/api/auth/phone-numbers', requireAuth, async (req, res) => {
     try {
       const authUser = (req as AuthenticatedRequest).authUser!;
-      if (!authUser.email) {
-        return res.status(400).json({
-          error: 'Your signed-in account does not have an email address for 2-step verification.',
-        });
-      }
+      const authHeader = String(req.headers.authorization || '').trim();
+      const callerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const normalizedEmail = String(authUser.email || '').trim().toLowerCase();
 
-      const smtp = getSmtpTransporter();
-      if (!smtp) {
-        const deliveryMethod = authUser.emailVerified
-          ? 'firebase_verified'
-          : 'firebase_email_link';
-        return res.json({
-          ok: true,
-          deliveryMethod,
-          emailVerified: authUser.emailVerified,
-          maskedEmail: maskEmailAddress(authUser.email),
-          smtpFallbackReason: 'SMTP_UNCONFIGURED',
-          cooldownSec: 60,
-        });
-      }
+      const [userProfileDoc, directoryDoc] = await Promise.all([
+        fetchAuthenticatedFirestoreDoc('users', authUser.uid, callerToken),
+        normalizedEmail
+          ? fetchAuthenticatedFirestoreDoc('phone_directory', normalizedEmail, callerToken)
+          : Promise.resolve(null),
+      ]);
 
-      const issued = emailOtpStore.issue(authUser.uid, authUser.email);
-      if (!issued.ok) {
-        res.setHeader('Retry-After', String(issued.retryAfterSec));
-        return res.status(429).json({
-          error: issued.error,
-          retryAfterSec: issued.retryAfterSec,
-        });
-      }
-
-      const message = buildEmailOtpMessage({
-        code: issued.code,
-        recipientName: authUser.displayName || authUser.email.split('@')[0],
-      });
-
-      try {
-        await smtp.sendMail({
-          to: authUser.email,
-          subject: message.subject,
-          text: message.text,
-          html: message.html,
-        });
-      } catch (mailErr) {
-        emailOtpStore.revoke(authUser.uid);
-        const classified = classifySmtpError(mailErr, smtp.config);
-        const deliveryMethod = authUser.emailVerified
-          ? 'firebase_verified'
-          : 'firebase_email_link';
-        return res.json({
-          ok: true,
-          deliveryMethod,
-          emailVerified: authUser.emailVerified,
-          maskedEmail: maskEmailAddress(authUser.email),
-          smtpFallbackReason: classified.code,
-          cooldownSec: 60,
-        });
-      }
-
-      const maskedDestination = maskEmailAddress(authUser.email);
-      const challengeToken = createOtpChallengeToken({
-        uid: authUser.uid,
-        email: authUser.email,
-        codeHash: issued.codeHash,
-        salt: issued.salt,
-        expiresAt: issued.expiresAt,
-        secret: getOtpSigningSecret(),
-        channel: 'email',
-        maskedDestination,
+      const numbers = collectAndNormalizePhoneNumbers({
+        firebaseAuthPhone: authUser.phoneNumber || null,
+        profileCompanyPhone:
+          typeof userProfileDoc?.companyPhone === 'string' ? userProfileDoc.companyPhone : null,
+        profileVerifiedPhones: Array.isArray(userProfileDoc?.verifiedPhones)
+          ? userProfileDoc.verifiedPhones
+          : [],
+        directoryPhones: Array.isArray(directoryDoc?.phoneNumbers)
+          ? directoryDoc.phoneNumbers
+          : [],
       });
 
       return res.json({
         ok: true,
-        deliveryMethod: 'smtp_otp',
-        verificationChannel: 'email',
-        emailVerified: authUser.emailVerified,
-        maskedEmail: maskedDestination,
-        maskedDestination,
-        expiresInSec: 600,
-        cooldownSec: issued.cooldownSec,
-        challengeToken,
+        email: normalizedEmail,
+        numbers,
       });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Failed to send verification code.';
-      return res.status(500).json({ error: msg });
+      const msg =
+        error instanceof Error ? error.message : 'Unable to detect registered mobile numbers.';
+      return res.status(500).json({ ok: false, error: msg });
     }
   });
 
@@ -887,34 +884,139 @@ export function createApiApp(): express.Express {
     }
   };
 
-  // Server-side authoritative confirmation of Firebase built-in email verification
-  // (used seamlessly when SMTP is unconfigured or unavailable — never trusts client flags)
-  app.post('/api/auth/confirm-firebase-email-verification', requireAuth, async (req, res) => {
+  // Step 1 Email Verification dispatch:
+  // - If existing SMTP secrets are configured, sends a real 6-digit OTP email (never returned in JSON).
+  // - Otherwise (or if SMTP rejects delivery), instructs the client to use Firebase built-in Email Verification.
+  app.post('/api/auth/send-email-otp', requireAuth, async (req, res) => {
     try {
       const authUser = (req as AuthenticatedRequest).authUser!;
       if (!authUser.email) {
         return res.status(400).json({
           ok: false,
-          error: 'Your signed-in account does not have an email address to verify.',
-        });
-      }
-      if (!authUser.emailVerified) {
-        return res.status(403).json({
-          ok: false,
-          emailVerified: false,
-          error:
-            'Your email address is not verified yet. Open the verification email in your inbox and click the link, then try again.',
+          error: 'No email address is attached to this account.',
         });
       }
 
-      const body = req.body as { displayName?: string; timezone?: string } | undefined;
-      const verifiedAt = new Date().toISOString();
-      const maskedDestination = maskEmailAddress(authUser.email);
+      const smtp = getSmtpTransporter();
+      if (!smtp) {
+        return res.json({
+          ok: true,
+          deliveryMode: authUser.emailVerified ? 'firebase_verified' : 'firebase_email_link',
+          emailVerified: authUser.emailVerified,
+          maskedDestination: authUser.email,
+        });
+      }
+
+      const issued = emailOtpStore.issue(authUser.uid, authUser.email);
+      if (!issued.ok) {
+        res.setHeader('Retry-After', String(issued.retryAfterSec));
+        return res.status(429).json({
+          ok: false,
+          error: issued.error,
+          retryAfterSec: issued.retryAfterSec,
+        });
+      }
+
+      const emailMsg = buildEmailOtpMessage({
+        code: issued.code,
+        recipientName: authUser.displayName || authUser.email.split('@')[0],
+      });
+
+      try {
+        await smtp.sendMail({
+          to: authUser.email,
+          subject: emailMsg.subject,
+          text: emailMsg.text,
+          html: emailMsg.html,
+        });
+      } catch (smtpErr) {
+        emailOtpStore.revoke(authUser.uid);
+        const classified = classifySmtpError(smtpErr, smtp.config);
+        return res.json({
+          ok: true,
+          deliveryMode: authUser.emailVerified ? 'firebase_verified' : 'firebase_email_link',
+          emailVerified: authUser.emailVerified,
+          maskedDestination: authUser.email,
+          smtpFallbackReason: classified.message,
+        });
+      }
+
+      const challengeToken = createOtpChallengeToken({
+        uid: authUser.uid,
+        email: authUser.email,
+        codeHash: issued.codeHash,
+        salt: issued.salt,
+        expiresAt: issued.expiresAt,
+        secret: getOtpSigningSecret(),
+        channel: 'email',
+        maskedDestination: authUser.email,
+      });
+
+      return res.json({
+        ok: true,
+        deliveryMode: 'smtp_otp',
+        verificationChannel: 'email' as VerificationChannel,
+        maskedDestination: authUser.email,
+        expiresInSec: 600,
+        cooldownSec: issued.cooldownSec,
+        challengeToken,
+      });
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message : 'Unable to send email verification code.';
+      return res.status(500).json({ ok: false, error: msg });
+    }
+  });
+
+  // Server-side 6-digit SMTP Email OTP verification with in-memory + stateless HMAC fallback,
+  // consumed-token replay protection, and 5-attempt lockout.
+  app.post('/api/auth/verify-email-otp', requireAuth, async (req, res) => {
+    try {
+      const authUser = (req as AuthenticatedRequest).authUser!;
+      const body = req.body as
+        | { code?: string; displayName?: string; timezone?: string; challengeToken?: string }
+        | undefined;
+      const code = typeof body?.code === 'string' ? body.code.trim() : '';
+      if (!/^\d{6}$/.test(code)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Please enter the exact 6-digit email verification code.',
+        });
+      }
+
+      const challengeToken =
+        typeof body?.challengeToken === 'string' ? body.challengeToken.trim() : '';
+
+      let result = emailOtpStore.verify(authUser.uid, code);
+      if (result.ok && challengeToken) {
+        emailOtpStore.markChallengeTokenConsumed(challengeToken);
+      } else if (!result.ok && !emailOtpStore.getRecordForDebug(authUser.uid) && challengeToken) {
+        result = emailOtpStore.verifyChallengeTokenFallback({
+          token: challengeToken,
+          uid: authUser.uid,
+          email: authUser.email,
+          candidateCode: code,
+          secret: getOtpSigningSecret(),
+          expectedChannel: 'email',
+        });
+      }
+
+      if (!result.ok) {
+        return res.status(result.status).json({
+          ok: false,
+          error: result.error,
+          ...(typeof result.remainingAttempts === 'number'
+            ? { remainingAttempts: result.remainingAttempts }
+            : {}),
+        });
+      }
+
+      const maskedDestination = result.maskedDestination || authUser.email;
       const securityDetails = extractRequestSecurityContext({
         ip: req.ip,
         headers: req.headers,
         clientTimezone: typeof body?.timezone === 'string' ? body.timezone : undefined,
-        nowIso: verifiedAt,
+        nowIso: result.verifiedAt,
       });
 
       dispatchMultiOwnerApprovalAlert({
@@ -931,33 +1033,36 @@ export function createApiApp(): express.Express {
         emailOtpVerified: true,
         verificationChannel: 'email' as VerificationChannel,
         maskedDestination,
-        verificationMethod: 'firebase_verified',
-        verifiedAt,
+        verifiedAt: result.verifiedAt,
         securityDetails,
       });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Email verification check failed.';
-      return res.status(500).json({ error: msg });
+      const msg = error instanceof Error ? error.message : 'Email verification failed.';
+      return res.status(500).json({ ok: false, error: msg });
     }
   });
 
-  // Server-side authoritative confirmation of Firebase Phone Auth SMS verification
-  // Uses existing Firebase project config (zero new secrets) and checks Firebase accounts:lookup phoneNumber
-  app.post('/api/auth/confirm-firebase-sms-verification', requireAuth, async (req, res) => {
+  // Authoritative server check for Firebase built-in email verification (`accounts:lookup` emailVerified === true).
+  app.post('/api/auth/confirm-firebase-email-verification', requireAuth, async (req, res) => {
     try {
-      const authUser = (req as AuthenticatedRequest).authUser!;
-      const verifiedPhone = authUser.phoneNumber;
-      if (!verifiedPhone) {
-        return res.status(403).json({
+      const authHeader = String(req.headers.authorization || '').trim();
+      const callerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const freshUser =
+        (callerToken
+          ? await verifyFirebaseIdTokenString(callerToken, { bypassCache: true })
+          : null) || (req as AuthenticatedRequest).authUser!;
+
+      if (!freshUser.emailVerified) {
+        return res.status(400).json({
           ok: false,
+          emailVerified: false,
           error:
-            'No verified SMS phone number was found on your Firebase account yet. Complete the 6-digit SMS check first.',
+            'Your email address has not been verified yet. Open the Firebase verification link in your inbox, then click Continue.',
         });
       }
 
       const body = req.body as { displayName?: string; timezone?: string } | undefined;
       const verifiedAt = new Date().toISOString();
-      const maskedDestination = maskPhoneNumber(verifiedPhone);
       const securityDetails = extractRequestSecurityContext({
         ip: req.ip,
         headers: req.headers,
@@ -967,7 +1072,72 @@ export function createApiApp(): express.Express {
 
       dispatchMultiOwnerApprovalAlert({
         req,
-        authUser,
+        authUser: freshUser,
+        displayName: body?.displayName,
+        verificationChannel: 'email',
+        maskedDestination: freshUser.email,
+        securityDetails,
+      });
+
+      return res.json({
+        ok: true,
+        emailOtpVerified: true,
+        verificationChannel: 'email' as VerificationChannel,
+        maskedDestination: freshUser.email,
+        verifiedAt,
+        securityDetails,
+      });
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message : 'Unable to confirm email verification status.';
+      return res.status(500).json({ ok: false, error: msg });
+    }
+  });
+
+  // Authoritative server check for Firebase Phone Auth SMS verification (`accounts:lookup` phoneNumber).
+  app.post('/api/auth/confirm-firebase-sms-verification', requireAuth, async (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const callerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const freshUser =
+        (callerToken
+          ? await verifyFirebaseIdTokenString(callerToken, { bypassCache: true })
+          : null) || (req as AuthenticatedRequest).authUser!;
+
+      const verifiedPhone = normalizeInternationalPhone(freshUser.phoneNumber || '');
+      if (!verifiedPhone || validateInternationalPhone(verifiedPhone) !== null) {
+        return res.status(400).json({
+          ok: false,
+          error:
+            'No verified mobile number was detected on your Firebase account yet. Complete the 6-digit SMS code verification first.',
+        });
+      }
+
+      const body = req.body as
+        | { expectedPhoneNumber?: string; displayName?: string; timezone?: string }
+        | undefined;
+      if (typeof body?.expectedPhoneNumber === 'string' && body.expectedPhoneNumber.trim()) {
+        const expected = normalizeInternationalPhone(body.expectedPhoneNumber);
+        if (expected && expected !== verifiedPhone) {
+          return res.status(400).json({
+            ok: false,
+            error: 'Verified Firebase SMS mobile number did not match the selected number.',
+          });
+        }
+      }
+
+      const maskedDestination = maskPhoneNumber(verifiedPhone);
+      const verifiedAt = new Date().toISOString();
+      const securityDetails = extractRequestSecurityContext({
+        ip: req.ip,
+        headers: req.headers,
+        clientTimezone: typeof body?.timezone === 'string' ? body.timezone : undefined,
+        nowIso: verifiedAt,
+      });
+
+      dispatchMultiOwnerApprovalAlert({
+        req,
+        authUser: freshUser,
         displayName: body?.displayName,
         verificationChannel: 'sms',
         maskedDestination,
@@ -983,243 +1153,9 @@ export function createApiApp(): express.Express {
         securityDetails,
       });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'SMS verification check failed.';
-      return res.status(500).json({ error: msg });
-    }
-  });
-
-  // System-handled Phone Call & WhatsApp 6-digit OTP generator (zero new environment variables)
-  app.post('/api/auth/send-verification-otp', requireAuth, async (req, res) => {
-    try {
-      const authUser = (req as AuthenticatedRequest).authUser!;
-      const body = req.body as { channel?: string; phoneNumber?: string } | undefined;
-      const channel = body?.channel === 'phone_call' || body?.channel === 'whatsapp'
-        ? body.channel
-        : null;
-      if (!channel) {
-        return res.status(400).json({
-          ok: false,
-          error: 'Unsupported verification channel. Choose Phone Call or WhatsApp.',
-        });
-      }
-
-      const normalizedPhone = normalizeInternationalPhone(String(body?.phoneNumber || ''));
-      const phoneError = validateInternationalPhone(normalizedPhone);
-      if (phoneError) {
-        return res.status(400).json({
-          ok: false,
-          error: phoneError,
-        });
-      }
-
-      const storeKey = `${authUser.uid}:${channel}`;
-      const issued = emailOtpStore.issue(storeKey, authUser.email || normalizedPhone);
-      if (!issued.ok) {
-        res.setHeader('Retry-After', String(issued.retryAfterSec));
-        return res.status(429).json({
-          ok: false,
-          error: issued.error,
-          retryAfterSec: issued.retryAfterSec,
-        });
-      }
-
-      const maskedDestination = maskPhoneNumber(normalizedPhone);
-      const challengeToken = createOtpChallengeToken({
-        uid: authUser.uid,
-        email: authUser.email,
-        codeHash: issued.codeHash,
-        salt: issued.salt,
-        expiresAt: issued.expiresAt,
-        secret: getOtpSigningSecret(),
-        channel,
-        maskedDestination,
-      });
-
-      if (channel === 'phone_call') {
-        return res.json({
-          ok: true,
-          channel,
-          deliveryMethod: 'system_voice_call',
-          maskedDestination,
-          expiresInSec: 600,
-          cooldownSec: issued.cooldownSec,
-          challengeToken,
-          spokenCode: issued.code,
-        });
-      }
-
-      const whatsappUrl = buildWhatsAppVerificationUrl(
-        normalizedPhone,
-        issued.code,
-        authUser.email
-      );
-      return res.json({
-        ok: true,
-        channel,
-        deliveryMethod: 'system_whatsapp_handshake',
-        maskedDestination,
-        expiresInSec: 600,
-        cooldownSec: issued.cooldownSec,
-        challengeToken,
-        whatsappUrl,
-        whatsappCode: issued.code,
-      });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Unable to initiate verification code.';
+      const msg =
+        error instanceof Error ? error.message : 'Unable to confirm SMS verification status.';
       return res.status(500).json({ ok: false, error: msg });
-    }
-  });
-
-  // Verifies channel-bound 6-digit OTP for Phone Call or WhatsApp with replay & 5-attempt lockout protection
-  app.post('/api/auth/verify-verification-otp', requireAuth, async (req, res) => {
-    try {
-      const authUser = (req as AuthenticatedRequest).authUser!;
-      const body = req.body as
-        | {
-            channel?: string;
-            code?: string;
-            displayName?: string;
-            timezone?: string;
-            challengeToken?: string;
-            maskedDestination?: string;
-          }
-        | undefined;
-      const channel = body?.channel === 'phone_call' || body?.channel === 'whatsapp'
-        ? body.channel
-        : null;
-      if (!channel) {
-        return res.status(400).json({
-          ok: false,
-          error: 'Unsupported verification channel.',
-        });
-      }
-
-      const code = typeof body?.code === 'string' ? body.code.trim() : '';
-      const challengeToken =
-        typeof body?.challengeToken === 'string' ? body.challengeToken.trim() : '';
-      const storeKey = `${authUser.uid}:${channel}`;
-
-      let result = emailOtpStore.verify(storeKey, code);
-      if (result.ok && challengeToken) {
-        emailOtpStore.markChallengeTokenConsumed(challengeToken);
-      } else if (!result.ok && !emailOtpStore.getRecordForDebug(storeKey) && challengeToken) {
-        result = emailOtpStore.verifyChallengeTokenFallback({
-          token: challengeToken,
-          uid: authUser.uid,
-          email: authUser.email,
-          candidateCode: code,
-          secret: getOtpSigningSecret(),
-          expectedChannel: channel,
-        });
-      }
-      if (!result.ok) {
-        return res.status(result.status).json({
-          ok: false,
-          error: result.error,
-          ...(typeof result.remainingAttempts === 'number'
-            ? { remainingAttempts: result.remainingAttempts }
-            : {}),
-        });
-      }
-
-      const cleanMasked =
-        result.maskedDestination ||
-        (typeof body?.maskedDestination === 'string' && body.maskedDestination.trim()
-          ? body.maskedDestination.trim().slice(0, 120)
-          : undefined);
-      const securityDetails = extractRequestSecurityContext({
-        ip: req.ip,
-        headers: req.headers,
-        clientTimezone: typeof body?.timezone === 'string' ? body.timezone : undefined,
-        nowIso: result.verifiedAt,
-      });
-
-      dispatchMultiOwnerApprovalAlert({
-        req,
-        authUser,
-        displayName: body?.displayName,
-        verificationChannel: channel,
-        maskedDestination: cleanMasked,
-        securityDetails,
-      });
-
-      return res.json({
-        ok: true,
-        emailOtpVerified: true,
-        verificationChannel: channel as VerificationChannel,
-        maskedDestination: cleanMasked,
-        verifiedAt: result.verifiedAt,
-        securityDetails,
-      });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Verification failed.';
-      return res.status(500).json({ ok: false, error: msg });
-    }
-  });
-
-  app.post('/api/auth/verify-email-otp', requireAuth, async (req, res) => {
-    try {
-      const authUser = (req as AuthenticatedRequest).authUser!;
-      const body = req.body as
-        | { code?: string; displayName?: string; timezone?: string; challengeToken?: string }
-        | undefined;
-      const code = typeof body?.code === 'string' ? body.code.trim() : '';
-      const challengeToken =
-        typeof body?.challengeToken === 'string' ? body.challengeToken.trim() : '';
-
-      let result = emailOtpStore.verify(authUser.uid, code);
-      if (result.ok && challengeToken) {
-        emailOtpStore.markChallengeTokenConsumed(challengeToken);
-      } else if (!result.ok && !emailOtpStore.getRecordForDebug(authUser.uid) && challengeToken) {
-        // Serverless fallback: if the in-memory store does not hold a record (e.g. cold start / new instance),
-        // verify against the HMAC-SHA256 signed challengeToken with replay & per-UID brute-force protection.
-        result = emailOtpStore.verifyChallengeTokenFallback({
-          token: challengeToken,
-          uid: authUser.uid,
-          email: authUser.email,
-          candidateCode: code,
-          secret: getOtpSigningSecret(),
-          expectedChannel: 'email',
-        });
-      }
-      if (!result.ok) {
-        return res.status(result.status).json({
-          ok: false,
-          error: result.error,
-          ...(typeof result.remainingAttempts === 'number'
-            ? { remainingAttempts: result.remainingAttempts }
-            : {}),
-        });
-      }
-
-      const maskedDestination = maskEmailAddress(authUser.email);
-      const securityDetails = extractRequestSecurityContext({
-        ip: req.ip,
-        headers: req.headers,
-        clientTimezone: typeof body?.timezone === 'string' ? body.timezone : undefined,
-        nowIso: result.verifiedAt,
-      });
-
-      dispatchMultiOwnerApprovalAlert({
-        req,
-        authUser,
-        displayName: body?.displayName,
-        verificationChannel: 'email',
-        maskedDestination,
-        securityDetails,
-      });
-
-      return res.json({
-        ok: true,
-        emailOtpVerified: true,
-        verificationChannel: 'email' as VerificationChannel,
-        maskedDestination,
-        verifiedAt: result.verifiedAt,
-        securityDetails,
-      });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Verification failed.';
-      return res.status(500).json({ error: msg });
     }
   });
 
