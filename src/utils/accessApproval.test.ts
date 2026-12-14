@@ -7,6 +7,7 @@ import {
   buildWhatsAppVerificationUrl,
   canDemoteOwnerRole,
   computeCooldownRemainingSec,
+  createInitialChannelCooldowns,
   formatCountdownTimer,
   formatSpokenVerificationCode,
   formatVerificationChannelBadge,
@@ -17,9 +18,13 @@ import {
   parseUserAgentSummary,
   resolveApprovalGateStep,
   sanitizeAuthContinueUrl,
+  setChannelCooldownValue,
+  tickChannelCooldowns,
   type ApprovedUserRecord,
 } from './accessApproval';
 import {
+  LIQUID_CARD_ELEVATION_SPRING,
+  LIQUID_CARD_HOVER_ELEVATION,
   LIQUID_MODAL_SPRING,
   LIQUID_MODAL_VARIANTS,
 } from './liquidModalMotion';
@@ -357,6 +362,41 @@ test('4-channel verification badges, spoken voice phrase, and sanitized WhatsApp
   assert.equal(buildWhatsAppVerificationUrl('12345', '654321'), '');
   assert.equal(buildWhatsAppVerificationUrl('+94771234567', 'abc'), '');
 });
+
+test('per-channel cooldown state isolates SMS, Phone Call, and WhatsApp timers independently', () => {
+  const initial = createInitialChannelCooldowns(0);
+  assert.deepEqual(initial, { sms: 0, phone_call: 0, whatsapp: 0 });
+
+  // Starting a 60s cooldown on SMS must NOT disable Phone Call or WhatsApp
+  const afterSms = setChannelCooldownValue(initial, 'sms', 60);
+  assert.equal(afterSms.sms, 60);
+  assert.equal(afterSms.phone_call, 0);
+  assert.equal(afterSms.whatsapp, 0);
+
+  // Starting a 30s cooldown on WhatsApp keeps SMS at 60 and Phone Call at 0
+  const afterWa = setChannelCooldownValue(afterSms, 'whatsapp', 30);
+  assert.deepEqual(afterWa, { sms: 60, phone_call: 0, whatsapp: 30 });
+
+  // Ticking decrements only active channels and clamps cleanly at 0
+  const afterTick = tickChannelCooldowns(afterWa);
+  assert.deepEqual(afterTick, { sms: 59, phone_call: 0, whatsapp: 29 });
+
+  const oneSecLeft = { sms: 1, phone_call: 0, whatsapp: 2 };
+  assert.deepEqual(tickChannelCooldowns(oneSecLeft), { sms: 0, phone_call: 0, whatsapp: 1 });
+
+  // No-op tick when all channels are 0 returns identical reference
+  assert.strictEqual(tickChannelCooldowns(initial), initial);
+});
+
+test('LIQUID_CARD_HOVER_ELEVATION defines smooth spring lift, subtle scale, and non-neon shadow', () => {
+  assert.equal(LIQUID_CARD_ELEVATION_SPRING.type, 'spring');
+  assert.ok(LIQUID_CARD_ELEVATION_SPRING.stiffness > 0);
+  assert.ok(LIQUID_CARD_ELEVATION_SPRING.damping > 0);
+  assert.ok(LIQUID_CARD_HOVER_ELEVATION.y < 0);
+  assert.ok(LIQUID_CARD_HOVER_ELEVATION.scale > 1 && LIQUID_CARD_HOVER_ELEVATION.scale <= 1.03);
+  assert.ok(LIQUID_CARD_HOVER_ELEVATION.boxShadow.includes('rgba('));
+});
+
 
 
 

@@ -27,16 +27,16 @@ export const LIQUID_BUTTON_SPRING = {
 
 export const LIQUID_CARD_ELEVATION_SPRING = {
   type: 'spring' as const,
-  stiffness: 420,
-  damping: 26,
-  mass: 0.78,
+  stiffness: 360,
+  damping: 24,
+  mass: 0.82,
 };
 
 export const LIQUID_CARD_HOVER_ELEVATION = {
-  y: -5,
-  scale: 1.008,
+  y: -6,
+  scale: 1.014,
   boxShadow:
-    '0 22px 44px -14px rgba(15, 23, 42, 0.16), 0 8px 20px -8px rgba(2, 132, 199, 0.14)',
+    '0 24px 48px -14px rgba(15, 23, 42, 0.18), 0 10px 24px -8px rgba(2, 132, 199, 0.15)',
 };
 
 export const LIQUID_BACKDROP_VARIANTS = {

@@ -530,6 +530,64 @@ test('Channel-bound HMAC tokens enforce phone_call and whatsapp channel isolatio
   assert.match(alert.html, /Verified via WhatsApp/);
 });
 
+test('markChallengeTokenConsumed prevents replaying an in-memory-verified OTP through stateless fallback', () => {
+  const store = new EmailOtpStore();
+  const t0 = 1_750_900_000_000;
+  const secret = 'test-signing-secret-inmem-replay';
+
+  const issued = store.issue('uid_inmem_1:whatsapp', 'client@wings.lk', t0, () => '619482');
+  assert.equal(issued.ok, true);
+  if (!issued.ok) return;
+
+  const token = createOtpChallengeToken({
+    uid: 'uid_inmem_1',
+    email: 'client@wings.lk',
+    codeHash: issued.codeHash,
+    salt: issued.salt,
+    expiresAt: issued.expiresAt,
+    secret,
+    channel: 'whatsapp',
+    maskedDestination: '+94 •••• 9012',
+  });
+
+  // In-memory verification succeeds and marks challengeToken consumed
+  const inMemRes = store.verify('uid_inmem_1:whatsapp', '619482', t0 + 5_000);
+  assert.equal(inMemRes.ok, true);
+  store.markChallengeTokenConsumed(token, t0 + 5_000);
+
+  // Attempting to replay via stateless fallback must be rejected immediately
+  const replayRes = store.verifyChallengeTokenFallback({
+    token,
+    uid: 'uid_inmem_1',
+    email: 'client@wings.lk',
+    candidateCode: '619482',
+    secret,
+    expectedChannel: 'whatsapp',
+    nowMs: t0 + 6_000,
+  });
+  assert.equal(replayRes.ok, false);
+  if (!replayRes.ok) {
+    assert.match(replayRes.error, /already been used/i);
+  }
+
+  // Fresh cold instance returns signed maskedDestination on first stateless verify
+  const cold = new EmailOtpStore();
+  const coldRes = cold.verifyChallengeTokenFallback({
+    token,
+    uid: 'uid_inmem_1',
+    email: 'client@wings.lk',
+    candidateCode: '619482',
+    secret,
+    expectedChannel: 'whatsapp',
+    nowMs: t0 + 7_000,
+  });
+  assert.equal(coldRes.ok, true);
+  if (coldRes.ok) {
+    assert.equal(coldRes.maskedDestination, '+94 •••• 9012');
+  }
+});
+
+
 
 
 

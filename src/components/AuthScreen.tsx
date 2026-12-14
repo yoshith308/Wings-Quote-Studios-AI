@@ -39,10 +39,15 @@ import {
 import {
   DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
   VERIFICATION_CHANNEL_OPTIONS,
+  createInitialChannelCooldowns,
   formatCountdownTimer,
   formatSpokenVerificationCode,
   formatVerificationChannelBadge,
+  setChannelCooldownValue,
+  tickChannelCooldowns,
+  type ChannelCooldownMap,
   type EmailVerificationDeliveryMode,
+  type NonEmailVerificationChannel,
   type RequestSecurityDetails,
   type VerificationChannel,
 } from '../utils/accessApproval';
@@ -120,9 +125,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [channelCode, setChannelCode] = useState('');
   const [channelSending, setChannelSending] = useState(false);
   const [channelVerifying, setChannelVerifying] = useState(false);
-  const [channelCooldown, setChannelCooldown] = useState(0);
-  const [channelCooldownTotal, setChannelCooldownTotal] = useState(
-    DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC
+  const [channelCooldowns, setChannelCooldowns] = useState<ChannelCooldownMap>(() =>
+    createInitialChannelCooldowns(0)
+  );
+  const [channelCooldownTotals, setChannelCooldownTotals] = useState<ChannelCooldownMap>(() =>
+    createInitialChannelCooldowns(DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC)
   );
   const [channelError, setChannelError] = useState<string | null>(null);
   const [channelInfo, setChannelInfo] = useState<string | null>(null);
@@ -144,13 +151,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     return () => window.clearInterval(t);
   }, [otpCooldown]);
 
+  const hasActiveChannelCooldown =
+    channelCooldowns.sms > 0 ||
+    channelCooldowns.phone_call > 0 ||
+    channelCooldowns.whatsapp > 0;
+
   useEffect(() => {
-    if (channelCooldown <= 0) return;
+    if (!hasActiveChannelCooldown) return;
     const t = window.setInterval(() => {
-      setChannelCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+      setChannelCooldowns((prev) => tickChannelCooldowns(prev));
     }, 1000);
     return () => window.clearInterval(t);
-  }, [channelCooldown]);
+  }, [hasActiveChannelCooldown]);
 
   useEffect(() => {
     return () => {
@@ -171,13 +183,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setOtpCooldown(safeSec);
   }, []);
 
-  const startChannelCooldownTimer = useCallback((seconds: number) => {
-    const safeSec = Math.max(1, Math.ceil(seconds));
-    setChannelCooldownTotal((prev) =>
-      safeSec > prev ? safeSec : DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC
-    );
-    setChannelCooldown(safeSec);
-  }, []);
+  const startChannelCooldownTimer = useCallback(
+    (channel: NonEmailVerificationChannel, seconds: number) => {
+      const safeSec = Math.max(1, Math.ceil(seconds));
+      setChannelCooldownTotals((prev) => ({
+        ...prev,
+        [channel]: safeSec > prev[channel] ? safeSec : DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
+      }));
+      setChannelCooldowns((prev) => setChannelCooldownValue(prev, channel, safeSec));
+    },
+    []
+  );
 
   const speakVerificationCode = useCallback((code: string) => {
     const phrase = formatSpokenVerificationCode(code);
@@ -450,7 +466,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setChannelMaskedDest(null);
       setChannelError(null);
       setChannelInfo(null);
-      setChannelCooldown(0);
+      setChannelCooldowns(createInitialChannelCooldowns(0));
+      setChannelCooldownTotals(
+        createInitialChannelCooldowns(DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC)
+      );
       setSmsSession(null);
       setVoiceSpokenCode(null);
       setWhatsappLaunchUrl(null);
@@ -559,7 +578,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   const handleSendSmsCode = async () => {
-    if (channelSending || channelCooldown > 0) return;
+    if (channelSending || channelCooldowns.sms > 0) return;
     setChannelSending(true);
     setChannelError(null);
     setChannelInfo(null);
@@ -571,16 +590,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setSmsSession(session);
       setChannelMaskedDest(session.maskedPhone);
       setChannelCode('');
-      startChannelCooldownTimer(DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
+      startChannelCooldownTimer('sms', DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
       setChannelInfo(
         `A 6-digit SMS verification code was sent to ${session.maskedPhone} via Firebase Phone Auth.`
       );
     } catch (err) {
-      setChannelError(
+      const errCode = (err as { code?: string } | null)?.code || '';
+      const errMsg =
         err instanceof Error
           ? err.message
-          : 'Unable to send SMS code right now. Switch to Email, Phone Call, or WhatsApp below.'
-      );
+          : 'Unable to send SMS code right now. Switch to Email, Phone Call, or WhatsApp below.';
+      if (errCode === 'auth/too-many-requests' || /too-many-requests|too many sms/i.test(errMsg)) {
+        startChannelCooldownTimer('sms', DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
+      }
+      setChannelError(errMsg);
     } finally {
       setChannelSending(false);
     }
@@ -633,7 +656,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   const handleSendSystemChannelOtp = async (channel: 'phone_call' | 'whatsapp') => {
-    if (channelSending || channelCooldown > 0) return;
+    if (channelSending || channelCooldowns[channel] > 0) return;
     setChannelSending(true);
     setChannelError(null);
     setChannelInfo(null);
@@ -654,7 +677,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           parsed = null;
         }
         if (parsed?.retryAfterSec && Number(parsed.retryAfterSec) > 0) {
-          startChannelCooldownTimer(Number(parsed.retryAfterSec));
+          startChannelCooldownTimer(channel, Number(parsed.retryAfterSec));
         }
         throw new Error(parsed?.error || `Unable to initiate verification (HTTP ${resp.status})`);
       }
@@ -673,7 +696,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setChannelMaskedDest(data.maskedDestination || phoneInput);
       setChannelChallengeToken(typeof data.challengeToken === 'string' ? data.challengeToken : null);
       setChannelCode('');
-      startChannelCooldownTimer(Number(data.cooldownSec) || DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
+      startChannelCooldownTimer(
+        channel,
+        Number(data.cooldownSec) || DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC
+      );
 
       if (channel === 'phone_call') {
         const code = typeof data.spokenCode === 'string' ? data.spokenCode : '';
@@ -1307,17 +1333,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             {/* CHANNEL 2: SMS Verification (Firebase Phone Auth — Zero New Secrets) */}
             {selectedChannel === 'sms' && (
               <div className="space-y-3">
-                <div id="auth-sms-recaptcha-container" className="hidden" />
+                <div id="auth-sms-recaptcha-container" className="min-h-0" />
                 <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-4 text-left space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-semibold text-sky-700 dark:text-sky-300">
                       <Smartphone className="w-4 h-4 shrink-0" />
                       <span>SMS 6-Digit Verification</span>
                     </div>
-                    {channelCooldown > 0 && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25">
+                    {channelCooldowns.sms > 0 && (
+                      <span
+                        data-testid="sms-cooldown-badge"
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25"
+                      >
                         <Clock className="w-3 h-3" />
-                        {formatCountdownTimer(channelCooldown)}
+                        {formatCountdownTimer(channelCooldowns.sms)}
                       </span>
                     )}
                   </div>
@@ -1332,7 +1361,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     />
                     <button
                       type="button"
-                      disabled={channelSending || channelCooldown > 0 || !phoneInput.trim()}
+                      disabled={channelSending || channelCooldowns.sms > 0 || !phoneInput.trim()}
                       onClick={() => void handleSendSmsCode()}
                       className="liquid-btn-primary w-full h-10 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
                     >
@@ -1340,14 +1369,34 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       <span>
                         {channelSending
                           ? 'Sending SMS…'
-                          : channelCooldown > 0
-                            ? `Resend SMS (${formatCountdownTimer(channelCooldown)})`
+                          : channelCooldowns.sms > 0
+                            ? `Resend SMS (${formatCountdownTimer(channelCooldowns.sms)})`
                             : smsSession
                               ? 'Resend 6-Digit SMS Code'
                               : 'Send 6-Digit SMS Code'}
                       </span>
                     </button>
                   </div>
+
+                  {channelCooldowns.sms > 0 && (
+                    <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-sky-600 dark:bg-sky-400 transition-[width] duration-1000 ease-linear"
+                        style={{
+                          width: `${Math.max(
+                            2,
+                            Math.min(
+                              100,
+                              Math.round(
+                                (channelCooldowns.sms / Math.max(1, channelCooldownTotals.sms)) *
+                                  100
+                              )
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {smsSession && (
@@ -1405,10 +1454,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       <PhoneCall className="w-4 h-4 shrink-0" />
                       <span>Automated Voice Call Verification</span>
                     </div>
-                    {channelCooldown > 0 && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25">
+                    {channelCooldowns.phone_call > 0 && (
+                      <span
+                        data-testid="phone-call-cooldown-badge"
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25"
+                      >
                         <Clock className="w-3 h-3" />
-                        {formatCountdownTimer(channelCooldown)}
+                        {formatCountdownTimer(channelCooldowns.phone_call)}
                       </span>
                     )}
                   </div>
@@ -1427,7 +1479,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     />
                     <button
                       type="button"
-                      disabled={channelSending || channelCooldown > 0 || !phoneInput.trim()}
+                      disabled={
+                        channelSending || channelCooldowns.phone_call > 0 || !phoneInput.trim()
+                      }
                       onClick={() => void handleSendSystemChannelOtp('phone_call')}
                       className="liquid-btn-primary w-full h-10 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
                     >
@@ -1435,8 +1489,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       <span>
                         {channelSending
                           ? 'Connecting Voice Call…'
-                          : channelCooldown > 0
-                            ? `Call Again in ${formatCountdownTimer(channelCooldown)}`
+                          : channelCooldowns.phone_call > 0
+                            ? `Call Again in ${formatCountdownTimer(channelCooldowns.phone_call)}`
                             : voiceSpokenCode
                               ? 'Request New Voice Code'
                               : 'Call & Speak 6-Digit Code'}
@@ -1444,7 +1498,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     </button>
                   </div>
 
-                  {channelCooldown > 0 && (
+                  {channelCooldowns.phone_call > 0 && (
                     <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
                       <div
                         className="h-full rounded-full bg-sky-600 dark:bg-sky-400 transition-[width] duration-1000 ease-linear"
@@ -1453,7 +1507,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                             2,
                             Math.min(
                               100,
-                              Math.round((channelCooldown / Math.max(1, channelCooldownTotal)) * 100)
+                              Math.round(
+                                (channelCooldowns.phone_call /
+                                  Math.max(1, channelCooldownTotals.phone_call)) *
+                                  100
+                              )
                             )
                           )}%`,
                         }}
@@ -1564,10 +1622,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       <MessageCircle className="w-4 h-4 shrink-0" />
                       <span>WhatsApp 6-Digit Verification</span>
                     </div>
-                    {channelCooldown > 0 && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25">
+                    {channelCooldowns.whatsapp > 0 && (
+                      <span
+                        data-testid="whatsapp-cooldown-badge"
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25"
+                      >
                         <Clock className="w-3 h-3" />
-                        {formatCountdownTimer(channelCooldown)}
+                        {formatCountdownTimer(channelCooldowns.whatsapp)}
                       </span>
                     )}
                   </div>
@@ -1586,7 +1647,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     />
                     <button
                       type="button"
-                      disabled={channelSending || channelCooldown > 0 || !phoneInput.trim()}
+                      disabled={
+                        channelSending || channelCooldowns.whatsapp > 0 || !phoneInput.trim()
+                      }
                       onClick={() => void handleSendSystemChannelOtp('whatsapp')}
                       className="liquid-btn-primary w-full h-10 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
                     >
@@ -1594,8 +1657,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       <span>
                         {channelSending
                           ? 'Preparing WhatsApp Code…'
-                          : channelCooldown > 0
-                            ? `Resend in ${formatCountdownTimer(channelCooldown)}`
+                          : channelCooldowns.whatsapp > 0
+                            ? `Resend in ${formatCountdownTimer(channelCooldowns.whatsapp)}`
                             : whatsappLaunchUrl
                               ? 'Generate Fresh WhatsApp Code'
                               : 'Send WhatsApp Code'}
@@ -1603,7 +1666,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     </button>
                   </div>
 
-                  {channelCooldown > 0 && (
+                  {channelCooldowns.whatsapp > 0 && (
                     <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
                       <div
                         className="h-full rounded-full bg-emerald-600 dark:bg-emerald-400 transition-[width] duration-1000 ease-linear"
@@ -1612,7 +1675,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                             2,
                             Math.min(
                               100,
-                              Math.round((channelCooldown / Math.max(1, channelCooldownTotal)) * 100)
+                              Math.round(
+                                (channelCooldowns.whatsapp /
+                                  Math.max(1, channelCooldownTotals.whatsapp)) *
+                                  100
+                              )
                             )
                           )}%`,
                         }}
@@ -1723,10 +1790,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             {selectedChannel !== 'email' && channelError && (
               <div
                 role="alert"
-                className="rounded-2xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs text-red-700 dark:text-red-300 flex items-start gap-2 leading-relaxed"
+                className="rounded-2xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs text-red-700 dark:text-red-300 space-y-2.5 leading-relaxed"
               >
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{channelError}</span>
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{channelError}</span>
+                </div>
+                {selectedChannel === 'sms' && (
+                  <button
+                    type="button"
+                    data-testid="sms-error-switch-email"
+                    onClick={() => handleSelectChannel('email')}
+                    className="liquid-btn-ghost w-full h-9 px-3 rounded-xl text-xs font-semibold text-sky-700 dark:text-sky-300 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    <span>Switch to Email Verification</span>
+                  </button>
+                )}
               </div>
             )}
           </div>

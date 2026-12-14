@@ -437,6 +437,44 @@ export function formatCountdownTimer(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
+export type NonEmailVerificationChannel = 'sms' | 'phone_call' | 'whatsapp';
+export type ChannelCooldownMap = Record<NonEmailVerificationChannel, number>;
+
+export function createInitialChannelCooldowns(initialValue = 0): ChannelCooldownMap {
+  const safe = Math.max(0, Math.floor(Number.isFinite(initialValue) ? initialValue : 0));
+  return {
+    sms: safe,
+    phone_call: safe,
+    whatsapp: safe,
+  };
+}
+
+export function setChannelCooldownValue(
+  prev: ChannelCooldownMap,
+  channel: NonEmailVerificationChannel,
+  seconds: number
+): ChannelCooldownMap {
+  const safeSec = Math.max(0, Math.ceil(Number.isFinite(seconds) ? seconds : 0));
+  return {
+    ...prev,
+    [channel]: safeSec,
+  };
+}
+
+export function tickChannelCooldowns(prev: ChannelCooldownMap): ChannelCooldownMap {
+  const nextSms = prev.sms <= 1 ? 0 : prev.sms - 1;
+  const nextCall = prev.phone_call <= 1 ? 0 : prev.phone_call - 1;
+  const nextWa = prev.whatsapp <= 1 ? 0 : prev.whatsapp - 1;
+  if (nextSms === prev.sms && nextCall === prev.phone_call && nextWa === prev.whatsapp) {
+    return prev;
+  }
+  return {
+    sms: nextSms,
+    phone_call: nextCall,
+    whatsapp: nextWa,
+  };
+}
+
 export function isValidVerificationChannel(val: unknown): val is VerificationChannel {
   return val === 'email' || val === 'sms' || val === 'phone_call' || val === 'whatsapp';
 }

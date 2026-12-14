@@ -33,7 +33,7 @@ export type IssueOtpResult =
   | { ok: false; retryAfterSec: number; error: string };
 
 export type VerifyOtpResult =
-  | { ok: true; verifiedAt: string }
+  | { ok: true; verifiedAt: string; maskedDestination?: string }
   | { ok: false; status: number; error: string; remainingAttempts?: number };
 
 export function escapeHtml(value: string): string {
@@ -301,6 +301,28 @@ export class EmailOtpStore {
     return result;
   }
 
+  public markChallengeTokenConsumed(rawToken: string | undefined | null, nowMs = Date.now()): void {
+    const trimmed = String(rawToken || '').trim();
+    if (!trimmed) return;
+    this.pruneStatelessGuards(nowMs);
+    const tokenDigest = crypto.createHash('sha256').update(trimmed).digest('hex');
+    let tokenExp = nowMs + EMAIL_OTP_TTL_MS;
+    try {
+      const dotIdx = trimmed.indexOf('.');
+      if (dotIdx > 0) {
+        const parsed = JSON.parse(
+          Buffer.from(trimmed.slice(0, dotIdx), 'base64url').toString('utf8')
+        ) as { exp?: unknown };
+        if (typeof parsed.exp === 'number' && Number.isFinite(parsed.exp)) {
+          tokenExp = Math.max(nowMs + 60_000, Math.min(parsed.exp, nowMs + EMAIL_OTP_TTL_MS * 2));
+        }
+      }
+    } catch {
+      // Fallback to default TTL window
+    }
+    this.consumedTokenDigests.set(tokenDigest, tokenExp);
+  }
+
   public getRecordForDebug(uid: string): StoredEmailOtpRecord | undefined {
     return this.records.get(uid);
   }
@@ -497,6 +519,9 @@ export function verifyOtpChallengeToken(params: {
   return {
     ok: true,
     verifiedAt: new Date(nowMs).toISOString(),
+    ...(typeof payload.maskedDestination === 'string' && payload.maskedDestination.trim()
+      ? { maskedDestination: payload.maskedDestination.trim().slice(0, 120) }
+      : {}),
   };
 }
 

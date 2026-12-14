@@ -1100,7 +1100,9 @@ export function createApiApp(): express.Express {
       const storeKey = `${authUser.uid}:${channel}`;
 
       let result = emailOtpStore.verify(storeKey, code);
-      if (!result.ok && !emailOtpStore.getRecordForDebug(storeKey) && challengeToken) {
+      if (result.ok && challengeToken) {
+        emailOtpStore.markChallengeTokenConsumed(challengeToken);
+      } else if (!result.ok && !emailOtpStore.getRecordForDebug(storeKey) && challengeToken) {
         result = emailOtpStore.verifyChallengeTokenFallback({
           token: challengeToken,
           uid: authUser.uid,
@@ -1121,9 +1123,10 @@ export function createApiApp(): express.Express {
       }
 
       const cleanMasked =
-        typeof body?.maskedDestination === 'string' && body.maskedDestination.trim()
+        result.maskedDestination ||
+        (typeof body?.maskedDestination === 'string' && body.maskedDestination.trim()
           ? body.maskedDestination.trim().slice(0, 120)
-          : undefined;
+          : undefined);
       const securityDetails = extractRequestSecurityContext({
         ip: req.ip,
         headers: req.headers,
@@ -1165,9 +1168,11 @@ export function createApiApp(): express.Express {
         typeof body?.challengeToken === 'string' ? body.challengeToken.trim() : '';
 
       let result = emailOtpStore.verify(authUser.uid, code);
-      // Serverless fallback: if the in-memory store does not hold a record (e.g. cold start / new instance),
-      // verify against the HMAC-SHA256 signed challengeToken with replay & per-UID brute-force protection.
-      if (!result.ok && !emailOtpStore.getRecordForDebug(authUser.uid) && challengeToken) {
+      if (result.ok && challengeToken) {
+        emailOtpStore.markChallengeTokenConsumed(challengeToken);
+      } else if (!result.ok && !emailOtpStore.getRecordForDebug(authUser.uid) && challengeToken) {
+        // Serverless fallback: if the in-memory store does not hold a record (e.g. cold start / new instance),
+        // verify against the HMAC-SHA256 signed challengeToken with replay & per-UID brute-force protection.
         result = emailOtpStore.verifyChallengeTokenFallback({
           token: challengeToken,
           uid: authUser.uid,

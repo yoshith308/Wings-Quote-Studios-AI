@@ -1101,11 +1101,33 @@ export async function startStandaloneSmsVerification(
         };
       } catch (retryErr) {
         clearMfaRecaptcha();
-        throw new FirebaseAuthActionError(
-          formatFirebaseAuthError(retryErr, 'mfa'),
-          getFirebaseErrorCode(retryErr)
-        );
+        const retryCode = getFirebaseErrorCode(retryErr);
+        if (retryCode === 'auth/requires-recent-login') {
+          throw new FirebaseAuthActionError(
+            'For security, SMS verification requires a recent sign-in. Sign out and sign back in to use SMS, or switch immediately to Email, Phone Call, or WhatsApp verification.',
+            retryCode
+          );
+        }
+        if (retryCode === 'auth/too-many-requests') {
+          throw new FirebaseAuthActionError(
+            'Too many SMS verification requests were sent recently. Wait 60 seconds before retrying SMS, or switch immediately to Email, Phone Call, or WhatsApp verification.',
+            retryCode
+          );
+        }
+        throw new FirebaseAuthActionError(formatFirebaseAuthError(retryErr, 'mfa'), retryCode);
       }
+    }
+    if (code === 'auth/requires-recent-login') {
+      throw new FirebaseAuthActionError(
+        'For security, SMS verification requires a recent sign-in. Sign out and sign back in to use SMS, or switch immediately to Email, Phone Call, or WhatsApp verification.',
+        code
+      );
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new FirebaseAuthActionError(
+        'Too many SMS verification requests were sent recently. Wait 60 seconds before retrying SMS, or switch immediately to Email, Phone Call, or WhatsApp verification.',
+        code
+      );
     }
     if (code === 'auth/operation-not-allowed') {
       throw new FirebaseAuthActionError(
@@ -1166,6 +1188,18 @@ export async function confirmStandaloneSmsVerification(
     };
   } catch (error) {
     const code = getFirebaseErrorCode(error);
+    if (code === 'auth/requires-recent-login') {
+      throw new FirebaseAuthActionError(
+        'For security, confirming SMS verification requires a recent sign-in. Sign out and sign back in to use SMS, or switch immediately to Email, Phone Call, or WhatsApp verification.',
+        code
+      );
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new FirebaseAuthActionError(
+        'Too many SMS verification attempts right now. Wait 60 seconds before retrying SMS, or switch immediately to Email, Phone Call, or WhatsApp verification.',
+        code
+      );
+    }
     if (code === 'auth/invalid-verification-code') {
       throw new FirebaseAuthActionError(
         'Incorrect 6-digit SMS code. Check your messages and try again.',
