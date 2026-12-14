@@ -46,12 +46,141 @@ service cloud.firestore {
       return !(key in data) || data[key] is map;
     }
 
+    function isValidTagItem(tags, idx) {
+      return tags.size() <= idx || (tags[idx] is string && tags[idx].size() <= 40);
+    }
+
     function isValidTagList(data) {
       return !('tags' in data) || (
         data.tags is list &&
         data.tags.size() <= 12 &&
-        (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 40))
+        isValidTagItem(data.tags, 0) &&
+        isValidTagItem(data.tags, 1) &&
+        isValidTagItem(data.tags, 2) &&
+        isValidTagItem(data.tags, 3) &&
+        isValidTagItem(data.tags, 4) &&
+        isValidTagItem(data.tags, 5) &&
+        isValidTagItem(data.tags, 6) &&
+        isValidTagItem(data.tags, 7) &&
+        isValidTagItem(data.tags, 8) &&
+        isValidTagItem(data.tags, 9) &&
+        isValidTagItem(data.tags, 10) &&
+        isValidTagItem(data.tags, 11)
       );
+    }
+
+    function isBlockedUser(userId) {
+      return exists(/databases/$(database)/documents/blocked_users/$(userId));
+    }
+
+    function isActiveWorkspaceOwner(userId) {
+      return isOwner(userId) && !isBlockedUser(userId);
+    }
+
+    function isApprovedUser() {
+      return isSignedIn()
+        && !isBlockedUser(request.auth.uid)
+        && exists(/databases/$(database)/documents/approved_users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/approved_users/$(request.auth.uid)).data.approved == true;
+    }
+
+    function isApprovedOwner() {
+      return isApprovedUser()
+        && get(/databases/$(database)/documents/approved_users/$(request.auth.uid)).data.role == 'owner';
+    }
+
+    function isOwnerBootstrapEligible(userId) {
+      return isOwner(userId)
+        && !isBlockedUser(userId)
+        && (
+          (request.auth.token.email == 'yoshithvihansa9@gmail.com' && request.auth.token.email_verified == true) ||
+          (
+            exists(/databases/$(database)/documents/users/$(userId)) &&
+            !(
+              exists(/databases/$(database)/documents/access_requests/$(userId)) &&
+              get(/databases/$(database)/documents/access_requests/$(userId)).data.status == 'removed'
+            )
+          )
+        );
+    }
+
+    function isValidSecurityDetails(data) {
+      return !('securityDetails' in data) || (
+        data.securityDetails is map
+        && data.securityDetails.keys().hasOnly([
+          'ipAddress', 'browser', 'os', 'device', 'location', 'timezone', 'userAgent', 'verifiedAt'
+        ])
+        && isOptionalString(data.securityDetails, 'ipAddress', 64)
+        && isOptionalString(data.securityDetails, 'browser', 80)
+        && isOptionalString(data.securityDetails, 'os', 80)
+        && isOptionalString(data.securityDetails, 'device', 100)
+        && isOptionalString(data.securityDetails, 'location', 180)
+        && isOptionalString(data.securityDetails, 'timezone', 64)
+        && isOptionalString(data.securityDetails, 'userAgent', 320)
+        && isOptionalString(data.securityDetails, 'verifiedAt', 64)
+      );
+    }
+
+    function isValidApprovedUser(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'role', 'approved',
+          'emailOtpVerified', 'approvedBy', 'approvedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'role', 'approved',
+          'emailOtpVerified', 'approvedBy', 'approvedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.uid == userId
+        && isValidId(userId)
+        && data.email is string && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.role in ['owner', 'member']
+        && data.approved is bool
+        && data.emailOtpVerified is bool
+        && data.approvedBy is string && data.approvedBy.size() <= 200
+        && data.approvedAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccessRequest(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'status', 'emailOtpVerified', 'requestedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'status', 'emailOtpVerified',
+          'requestedAt', 'reviewedBy', 'reviewedAt', 'blocked', 'declineReason', 'securityDetails'
+        ])
+        && data.uid == userId
+        && isValidId(userId)
+        && data.email is string && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.status in ['pending', 'approved', 'declined', 'removed']
+        && data.emailOtpVerified is bool
+        && (data.status != 'pending' || data.emailOtpVerified == true)
+        && data.requestedAt is timestamp
+        && isOptionalString(data, 'reviewedBy', 200)
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && isOptionalBool(data, 'blocked')
+        && isOptionalString(data, 'declineReason', 240)
+        && isValidSecurityDetails(data);
+    }
+
+    function isValidBlockedUser(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'blockedBy', 'blockedAt', 'reason'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'blockedBy', 'blockedAt', 'reason', 'securityDetails'
+        ])
+        && data.uid == userId
+        && isValidId(userId)
+        && data.email is string && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.blockedBy is string && data.blockedBy.size() >= 1 && data.blockedBy.size() <= 200
+        && data.blockedAt is timestamp
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240
+        && isValidSecurityDetails(data);
     }
 
     function isValidUserProfile(data, userId) {
@@ -221,17 +350,19 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Account-private root profile & nested collections
+    // Account-private root profile & nested collections (revoked immediately if account is blocked)
     match /users/{userId} {
-      allow get: if isValidId(userId) && isOwner(userId);
+      allow get: if isValidId(userId) && isOwner(userId) && !isBlockedUser(userId);
       allow list: if false;
       allow create: if isValidId(userId)
         && isOwner(userId)
+        && !isBlockedUser(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId)
         && isOwner(userId)
+        && !isBlockedUser(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
@@ -242,18 +373,18 @@ service cloud.firestore {
           'pdfBranding', 'qrVerificationConfig', 'documentDefaults',
           'conflictStrategy', 'onboardingCompleted', 'updatedAt'
         ]);
-      allow delete: if isValidId(userId) && isOwner(userId);
+      allow delete: if isValidId(userId) && isOwner(userId) && !isBlockedUser(userId);
 
       match /items/{itemId} {
-        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(itemId) && isActiveWorkspaceOwner(userId);
+        allow list: if isValidId(userId) && isActiveWorkspaceOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isValidId(userId) && isValidId(itemId)
-          && isOwner(userId)
+          && isActiveWorkspaceOwner(userId)
           && isValidCatalogItem(incoming(), userId, itemId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId) && isValidId(itemId)
-          && isOwner(userId)
+          && isActiveWorkspaceOwner(userId)
           && isValidCatalogItem(incoming(), userId, itemId)
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
@@ -264,19 +395,19 @@ service cloud.firestore {
             'material', 'stockLevel', 'reorderPoint', 'description',
             'imageDataUrl', 'deleted', 'updatedAt'
           ]);
-        allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(itemId) && isActiveWorkspaceOwner(userId);
       }
 
       match /customers/{customerId} {
-        allow get: if isValidId(userId) && isValidId(customerId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(customerId) && isActiveWorkspaceOwner(userId);
+        allow list: if isValidId(userId) && isActiveWorkspaceOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isValidId(userId) && isValidId(customerId)
-          && isOwner(userId)
+          && isActiveWorkspaceOwner(userId)
           && isValidCustomer(incoming(), userId, customerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId) && isValidId(customerId)
-          && isOwner(userId)
+          && isActiveWorkspaceOwner(userId)
           && isValidCustomer(incoming(), userId, customerId)
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
@@ -286,19 +417,19 @@ service cloud.firestore {
             'businessName', 'contactPerson', 'email', 'phone',
             'address', 'taxNumber', 'notes', 'updatedAt'
           ]);
-        allow delete: if isValidId(userId) && isValidId(customerId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(customerId) && isActiveWorkspaceOwner(userId);
       }
 
       match /presets/{presetId} {
-        allow get: if isValidId(userId) && isValidId(presetId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(presetId) && isActiveWorkspaceOwner(userId);
+        allow list: if isValidId(userId) && isActiveWorkspaceOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isValidId(userId) && isValidId(presetId)
-          && isOwner(userId)
+          && isActiveWorkspaceOwner(userId)
           && isValidPreset(incoming(), userId, presetId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId) && isValidId(presetId)
-          && isOwner(userId)
+          && isActiveWorkspaceOwner(userId)
           && isValidPreset(incoming(), userId, presetId)
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
@@ -308,19 +439,19 @@ service cloud.firestore {
             'name', 'category', 'tags', 'isOfficial', 'accentColor',
             'secondaryColor', 'layoutStyle', 'config', 'updatedAt'
           ]);
-        allow delete: if isValidId(userId) && isValidId(presetId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(presetId) && isActiveWorkspaceOwner(userId);
       }
 
       match /assets/{assetId} {
-        allow get: if isValidId(userId) && isValidId(assetId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(assetId) && isActiveWorkspaceOwner(userId);
+        allow list: if isValidId(userId) && isActiveWorkspaceOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isValidId(userId) && isValidId(assetId)
-          && isOwner(userId)
+          && isActiveWorkspaceOwner(userId)
           && isValidAsset(incoming(), userId, assetId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId) && isValidId(assetId)
-          && isOwner(userId)
+          && isActiveWorkspaceOwner(userId)
           && isValidAsset(incoming(), userId, assetId)
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
@@ -329,19 +460,19 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'assetType', 'dataUrl', 'defaultOpacity', 'updatedAt'
           ]);
-        allow delete: if isValidId(userId) && isValidId(assetId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(assetId) && isActiveWorkspaceOwner(userId);
       }
 
       match /emailTemplates/{templateId} {
-        allow get: if isValidId(userId) && isValidId(templateId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(templateId) && isActiveWorkspaceOwner(userId);
+        allow list: if isValidId(userId) && isActiveWorkspaceOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isValidId(userId) && isValidId(templateId)
-          && isOwner(userId)
+          && isActiveWorkspaceOwner(userId)
           && isValidEmailTemplate(incoming(), userId, templateId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId) && isValidId(templateId)
-          && isOwner(userId)
+          && isActiveWorkspaceOwner(userId)
           && isValidEmailTemplate(incoming(), userId, templateId)
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
@@ -350,19 +481,19 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'subject', 'body', 'includeQuoteNumber', 'updatedAt'
           ]);
-        allow delete: if isValidId(userId) && isValidId(templateId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(templateId) && isActiveWorkspaceOwner(userId);
       }
 
       match /quotations/{quotationId} {
-        allow get: if isValidId(userId) && isValidId(quotationId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(quotationId) && isActiveWorkspaceOwner(userId);
+        allow list: if isValidId(userId) && isActiveWorkspaceOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isValidId(userId) && isValidId(quotationId)
-          && isOwner(userId)
+          && isActiveWorkspaceOwner(userId)
           && isValidQuotation(incoming(), userId, quotationId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId) && isValidId(quotationId)
-          && isOwner(userId)
+          && isActiveWorkspaceOwner(userId)
           && isValidQuotation(incoming(), userId, quotationId)
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
@@ -372,7 +503,7 @@ service cloud.firestore {
             'quoteNumber', 'status', 'currency', 'customerId', 'presetId',
             'publicShareId', 'payload', 'grandTotal', 'updatedAt'
           ]);
-        allow delete: if isValidId(userId) && isValidId(quotationId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(quotationId) && isActiveWorkspaceOwner(userId);
       }
     }
 
@@ -399,6 +530,116 @@ service cloud.firestore {
       allow delete: if isValidId(shareId)
         && isVerified()
         && existing().ownerId == request.auth.uid;
+    }
+
+    // Multi-owner approved workspace users (existing owners auto-bootstrap; approved owners manage roles & access)
+    match /approved_users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isApprovedUser());
+      allow list: if isApprovedUser();
+      allow create: if isValidId(userId)
+        && isValidApprovedUser(incoming(), userId)
+        && incoming().approved == true
+        && incoming().approvedAt == request.time
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isApprovedOwner() && incoming().role in ['member', 'owner']) ||
+          (isOwnerBootstrapEligible(userId) && incoming().role == 'owner' && incoming().emailOtpVerified == true)
+        );
+      allow update: if isValidId(userId)
+        && isApprovedOwner()
+        && isValidApprovedUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'displayName', 'role', 'approved', 'emailOtpVerified',
+          'approvedBy', 'approvedAt', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isApprovedOwner() && userId != request.auth.uid;
+    }
+
+    // One-time new-user access approval requests with security telemetry (reviewed strictly by approved owners)
+    match /access_requests/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isApprovedOwner());
+      allow list: if isApprovedOwner();
+      allow create: if isValidId(userId)
+        && isValidAccessRequest(incoming(), userId)
+        && (
+          (
+            isOwner(userId)
+            && !isBlockedUser(userId)
+            && incoming().status == 'pending'
+            && incoming().emailOtpVerified == true
+            && incoming().requestedAt == request.time
+            && !('reviewedBy' in incoming())
+            && !('reviewedAt' in incoming())
+            && !('blocked' in incoming())
+          ) || (
+            isApprovedOwner()
+            && userId != request.auth.uid
+            && incoming().status == 'removed'
+            && incoming().emailOtpVerified == false
+            && incoming().blocked == false
+            && incoming().requestedAt == request.time
+            && incoming().reviewedAt == request.time
+            && ('reviewedBy' in incoming()) && incoming().reviewedBy.size() >= 1
+          )
+        );
+      allow update: if isValidId(userId)
+        && isValidAccessRequest(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'displayName', 'status', 'emailOtpVerified', 'requestedAt',
+          'reviewedBy', 'reviewedAt', 'blocked', 'declineReason', 'securityDetails'
+        ])
+        && (
+          (
+            isApprovedOwner()
+            && incoming().status in ['approved', 'declined']
+            && incoming().requestedAt == existing().requestedAt
+            && incoming().reviewedAt == request.time
+            && ('reviewedBy' in incoming()) && incoming().reviewedBy.size() >= 1
+          ) || (
+            isApprovedOwner()
+            && userId != request.auth.uid
+            && incoming().status == 'removed'
+            && incoming().emailOtpVerified == false
+            && incoming().blocked == false
+            && incoming().requestedAt == request.time
+            && incoming().reviewedAt == request.time
+            && ('reviewedBy' in incoming()) && incoming().reviewedBy.size() >= 1
+          ) || (
+            isOwner(userId)
+            && !isBlockedUser(userId)
+            && existing().status in ['pending', 'removed']
+            && incoming().status == 'pending'
+            && incoming().emailOtpVerified == true
+            && incoming().requestedAt == request.time
+            && !('reviewedBy' in incoming())
+            && !('reviewedAt' in incoming())
+            && !('blocked' in incoming())
+          )
+        );
+      allow delete: if isValidId(userId) && isApprovedOwner();
+    }
+
+    // Automatically populated when an owner declines a request or revokes an account
+    match /blocked_users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isApprovedOwner());
+      allow list: if isApprovedOwner();
+      allow create: if isValidId(userId)
+        && isApprovedOwner()
+        && userId != request.auth.uid
+        && isValidBlockedUser(incoming(), userId)
+        && incoming().blockedAt == request.time;
+      allow update: if isValidId(userId)
+        && isApprovedOwner()
+        && userId != request.auth.uid
+        && isValidBlockedUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().blockedAt == request.time;
+      allow delete: if isValidId(userId) && isApprovedOwner();
     }
   }
 }

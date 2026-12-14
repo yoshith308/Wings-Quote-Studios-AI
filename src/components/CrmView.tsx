@@ -20,7 +20,7 @@ import {
 import type { CurrencyCode, Customer, Quotation } from '../types';
 import { formatMoney } from '../utils/calculations';
 import { computeCrmFollowUpRadar, type CrmFollowUpSignal } from '../utils/crmRadar';
-import { readJsonResponse } from '../utils/safeFetchJson';
+import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import { MagneticGlassCard } from './MagneticGlassCard';
 import { LiquidSkeleton } from './LiquidSkeleton';
 
@@ -184,7 +184,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
     const formattedTotal = formatMoney(signal.grandTotalLkr, defaultCurrency);
     setDraftingId(signal.quotationId);
     try {
-      const resp = await fetch('/api/ai/crm-followup-email', {
+      const resp = await authFetch('/api/ai/crm-followup-email', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

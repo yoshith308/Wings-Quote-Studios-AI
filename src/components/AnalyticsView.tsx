@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { readJsonResponse } from '../utils/safeFetchJson';
+import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import {
   DndContext,
   closestCenter,
@@ -270,7 +270,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     setForecastLoading(true);
     setForecastError(null);
     try {
-      const res = await fetch('/api/ai/forecast', {
+      const res = await authFetch('/api/ai/forecast', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

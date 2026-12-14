@@ -434,8 +434,9 @@ export const LiquidGlassCaret: React.FC = () => {
         }
       }
 
+      const keyStr = typeof e.key === 'string' ? e.key : '';
       // Track every keydown & held arrow key repeat tick at 60fps
-      if (arrowDir || NAV_IMPULSE_KEYS.has(e.key) || e.key.length === 1) {
+      if (arrowDir || (keyStr && (NAV_IMPULSE_KEYS.has(keyStr) || keyStr.length === 1))) {
         scheduleSync(true, arrowDir);
       }
     };

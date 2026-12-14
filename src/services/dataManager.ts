@@ -10,6 +10,7 @@ import {
   updateDoc,
   deleteDoc,
   where,
+  writeBatch,
   Timestamp,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
@@ -51,10 +52,20 @@ import {
   collectPropagatableShareIds,
 } from '../utils/qrPortalSync';
 import { normalizeGlobalDocumentDefaults } from '../utils/documentSettings';
+import {
+  resolveApprovalGateStep,
+  type AccessRequestRecord,
+  type ApprovalRole,
+  type ApprovedUserRecord,
+  type BlockedUserRecord,
+  type RequestSecurityDetails,
+} from '../utils/accessApproval';
+import { authFetch } from '../utils/safeFetchJson';
 
 const LOCAL_PREFIX = 'wings_erp_cache_v1_';
 const PUBLIC_LOCAL_KEY = 'wings_public_quotes_v1';
 const OFFLINE_QUEUE_PREFIX = 'wings_offline_queue_v1_';
+const PUBLIC_OWNER_TOKENS_KEY = 'wings_public_quote_owner_tokens_v1';
 
 function timestampToIso(val: unknown): string {
   if (val instanceof Timestamp) return val.toDate().toISOString();
@@ -161,7 +172,13 @@ export function clearPrivateLocalCaches(): void {
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const k = localStorage.key(i);
-      if (k && k.startsWith(LOCAL_PREFIX)) {
+      if (
+        k &&
+        (k.startsWith(LOCAL_PREFIX) ||
+          k.startsWith(OFFLINE_QUEUE_PREFIX) ||
+          k === PUBLIC_OWNER_TOKENS_KEY ||
+          k === PUBLIC_LOCAL_KEY)
+      ) {
         keysToRemove.push(k);
       }
     }
@@ -409,8 +426,584 @@ export async function ensureUserWorkspaceInFirestore(
   }
 }
 
+function parseSecurityDetails(raw: unknown): RequestSecurityDetails | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const ipAddress = typeof obj.ipAddress === 'string' ? obj.ipAddress.slice(0, 64) : '';
+  const browser = typeof obj.browser === 'string' ? obj.browser.slice(0, 80) : '';
+  const os = typeof obj.os === 'string' ? obj.os.slice(0, 80) : '';
+  const device = typeof obj.device === 'string' ? obj.device.slice(0, 100) : '';
+  const location = typeof obj.location === 'string' ? obj.location.slice(0, 180) : '';
+  const timezone = typeof obj.timezone === 'string' ? obj.timezone.slice(0, 64) : '';
+  const userAgent = typeof obj.userAgent === 'string' ? obj.userAgent.slice(0, 320) : '';
+  const verifiedAt = typeof obj.verifiedAt === 'string' ? obj.verifiedAt.slice(0, 64) : '';
+  if (!ipAddress && !browser && !device && !location && !verifiedAt) return undefined;
+  return {
+    ipAddress: ipAddress || 'Unavailable',
+    browser: browser || 'Unknown Browser',
+    os: os || 'Unknown OS',
+    device: device || 'Unknown Device',
+    location: location || 'Unknown location',
+    timezone: timezone || 'UTC',
+    userAgent,
+    verifiedAt: verifiedAt || new Date().toISOString(),
+  };
+}
+
+function sanitizeSecurityDetailsForFirestore(
+  sec?: RequestSecurityDetails | null
+): RequestSecurityDetails | undefined {
+  if (!sec) return undefined;
+  return {
+    ipAddress: String(sec.ipAddress || 'Unavailable').slice(0, 64),
+    browser: String(sec.browser || 'Unknown Browser').slice(0, 80),
+    os: String(sec.os || 'Unknown OS').slice(0, 80),
+    device: String(sec.device || 'Unknown Device').slice(0, 100),
+    location: String(sec.location || 'Unknown location').slice(0, 180),
+    timezone: String(sec.timezone || 'UTC').slice(0, 64),
+    userAgent: String(sec.userAgent || '').slice(0, 320),
+    verifiedAt: String(sec.verifiedAt || new Date().toISOString()).slice(0, 64),
+  };
+}
+
+function parseApprovedUserDoc(uid: string, d: Record<string, unknown>): ApprovedUserRecord {
+  return {
+    uid: String(d.uid || uid),
+    email: String(d.email || ''),
+    displayName: String(d.displayName || 'Workspace Member'),
+    role: d.role === 'owner' ? 'owner' : 'member',
+    approved: Boolean(d.approved),
+    emailOtpVerified: Boolean(d.emailOtpVerified),
+    approvedBy: String(d.approvedBy || ''),
+    approvedAt: timestampToIso(d.approvedAt),
+    createdAt: timestampToIso(d.createdAt),
+    updatedAt: timestampToIso(d.updatedAt),
+  };
+}
+
+function parseAccessRequestDoc(uid: string, d: Record<string, unknown>): AccessRequestRecord {
+  const rawStatus = String(d.status || 'pending');
+  const status: AccessRequestRecord['status'] =
+    rawStatus === 'approved' || rawStatus === 'declined' || rawStatus === 'removed'
+      ? rawStatus
+      : 'pending';
+  return {
+    uid: String(d.uid || uid),
+    email: String(d.email || ''),
+    displayName: String(d.displayName || 'New User'),
+    status,
+    emailOtpVerified: Boolean(d.emailOtpVerified),
+    requestedAt: timestampToIso(d.requestedAt),
+    reviewedBy: typeof d.reviewedBy === 'string' ? d.reviewedBy : undefined,
+    reviewedAt: d.reviewedAt ? timestampToIso(d.reviewedAt) : undefined,
+    blocked: typeof d.blocked === 'boolean' ? d.blocked : undefined,
+    declineReason: typeof d.declineReason === 'string' ? d.declineReason : undefined,
+    securityDetails: parseSecurityDetails(d.securityDetails),
+  };
+}
+
+function parseBlockedUserDoc(uid: string, d: Record<string, unknown>): BlockedUserRecord {
+  return {
+    uid: String(d.uid || uid),
+    email: String(d.email || ''),
+    displayName: String(d.displayName || 'Blocked Account'),
+    blockedBy: String(d.blockedBy || 'Workspace Owner'),
+    blockedAt: timestampToIso(d.blockedAt),
+    reason: String(d.reason || 'Access request declined by workspace owner'),
+    securityDetails: parseSecurityDetails(d.securityDetails),
+  };
+}
+
+export async function getBlockedUserRecord(uid: string): Promise<BlockedUserRecord | null> {
+  try {
+    const snap = await getDoc(doc(db, 'blocked_users', uid));
+    if (!snap.exists()) return null;
+    return parseBlockedUserDoc(uid, snap.data() as Record<string, unknown>);
+  } catch (err) {
+    if (isFirestoreOfflineError(err)) return null;
+    return null;
+  }
+}
+
+export async function getApprovedUserRecord(uid: string): Promise<ApprovedUserRecord | null> {
+  try {
+    const snap = await getDoc(doc(db, 'approved_users', uid));
+    if (!snap.exists()) return null;
+    return parseApprovedUserDoc(uid, snap.data() as Record<string, unknown>);
+  } catch (err) {
+    if (isFirestoreOfflineError(err)) return null;
+    throw err;
+  }
+}
+
+export async function bootstrapOwnerApproval(user: User): Promise<ApprovedUserRecord> {
+  const ref = doc(db, 'approved_users', user.uid);
+  const email = (user.email || '').trim().toLowerCase().slice(0, 200);
+  const displayName = (user.displayName || email.split('@')[0] || 'Workspace Owner')
+    .trim()
+    .slice(0, 120);
+  const nowIso = new Date().toISOString();
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        uid: user.uid,
+        email,
+        displayName,
+        role: 'owner',
+        approved: true,
+        emailOtpVerified: true,
+        approvedBy: email || 'system-bootstrap',
+        approvedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-fatal: existing owners still proceed smoothly if offline or racing
+  }
+  return {
+    uid: user.uid,
+    email,
+    displayName,
+    role: 'owner',
+    approved: true,
+    emailOtpVerified: true,
+    approvedBy: email || 'system-bootstrap',
+    approvedAt: nowIso,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export async function getAccessRequest(uid: string): Promise<AccessRequestRecord | null> {
+  try {
+    const snap = await getDoc(doc(db, 'access_requests', uid));
+    if (!snap.exists()) return null;
+    return parseAccessRequestDoc(uid, snap.data() as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
+export async function submitAccessRequest(
+  user: User,
+  securityDetails?: RequestSecurityDetails | null
+): Promise<void> {
+  const path = `access_requests/${user.uid}`;
+  const ref = doc(db, 'access_requests', user.uid);
+  const email = (user.email || '').trim().toLowerCase().slice(0, 200);
+  const displayName = (user.displayName || email.split('@')[0] || 'New User')
+    .trim()
+    .slice(0, 120);
+  const cleanSec = sanitizeSecurityDetailsForFirestore(securityDetails);
+  try {
+    const payload: Record<string, unknown> = {
+      uid: user.uid,
+      email,
+      displayName,
+      status: 'pending',
+      emailOtpVerified: true,
+      requestedAt: serverTimestamp(),
+      ...(cleanSec ? { securityDetails: cleanSec } : {}),
+    };
+    await setDoc(ref, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeUserApprovalGate(
+  uid: string,
+  handlers: {
+    onApproved: (record: ApprovedUserRecord) => void;
+    onRequestUpdated: (request: AccessRequestRecord | null) => void;
+    onBlocked?: (record: BlockedUserRecord) => void;
+  }
+): () => void {
+  const unsubBlocked = onSnapshot(
+    doc(db, 'blocked_users', uid),
+    (snap) => {
+      if (!snap.exists()) return;
+      handlers.onBlocked?.(parseBlockedUserDoc(uid, snap.data() as Record<string, unknown>));
+    },
+    () => {
+      // Non-fatal
+    }
+  );
+
+  const unsubApproved = onSnapshot(
+    doc(db, 'approved_users', uid),
+    (snap) => {
+      if (!snap.exists()) return;
+      const rec = parseApprovedUserDoc(uid, snap.data() as Record<string, unknown>);
+      if (rec.approved) {
+        handlers.onApproved(rec);
+      }
+    },
+    () => {
+      // Non-fatal while waiting for approval
+    }
+  );
+
+  const unsubReq = onSnapshot(
+    doc(db, 'access_requests', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        handlers.onRequestUpdated(null);
+        return;
+      }
+      handlers.onRequestUpdated(parseAccessRequestDoc(uid, snap.data() as Record<string, unknown>));
+    },
+    () => {
+      // Non-fatal
+    }
+  );
+
+  return () => {
+    unsubBlocked();
+    unsubApproved();
+    unsubReq();
+  };
+}
+
+export function subscribeActiveUserBlockedStatus(
+  uid: string,
+  onBlocked: (record: BlockedUserRecord) => void
+): () => void {
+  return onSnapshot(
+    doc(db, 'blocked_users', uid),
+    (snap) => {
+      if (!snap.exists()) return;
+      onBlocked(parseBlockedUserDoc(uid, snap.data() as Record<string, unknown>));
+    },
+    () => {
+      // Ignore permission/offline noise
+    }
+  );
+}
+
+/**
+ * Listens for removal of an active signed-in user's `/approved_users/{uid}` document.
+ * Fires only after an approved document was seen (or confirmed absent on live update) and
+ * skips firing when the user was simultaneously moved to `blocked_users` (handled by `onBlocked`).
+ */
+export function subscribeActiveUserApprovalStatus(
+  uid: string,
+  onRemovedWithoutBlocking: () => void
+): () => void {
+  let sawApprovedDoc = false;
+  return onSnapshot(
+    doc(db, 'approved_users', uid),
+    (snap) => {
+      if (snap.exists() && snap.data()?.approved === true) {
+        sawApprovedDoc = true;
+        return;
+      }
+      if (!sawApprovedDoc) return;
+      void getBlockedUserRecord(uid).then((blockedRec) => {
+        if (!blockedRec) {
+          onRemovedWithoutBlocking();
+        }
+      });
+    },
+    () => {
+      // Ignore permission/offline noise
+    }
+  );
+}
+
+export function subscribePendingAccessRequests(
+  onUpdate: (requests: AccessRequestRecord[]) => void
+): () => void {
+  const q = query(collection(db, 'access_requests'), where('status', '==', 'pending'));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) =>
+        parseAccessRequestDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      list.sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
+      onUpdate(list);
+    },
+    () => {
+      // Silently ignore if current user is not an approved owner
+    }
+  );
+}
+
+export function subscribeApprovedUsers(
+  onUpdate: (users: ApprovedUserRecord[]) => void
+): () => void {
+  return onSnapshot(
+    collection(db, 'approved_users'),
+    (snap) => {
+      const list = snap.docs.map((d) =>
+        parseApprovedUserDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      list.sort((a, b) => {
+        if (a.role !== b.role) return a.role === 'owner' ? -1 : 1;
+        return b.approvedAt.localeCompare(a.approvedAt);
+      });
+      onUpdate(list);
+    },
+    () => {
+      // Silently ignore if permissions are not yet active
+    }
+  );
+}
+
+export function subscribeBlockedUsers(
+  onUpdate: (blocked: BlockedUserRecord[]) => void
+): () => void {
+  return onSnapshot(
+    collection(db, 'blocked_users'),
+    (snap) => {
+      const list = snap.docs.map((d) =>
+        parseBlockedUserDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      list.sort((a, b) => b.blockedAt.localeCompare(a.blockedAt));
+      onUpdate(list);
+    },
+    () => {
+      // Silently ignore if current user is not an approved owner
+    }
+  );
+}
+
+export async function approveAccessRequest(
+  request: AccessRequestRecord,
+  reviewerEmail: string,
+  grantRole: ApprovalRole = 'member'
+): Promise<void> {
+  const reviewer = (reviewerEmail || auth.currentUser?.email || 'workspace-owner')
+    .trim()
+    .slice(0, 200);
+  const approvedRef = doc(db, 'approved_users', request.uid);
+  const existingApproved = await getDoc(approvedRef);
+  const role: ApprovalRole =
+    grantRole === 'owner' || existingApproved.data()?.role === 'owner' ? 'owner' : 'member';
+
+  if (existingApproved.exists()) {
+    await updateDoc(approvedRef, {
+      email: request.email.slice(0, 200),
+      displayName: request.displayName.slice(0, 120),
+      role,
+      approved: true,
+      emailOtpVerified: true,
+      approvedBy: reviewer,
+      approvedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    await setDoc(approvedRef, {
+      uid: request.uid,
+      email: request.email.slice(0, 200),
+      displayName: request.displayName.slice(0, 120),
+      role,
+      approved: true,
+      emailOtpVerified: true,
+      approvedBy: reviewer,
+      approvedAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  // Ensure any prior block record is cleared if re-approved explicitly by an owner
+  try {
+    await deleteDoc(doc(db, 'blocked_users', request.uid));
+  } catch {
+    // Non-fatal if doc does not exist
+  }
+
+  const reqRef = doc(db, 'access_requests', request.uid);
+  await updateDoc(reqRef, {
+    status: 'approved',
+    blocked: false,
+    reviewedBy: reviewer,
+    reviewedAt: serverTimestamp(),
+  });
+}
+
+/**
+ * Declines a pending request, automatically blocks the account in `/blocked_users/{uid}`,
+ * revokes any approved/pending access atomically, and purges any server-side OTP.
+ */
+export async function declineAccessRequest(
+  request: AccessRequestRecord,
+  reviewerEmail: string,
+  reason = 'Access request declined by workspace owner'
+): Promise<void> {
+  const reviewer = (reviewerEmail || auth.currentUser?.email || 'workspace-owner')
+    .trim()
+    .slice(0, 200);
+  const cleanReason = (reason || 'Access request declined by workspace owner')
+    .trim()
+    .slice(0, 240);
+  const cleanSec = sanitizeSecurityDetailsForFirestore(request.securityDetails);
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'access_requests', request.uid), {
+    status: 'declined',
+    blocked: true,
+    declineReason: cleanReason,
+    reviewedBy: reviewer,
+    reviewedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'blocked_users', request.uid), {
+    uid: request.uid,
+    email: request.email.slice(0, 200),
+    displayName: request.displayName.slice(0, 120),
+    blockedBy: reviewer,
+    blockedAt: serverTimestamp(),
+    reason: cleanReason,
+    ...(cleanSec ? { securityDetails: cleanSec } : {}),
+  });
+  await batch.commit();
+
+  // Revoke any existing approved record if present
+  try {
+    await deleteDoc(doc(db, 'approved_users', request.uid));
+  } catch {
+    // Non-fatal if user was never approved
+  }
+
+  // Revoke any lingering server-side email OTP
+  void authFetch('/api/auth/revoke-user-otp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetUid: request.uid }),
+  }).catch(() => {});
+}
+
+export async function updateApprovedUserRole(
+  targetUser: ApprovedUserRecord,
+  nextRole: ApprovalRole,
+  reviewerEmail: string
+): Promise<void> {
+  const reviewer = (reviewerEmail || auth.currentUser?.email || 'workspace-owner')
+    .trim()
+    .slice(0, 200);
+  await updateDoc(doc(db, 'approved_users', targetUser.uid), {
+    role: nextRole,
+    approvedBy: reviewer,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function blockApprovedUserAccount(
+  targetUser: ApprovedUserRecord,
+  reviewerEmail: string,
+  reason = 'Workspace access revoked and account blocked by owner'
+): Promise<void> {
+  const reviewer = (reviewerEmail || auth.currentUser?.email || 'workspace-owner')
+    .trim()
+    .slice(0, 200);
+  const cleanReason = (reason || 'Workspace access revoked and account blocked by owner')
+    .trim()
+    .slice(0, 240);
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'blocked_users', targetUser.uid), {
+    uid: targetUser.uid,
+    email: targetUser.email.slice(0, 200),
+    displayName: targetUser.displayName.slice(0, 120),
+    blockedBy: reviewer,
+    blockedAt: serverTimestamp(),
+    reason: cleanReason,
+  });
+  batch.delete(doc(db, 'approved_users', targetUser.uid));
+  await batch.commit();
+
+  void authFetch('/api/auth/revoke-user-otp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetUid: targetUser.uid }),
+  }).catch(() => {});
+}
+
+/**
+ * Removes an approved account from the workspace WITHOUT blocking it.
+ * - Deletes `/approved_users/{uid}` so workspace access ends immediately.
+ * - Does NOT create a `/blocked_users/{uid}` entry.
+ * - Writes a non-blocked `status: 'removed'` marker in `/access_requests/{uid}` so a user who
+ *   previously had `/users/{uid}` cannot silently auto-bootstrap back as owner, yet can cleanly
+ *   verify their email and submit a new approval request later.
+ */
+export async function removeApprovedUserWithoutBlocking(
+  targetUser: ApprovedUserRecord,
+  reviewerEmail: string
+): Promise<void> {
+  const reviewer = (reviewerEmail || auth.currentUser?.email || 'workspace-owner')
+    .trim()
+    .slice(0, 200);
+
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'approved_users', targetUser.uid));
+  batch.set(doc(db, 'access_requests', targetUser.uid), {
+    uid: targetUser.uid,
+    email: targetUser.email.slice(0, 200),
+    displayName: targetUser.displayName.slice(0, 120),
+    status: 'removed',
+    emailOtpVerified: false,
+    blocked: false,
+    requestedAt: serverTimestamp(),
+    reviewedBy: reviewer,
+    reviewedAt: serverTimestamp(),
+  });
+  await batch.commit();
+
+  void authFetch('/api/auth/revoke-user-otp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetUid: targetUser.uid }),
+  }).catch(() => {});
+}
+
+/**
+ * Permanently removes a blocked account from `/blocked_users/{uid}` and resets any stale request
+ * into a non-blocked `removed` state (so the user is unblocked and cleared from Blocked Accounts,
+ * without silently auto-bootstrapping as owner if they previously had a `/users/{uid}` profile).
+ */
+export async function removeBlockedUserAccount(
+  blockedUser: BlockedUserRecord,
+  reviewerEmail?: string
+): Promise<void> {
+  const reviewer = (reviewerEmail || auth.currentUser?.email || 'workspace-owner')
+    .trim()
+    .slice(0, 200);
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'blocked_users', blockedUser.uid));
+  batch.set(doc(db, 'access_requests', blockedUser.uid), {
+    uid: blockedUser.uid,
+    email: blockedUser.email.slice(0, 200),
+    displayName: blockedUser.displayName.slice(0, 120),
+    status: 'removed',
+    emailOtpVerified: false,
+    blocked: false,
+    requestedAt: serverTimestamp(),
+    reviewedBy: reviewer,
+    reviewedAt: serverTimestamp(),
+  });
+  await batch.commit();
+}
+
+export async function unblockUserAccount(
+  blockedUser: BlockedUserRecord,
+  reviewerEmail?: string
+): Promise<void> {
+  await removeBlockedUserAccount(blockedUser, reviewerEmail);
+}
+
 export interface AuthWorkspaceCallbacks {
   onSignedOut: (hadPreviousUser: boolean) => void;
+  onApprovalGateRequired?: (
+    user: User,
+    step: 'email_otp' | 'waiting_approval' | 'declined' | 'blocked',
+    existingRequest: AccessRequestRecord | null,
+    blockedRecord?: BlockedUserRecord | null
+  ) => void;
   onUserInitialized: (user: User, profile: UserProfile, initialPresets: TemplatePreset[]) => void;
   onProfile: (profile: UserProfile) => void;
   onItems: (items: CatalogItem[]) => void;
@@ -425,14 +1018,16 @@ export interface AuthWorkspaceCallbacks {
 
 /**
  * Centralized DataManager that listens to Firebase AuthStateChanged,
- * hydrates the verified ID token, prevents overlapping session race conditions,
- * wipes local caches on sign-out / account switch, and subscribes to private Firestore data.
+ * checks one-time email 2FA + owner approval (auto-bootstrapping existing users/owners),
+ * hydrates the verified ID token, wipes local caches on sign-out / account switch,
+ * and subscribes to private Firestore data.
  */
 export class WorkspaceDataManager {
   private currentUid: string | null = null;
   private sessionSeq = 0;
   private unsubAuth: (() => void) | null = null;
   private unsubCollections: (() => void) | null = null;
+  private activeCallbacks: AuthWorkspaceCallbacks | null = null;
 
   private teardownCollections() {
     if (this.unsubCollections) {
@@ -441,8 +1036,106 @@ export class WorkspaceDataManager {
     }
   }
 
+  private async initializeApprovedUserWorkspace(
+    user: User,
+    mySeq: number,
+    callbacks: AuthWorkspaceCallbacks
+  ) {
+    try {
+      const ensuredProfile = await ensureUserWorkspaceInFirestore(
+        user.uid,
+        user.email || '',
+        user.displayName || 'Wings Account',
+        user.photoURL || ''
+      );
+      if (mySeq !== this.sessionSeq) return;
+
+      const initialPresets = buildDefaultPresets(user.uid);
+      callbacks.onUserInitialized(user, ensuredProfile, initialPresets);
+
+      this.teardownCollections();
+      this.unsubCollections = subscribeUserCollections(user.uid, {
+        onProfile: (p) => {
+          if (mySeq === this.sessionSeq) callbacks.onProfile(p);
+        },
+        onItems: (list) => {
+          if (mySeq === this.sessionSeq) callbacks.onItems(list);
+        },
+        onCustomers: (list) => {
+          if (mySeq === this.sessionSeq) callbacks.onCustomers(list);
+        },
+        onPresets: (list) => {
+          if (mySeq === this.sessionSeq && list.length > 0) callbacks.onPresets(list);
+        },
+        onAssets: (list) => {
+          if (mySeq === this.sessionSeq) callbacks.onAssets(list);
+        },
+        onQuotations: (list) => {
+          if (mySeq === this.sessionSeq) callbacks.onQuotations(list);
+        },
+        onEmailTemplates: (list) => {
+          if (mySeq === this.sessionSeq && callbacks.onEmailTemplates) {
+            callbacks.onEmailTemplates(list);
+          }
+        },
+      });
+    } catch (err) {
+      if (mySeq !== this.sessionSeq) return;
+      const localSaved = loadLocalWorkspace(user.uid);
+      const fallbackProfile =
+        localSaved?.profile ||
+        buildDefaultUserProfile(
+          user.uid,
+          user.email || '',
+          user.displayName || 'Wings Account',
+          user.photoURL || ''
+        );
+      callbacks.onUserInitialized(user, fallbackProfile, buildDefaultPresets(user.uid));
+      if (isFirestoreOfflineError(err)) {
+        this.teardownCollections();
+        this.unsubCollections = subscribeUserCollections(user.uid, {
+          onProfile: (p) => {
+            if (mySeq === this.sessionSeq) callbacks.onProfile(p);
+          },
+          onItems: (list) => {
+            if (mySeq === this.sessionSeq) callbacks.onItems(list);
+          },
+          onCustomers: (list) => {
+            if (mySeq === this.sessionSeq) callbacks.onCustomers(list);
+          },
+          onPresets: (list) => {
+            if (mySeq === this.sessionSeq && list.length > 0) callbacks.onPresets(list);
+          },
+          onAssets: (list) => {
+            if (mySeq === this.sessionSeq) callbacks.onAssets(list);
+          },
+          onQuotations: (list) => {
+            if (mySeq === this.sessionSeq) callbacks.onQuotations(list);
+          },
+          onEmailTemplates: (list) => {
+            if (mySeq === this.sessionSeq && callbacks.onEmailTemplates) {
+              callbacks.onEmailTemplates(list);
+            }
+          },
+        });
+      } else {
+        callbacks.onError(
+          extractFriendlyErrorMessage(err, 'Unable to sync account workspace with Firestore.')
+        );
+      }
+    }
+  }
+
+  public async completeApprovalAndEnter(user: User): Promise<void> {
+    if (!this.activeCallbacks) return;
+    if (this.currentUid !== user.uid) return;
+    const mySeq = this.sessionSeq;
+    await this.initializeApprovedUserWorkspace(user, mySeq, this.activeCallbacks);
+  }
+
   public start(callbacks: AuthWorkspaceCallbacks): () => void {
     this.stop();
+    this.activeCallbacks = callbacks;
 
     this.unsubAuth = subscribeAuth((user) => {
       const mySeq = ++this.sessionSeq;
@@ -467,94 +1160,81 @@ export class WorkspaceDataManager {
 
       void (async () => {
         try {
-          // Hydrate the Firebase ID token first so Firestore rules see email_verified=true immediately
+          // Hydrate the Firebase ID token first so Firestore rules see verified claims immediately
           await user.getIdToken(false).catch(() => {});
           if (mySeq !== this.sessionSeq) return;
 
-          const ensuredProfile = await ensureUserWorkspaceInFirestore(
-            user.uid,
-            user.email || '',
-            user.displayName || 'Wings Account',
-            user.photoURL || ''
-          );
-          if (mySeq !== this.sessionSeq) return;
+          // Step 1: Check blocked status first, then approved status (fast path — never asks again!)
+          let blockedRec: BlockedUserRecord | null = null;
+          let approvedRec: ApprovedUserRecord | null = null;
+          let hasExistingProfile = false;
+          let existingReq: AccessRequestRecord | null = null;
 
-          const initialPresets = buildDefaultPresets(user.uid);
-          callbacks.onUserInitialized(user, ensuredProfile, initialPresets);
-
-          const attachLiveSubscriptions = () => {
-            this.unsubCollections = subscribeUserCollections(user.uid, {
-              onProfile: (p) => {
-                if (mySeq === this.sessionSeq) callbacks.onProfile(p);
-              },
-              onItems: (list) => {
-                if (mySeq === this.sessionSeq) callbacks.onItems(list);
-              },
-              onCustomers: (list) => {
-                if (mySeq === this.sessionSeq) callbacks.onCustomers(list);
-              },
-              onPresets: (list) => {
-                if (mySeq === this.sessionSeq && list.length > 0) callbacks.onPresets(list);
-              },
-              onAssets: (list) => {
-                if (mySeq === this.sessionSeq) callbacks.onAssets(list);
-              },
-              onQuotations: (list) => {
-                if (mySeq === this.sessionSeq) callbacks.onQuotations(list);
-              },
-              onEmailTemplates: (list) => {
-                if (mySeq === this.sessionSeq && callbacks.onEmailTemplates) {
-                  callbacks.onEmailTemplates(list);
-                }
-              },
-            });
-          };
-          attachLiveSubscriptions();
-        } catch (err) {
-          if (mySeq !== this.sessionSeq) return;
-          // Ensure the user can still enter their clean profile even if transient Firestore sync failed
-          const localSaved = loadLocalWorkspace(user.uid);
-          const fallbackProfile =
-            localSaved?.profile ||
-            buildDefaultUserProfile(
-              user.uid,
-              user.email || '',
-              user.displayName || 'Wings Account',
-              user.photoURL || ''
-            );
-          callbacks.onUserInitialized(user, fallbackProfile, buildDefaultPresets(user.uid));
-          // Still subscribe to live collections when offline so cloud data hydrates automatically on reconnect
-          if (isFirestoreOfflineError(err)) {
-            this.unsubCollections = subscribeUserCollections(user.uid, {
-              onProfile: (p) => {
-                if (mySeq === this.sessionSeq) callbacks.onProfile(p);
-              },
-              onItems: (list) => {
-                if (mySeq === this.sessionSeq) callbacks.onItems(list);
-              },
-              onCustomers: (list) => {
-                if (mySeq === this.sessionSeq) callbacks.onCustomers(list);
-              },
-              onPresets: (list) => {
-                if (mySeq === this.sessionSeq && list.length > 0) callbacks.onPresets(list);
-              },
-              onAssets: (list) => {
-                if (mySeq === this.sessionSeq) callbacks.onAssets(list);
-              },
-              onQuotations: (list) => {
-                if (mySeq === this.sessionSeq) callbacks.onQuotations(list);
-              },
-              onEmailTemplates: (list) => {
-                if (mySeq === this.sessionSeq && callbacks.onEmailTemplates) {
-                  callbacks.onEmailTemplates(list);
-                }
-              },
-            });
-          } else {
-            callbacks.onError(
-              extractFriendlyErrorMessage(err, 'Unable to sync account workspace with Firestore.')
-            );
+          try {
+            blockedRec = await getBlockedUserRecord(user.uid);
+            if (!blockedRec) {
+              approvedRec = await getApprovedUserRecord(user.uid);
+              if (!approvedRec?.approved) {
+                const [profileSnap, reqRec] = await Promise.all([
+                  getDoc(doc(db, 'users', user.uid)),
+                  getAccessRequest(user.uid),
+                ]);
+                hasExistingProfile = profileSnap.exists();
+                existingReq = reqRec;
+              }
+            }
+          } catch (gateErr) {
+            // If offline and a local workspace cache already exists for this user, let them enter cleanly
+            if (isFirestoreOfflineError(gateErr) && loadLocalWorkspace(user.uid)) {
+              hasExistingProfile = true;
+            }
           }
+
+          if (mySeq !== this.sessionSeq) return;
+
+          const decision = resolveApprovalGateStep({
+            hasApprovedRecord: Boolean(approvedRec),
+            isApproved: Boolean(approvedRec?.approved),
+            isBlocked: Boolean(blockedRec),
+            hasExistingUserProfile: hasExistingProfile,
+            userEmail: user.email || '',
+            emailVerified: Boolean(user.emailVerified),
+            existingRequest: existingReq
+              ? {
+                  status: existingReq.status,
+                  emailOtpVerified: existingReq.emailOtpVerified,
+                  blocked: existingReq.blocked,
+                }
+              : null,
+          });
+
+          if (decision === 'blocked') {
+            clearPrivateLocalCaches();
+            if (callbacks.onApprovalGateRequired) {
+              callbacks.onApprovalGateRequired(user, 'blocked', existingReq, blockedRec);
+              return;
+            }
+          }
+
+          if (decision === 'bootstrap_owner') {
+            await bootstrapOwnerApproval(user);
+            if (mySeq !== this.sessionSeq) return;
+            await this.initializeApprovedUserWorkspace(user, mySeq, callbacks);
+            return;
+          }
+
+          if (decision === 'allow') {
+            await this.initializeApprovedUserWorkspace(user, mySeq, callbacks);
+            return;
+          }
+
+          // Truly new unapproved user: require one-time Email Verification -> Owner Approval
+          if (callbacks.onApprovalGateRequired) {
+            callbacks.onApprovalGateRequired(user, decision, existingReq, blockedRec);
+            return;
+          }
+
+          await this.initializeApprovedUserWorkspace(user, mySeq, callbacks);
         } finally {
           if (mySeq === this.sessionSeq) {
             callbacks.onAuthResolved();
@@ -568,6 +1248,7 @@ export class WorkspaceDataManager {
 
   public stop() {
     this.sessionSeq += 1;
+    this.activeCallbacks = null;
     this.teardownCollections();
     if (this.unsubAuth) {
       this.unsubAuth();
@@ -1156,8 +1837,6 @@ export interface PublishPublicQuoteResult {
  * - Strips undefined fields & caps serialized size safely under 820 KB
  * - Always caches locally so "Test Open Public View" works seamlessly online & in local guest mode
  */
-const PUBLIC_OWNER_TOKENS_KEY = 'wings_public_quote_owner_tokens_v1';
-
 function readStoredOwnerTokens(): Record<string, string> {
   try {
     const parsed = JSON.parse(localStorage.getItem(PUBLIC_OWNER_TOKENS_KEY) || '{}');
@@ -1194,20 +1873,8 @@ function removeStoredOwnerToken(shareId: string): void {
   }
 }
 
-async function buildPublicQuoteAuthHeaders(
-  shareId?: string
-): Promise<Record<string, string>> {
+function buildPublicQuoteExtraHeaders(shareId?: string): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  try {
-    if (auth.currentUser) {
-      const idToken = await auth.currentUser.getIdToken(false).catch(() => '');
-      if (idToken) {
-        headers.Authorization = `Bearer ${idToken}`;
-      }
-    }
-  } catch {
-    // Proceed without Bearer token in guest/offline mode
-  }
   if (shareId) {
     const ownerToken = readStoredOwnerTokens()[shareId];
     if (ownerToken) {
@@ -1237,8 +1904,8 @@ export async function publishPublicQuoteSnapshot(
 
   const pushToServerMirror = async (snapToSave: PublicQuoteSnapshot): Promise<boolean> => {
     try {
-      const headers = await buildPublicQuoteAuthHeaders(snapToSave.shareId);
-      const res = await fetch('/api/public-quotes', {
+      const headers = buildPublicQuoteExtraHeaders(snapToSave.shareId);
+      const res = await authFetch('/api/public-quotes', {
         method: 'POST',
         headers,
         body: JSON.stringify(snapToSave),
@@ -1271,15 +1938,13 @@ export async function publishPublicQuoteSnapshot(
 
   const currentUser = auth.currentUser;
 
+  // Local guest mode stays cleanly in browser localStorage (no unauthenticated server writes)
   if (!isAuthenticated || !currentUser) {
     saveLocalCopy(baseSnapshot);
-    const mirrored = await pushToServerMirror(baseSnapshot);
     return {
       shareId: baseSnapshot.shareId,
-      syncedToCloud: mirrored,
-      notice: mirrored
-        ? undefined
-        : 'Saved to local preview cache. Sign in with your account to sync globally.',
+      syncedToCloud: false,
+      notice: 'Saved to local preview cache. Sign in with your account to publish globally.',
     };
   }
 
@@ -1571,8 +2236,9 @@ export async function propagateQrVerificationConfigToAllPublicDocs(
 
   // 2. Patch all matching snapshots in the Express server mirror in-place
   const serverSyncPromise = (async (): Promise<number> => {
+    if (!isAuthenticated || !auth.currentUser) return 0;
     try {
-      const headers = await buildPublicQuoteAuthHeaders();
+      const headers = buildPublicQuoteExtraHeaders();
       const storedTokens = readStoredOwnerTokens();
       const ownerTokens: Record<string, string> = {};
       for (const sid of targetShareIds) {
@@ -1580,7 +2246,7 @@ export async function propagateQrVerificationConfigToAllPublicDocs(
           ownerTokens[sid] = storedTokens[sid];
         }
       }
-      const res = await fetch('/api/public-quotes/sync-verification-config', {
+      const res = await authFetch('/api/public-quotes/sync-verification-config', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -1671,9 +2337,10 @@ export async function revokePublicQuoteSnapshot(
 
   // 2. Remove from server-side mirror (sending auth/owner token)
   const serverDelete = (async () => {
+    if (!isAuthenticated && !readStoredOwnerTokens()[safeId]) return;
     try {
-      const headers = await buildPublicQuoteAuthHeaders(safeId);
-      const res = await fetch(`/api/public-quotes/${encodeURIComponent(safeId)}`, {
+      const headers = buildPublicQuoteExtraHeaders(safeId);
+      const res = await authFetch(`/api/public-quotes/${encodeURIComponent(safeId)}`, {
         method: 'DELETE',
         headers,
       });

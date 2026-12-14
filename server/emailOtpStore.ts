@@ -1,0 +1,542 @@
+import crypto from 'crypto';
+import { parseUserAgentSummary } from '../src/utils/accessApproval';
+
+export const EMAIL_OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
+export const EMAIL_OTP_RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
+export const EMAIL_OTP_MAX_ATTEMPTS = 5;
+
+export interface StoredEmailOtpRecord {
+  uid: string;
+  email: string;
+  codeHash: string;
+  salt: string;
+  createdAt: number;
+  expiresAt: number;
+  attempts: number;
+  maxAttempts: number;
+}
+
+export type IssueOtpResult =
+  | { ok: true; code: string; expiresAt: number; cooldownSec: number }
+  | { ok: false; retryAfterSec: number; error: string };
+
+export type VerifyOtpResult =
+  | { ok: true; verifiedAt: string }
+  | { ok: false; status: number; error: string; remainingAttempts?: number };
+
+export function escapeHtml(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function hashEmailOtp(uid: string, code: string, salt: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(`wings_email_otp_v1:${uid}:${salt}:${code}`)
+    .digest('hex');
+}
+
+export function verifyEmailOtpHash(
+  uid: string,
+  candidateCode: string,
+  expectedHash: string,
+  salt: string
+): boolean {
+  const normalized = String(candidateCode || '').trim();
+  if (!/^\d{6}$/.test(normalized) || !expectedHash || !salt) {
+    return false;
+  }
+  const actualHash = hashEmailOtp(uid, normalized, salt);
+  const bufA = Buffer.from(actualHash, 'hex');
+  const bufB = Buffer.from(expectedHash, 'hex');
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export class EmailOtpStore {
+  private readonly records = new Map<string, StoredEmailOtpRecord>();
+
+  public issue(
+    uid: string,
+    email: string,
+    nowMs = Date.now(),
+    codeGenerator: () => string = () => String(crypto.randomInt(100000, 1000000))
+  ): IssueOtpResult {
+    this.pruneExpired(nowMs);
+    const existing = this.records.get(uid);
+    if (existing) {
+      const elapsed = nowMs - existing.createdAt;
+      if (elapsed < EMAIL_OTP_RESEND_COOLDOWN_MS) {
+        const retryAfterSec = Math.max(
+          1,
+          Math.ceil((EMAIL_OTP_RESEND_COOLDOWN_MS - elapsed) / 1000)
+        );
+        return {
+          ok: false,
+          retryAfterSec,
+          error: `Please wait ${retryAfterSec}s before requesting a new verification code.`,
+        };
+      }
+    }
+
+    const code = codeGenerator();
+    const salt = crypto.randomBytes(16).toString('hex');
+    const codeHash = hashEmailOtp(uid, code, salt);
+    const expiresAt = nowMs + EMAIL_OTP_TTL_MS;
+
+    this.records.set(uid, {
+      uid,
+      email: email.trim().toLowerCase(),
+      codeHash,
+      salt,
+      createdAt: nowMs,
+      expiresAt,
+      attempts: 0,
+      maxAttempts: EMAIL_OTP_MAX_ATTEMPTS,
+    });
+
+    return {
+      ok: true,
+      code,
+      expiresAt,
+      cooldownSec: Math.round(EMAIL_OTP_RESEND_COOLDOWN_MS / 1000),
+    };
+  }
+
+  public revoke(uid: string): void {
+    this.records.delete(uid);
+  }
+
+  public verify(uid: string, candidateCode: string, nowMs = Date.now()): VerifyOtpResult {
+    this.pruneExpired(nowMs);
+    const record = this.records.get(uid);
+    if (!record) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'No active verification code found. Please send a new 6-digit code.',
+      };
+    }
+
+    if (record.expiresAt <= nowMs) {
+      this.records.delete(uid);
+      return {
+        ok: false,
+        status: 400,
+        error: 'This verification code has expired. Please request a fresh 6-digit code.',
+      };
+    }
+
+    if (record.attempts >= record.maxAttempts) {
+      this.records.delete(uid);
+      return {
+        ok: false,
+        status: 429,
+        error: 'Maximum verification attempts reached. Please request a new 6-digit code.',
+      };
+    }
+
+    const normalized = String(candidateCode || '').trim();
+    if (!/^\d{6}$/.test(normalized)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Please enter the exact 6-digit verification code sent to your email.',
+      };
+    }
+
+    const matches = verifyEmailOtpHash(uid, normalized, record.codeHash, record.salt);
+    if (!matches) {
+      record.attempts += 1;
+      const remaining = Math.max(0, record.maxAttempts - record.attempts);
+      if (remaining === 0) {
+        this.records.delete(uid);
+        return {
+          ok: false,
+          status: 429,
+          remainingAttempts: 0,
+          error: 'Too many incorrect codes. Please request a new 6-digit code.',
+        };
+      }
+      return {
+        ok: false,
+        status: 400,
+        remainingAttempts: remaining,
+        error: `Incorrect verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
+      };
+    }
+
+    this.records.delete(uid);
+    return {
+      ok: true,
+      verifiedAt: new Date(nowMs).toISOString(),
+    };
+  }
+
+  public getRecordForDebug(uid: string): StoredEmailOtpRecord | undefined {
+    return this.records.get(uid);
+  }
+
+  private pruneExpired(nowMs: number): void {
+    if (this.records.size < 250) return;
+    for (const [k, rec] of this.records.entries()) {
+      if (rec.expiresAt <= nowMs) {
+        this.records.delete(k);
+      }
+    }
+  }
+}
+
+export function buildEmailOtpMessage(params: {
+  code: string;
+  recipientName: string;
+  appName?: string;
+}): { subject: string; text: string; html: string } {
+  const appName = params.appName || 'Wings Quote Studio';
+  const safeName = escapeHtml(params.recipientName || 'there');
+  const safeCode = escapeHtml(params.code);
+  const safeApp = escapeHtml(appName);
+
+  const subject = `${params.code} is your ${appName} verification code`;
+  const text = [
+    `Hello ${params.recipientName || 'there'},`,
+    '',
+    `Your 6-digit verification code for ${appName} is: ${params.code}`,
+    '',
+    'This code expires in 10 minutes. Enter it to verify your email and request one-time workspace approval.',
+    'If you did not request this sign-in, you can safely ignore this email.',
+  ].join('\n');
+
+  const html = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:0 auto;padding:28px 24px;background:#f8fafc;color:#0f172a;border-radius:16px;border:1px solid #e2e8f0;">
+      <p style="margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#0284c7;">${safeApp} Security</p>
+      <h1 style="margin:0 0 12px;font-size:20px;font-weight:700;color:#0f172a;">Your 6-Digit Verification Code</h1>
+      <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#334155;">Hello ${safeName}, enter the one-time code below to verify your email address:</p>
+      <div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;padding:18px;text-align:center;margin:0 0 20px;">
+        <span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:32px;font-weight:800;letter-spacing:0.28em;color:#0f172a;">${safeCode}</span>
+      </div>
+      <p style="margin:0 0 8px;font-size:12px;color:#475569;">This code is valid for <strong>10 minutes</strong> and can only be used once.</p>
+      <p style="margin:0;font-size:12px;color:#64748b;">If you did not try to sign in to ${safeApp}, you can safely ignore this message.</p>
+    </div>
+  `.trim();
+
+  return { subject, text, html };
+}
+
+export function extractRequestSecurityContext(params: {
+  ip?: string;
+  userAgent?: string;
+  headers?: Record<string, string | string[] | undefined>;
+  clientTimezone?: string;
+  nowIso?: string;
+}): {
+  ipAddress: string;
+  browser: string;
+  os: string;
+  device: string;
+  location: string;
+  timezone: string;
+  userAgent: string;
+  verifiedAt: string;
+} {
+  const rawIp = String(params.ip || '').trim().replace(/^::ffff:/i, '');
+  const ipAddress = (rawIp || 'Unavailable').slice(0, 64);
+
+  const readHeader = (name: string): string => {
+    const val = params.headers?.[name];
+    if (Array.isArray(val)) return String(val[0] || '').trim();
+    return typeof val === 'string' ? val.trim() : '';
+  };
+
+  const userAgent = String(params.userAgent || readHeader('user-agent') || '').slice(0, 320);
+  const { browser, os, device } = parseUserAgentSummary(userAgent);
+
+  const rawTz = String(params.clientTimezone || '').trim();
+  const timezone = /^[A-Za-z0-9_/+.-]{1,64}$/.test(rawTz) ? rawTz : 'UTC';
+
+  const city = decodeGeoHeader(
+    readHeader('x-vercel-ip-city') || readHeader('x-appengine-city') || readHeader('cf-ipcity')
+  );
+  const region = decodeGeoHeader(
+    readHeader('x-vercel-ip-country-region') || readHeader('x-appengine-region')
+  );
+  const country = decodeGeoHeader(
+    readHeader('x-vercel-ip-country') ||
+      readHeader('x-appengine-country') ||
+      readHeader('cf-ipcountry')
+  );
+
+  const geoParts = [city, region, country].filter((p) => p && p.toUpperCase() !== 'ZZ');
+  const location =
+    geoParts.length > 0
+      ? `${geoParts.join(', ')}${timezone !== 'UTC' ? ` (${timezone})` : ''}`.slice(0, 180)
+      : timezone !== 'UTC'
+        ? `Timezone: ${timezone}`.slice(0, 180)
+        : 'Unknown location';
+
+  return {
+    ipAddress,
+    browser: browser.slice(0, 80),
+    os: os.slice(0, 80),
+    device: device.slice(0, 100),
+    location,
+    timezone,
+    userAgent,
+    verifiedAt: params.nowIso || new Date().toISOString(),
+  };
+}
+
+function decodeGeoHeader(raw: string): string {
+  if (!raw) return '';
+  try {
+    return decodeURIComponent(raw).replace(/\s+/g, ' ').trim();
+  } catch {
+    return raw.trim();
+  }
+}
+
+export function resolveDesignatedOwnerEmails(
+  env: Record<string, string | undefined>,
+  defaultOwnerEmail = 'yoshithvihansa9@gmail.com'
+): string[] {
+  const combined = [env.NOTIFY_OWNER_EMAILS, env.NOTIFY_OWNER_EMAIL, defaultOwnerEmail]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .join(',');
+
+  const unique = new Set<string>();
+  for (const part of combined.split(/[\s,;]+/)) {
+    const cleaned = part.replace(/^["']|["']$/g, '').trim().toLowerCase();
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) {
+      unique.add(cleaned);
+    }
+  }
+  return Array.from(unique);
+}
+
+export function buildOwnerApprovalAlertMessage(params: {
+  requesterUid?: string;
+  requesterName: string;
+  requesterEmail: string;
+  appUrl?: string;
+  appName?: string;
+  securityDetails?: {
+    ipAddress: string;
+    browser: string;
+    os: string;
+    device: string;
+    location: string;
+    timezone: string;
+    verifiedAt: string;
+  };
+}): { subject: string; text: string; html: string } {
+  const appName = params.appName || 'Wings Quote Studio';
+  const safeName = escapeHtml(params.requesterName || 'New User');
+  const safeEmail = escapeHtml(params.requesterEmail || 'Unknown email');
+  const safeApp = escapeHtml(appName);
+
+  const normalizedBaseUrl = (params.appUrl || '').trim().replace(/\/+$/, '');
+  const reviewDeepLink = normalizedBaseUrl
+    ? `${normalizedBaseUrl}/?review_access=${encodeURIComponent(params.requesterUid || '1')}`
+    : '';
+  const safeReviewUrl = reviewDeepLink ? escapeHtml(reviewDeepLink) : '';
+
+  const sec = params.securityDetails;
+  const deviceLabel = sec?.device || 'Unknown Device';
+  const browserLabel = sec?.browser || 'Unknown Browser';
+  const ipLabel = sec?.ipAddress || 'Unavailable';
+  const locationLabel = sec?.location || 'Unknown location';
+  const timestampLabel = sec?.verifiedAt || new Date().toISOString();
+
+  const subject = `[${appName}] Security Approval Needed: ${params.requesterEmail}`;
+  const text = [
+    `A new user verified their email address and is awaiting one-time owner approval in ${appName}.`,
+    '',
+    `Name: ${params.requesterName || 'New User'}`,
+    `Email: ${params.requesterEmail}`,
+    `Device: ${deviceLabel}`,
+    `Browser: ${browserLabel}`,
+    `IP Address: ${ipLabel}`,
+    `Location: ${locationLabel}`,
+    `Timestamp (UTC): ${timestampLabel}`,
+    '',
+    reviewDeepLink
+      ? `Review & Approve / Decline directly: ${reviewDeepLink}`
+      : `Open ${appName} → Settings → Team & Access Approvals to approve or decline & block.`,
+  ].join('\n');
+
+  const html = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:560px;margin:0 auto;padding:28px 24px;background:#f8fafc;color:#0f172a;border-radius:18px;border:1px solid #e2e8f0;">
+      <p style="margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#0284c7;">${safeApp} · Multi-Owner Access Control</p>
+      <h1 style="margin:0 0 12px;font-size:20px;font-weight:700;color:#0f172a;">New Sign-In Approval Request</h1>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#334155;">A new account passed email verification and is waiting for an approved owner to grant or decline access:</p>
+      <div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:14px;padding:16px;margin:0 0 18px;font-size:13px;line-height:1.75;">
+        <div><strong>Account:</strong> ${safeName} (${safeEmail})</div>
+        <div><strong>Device:</strong> ${escapeHtml(deviceLabel)}</div>
+        <div><strong>Browser:</strong> ${escapeHtml(browserLabel)}</div>
+        <div><strong>IP Address:</strong> <span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${escapeHtml(ipLabel)}</span></div>
+        <div><strong>Location:</strong> ${escapeHtml(locationLabel)}</div>
+        <div><strong>Verified At:</strong> ${escapeHtml(timestampLabel)}</div>
+      </div>
+      ${
+        safeReviewUrl
+          ? `<div style="margin:0 0 18px;text-align:center;">
+              <a href="${safeReviewUrl}" style="display:inline-block;padding:12px 24px;background:#0284c7;color:#ffffff;text-decoration:none;border-radius:999px;font-size:14px;font-weight:700;">Open Approval Interface</a>
+            </div>`
+          : ''
+      }
+      <p style="margin:0;font-size:12px;color:#64748b;">Approving grants permanent access; declining automatically blocks this account and revokes pending access.</p>
+    </div>
+  `.trim();
+
+  return { subject, text, html };
+}
+
+export interface NormalizedSmtpConfig {
+  host: string;
+  port: number;
+  secure: boolean;
+  requireTLS: boolean;
+  user: string;
+  pass: string;
+  from: string;
+  isGmail: boolean;
+}
+
+export function stripEnvSecretNoise(raw: string | undefined): string {
+  if (!raw) return '';
+  let cleaned = String(raw)
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim();
+  if (
+    cleaned.length >= 2 &&
+    ((cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'")))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned;
+}
+
+export function normalizeSmtpConfig(
+  env: Record<string, string | undefined>
+): NormalizedSmtpConfig | null {
+  const user = stripEnvSecretNoise(env.SMTP_USER).replace(/\s+/g, '');
+  const rawPass = stripEnvSecretNoise(env.SMTP_PASS);
+  if (!user || !rawPass) return null;
+
+  const rawHost = stripEnvSecretNoise(env.SMTP_HOST)
+    .replace(/^(smtps?|https?):\/\//i, '')
+    .replace(/\/.*$/, '')
+    .trim();
+  const host = rawHost || 'smtp.gmail.com';
+  const lowerHost = host.toLowerCase();
+  const lowerUser = user.toLowerCase();
+  const isGmail =
+    lowerHost === 'smtp.gmail.com' ||
+    lowerHost === 'smtp.googlemail.com' ||
+    (!rawHost && (lowerUser.endsWith('@gmail.com') || lowerUser.endsWith('@googlemail.com')));
+
+  // Google displays 16-char App Passwords in 4-char space-separated groups ("abcd efgh ijkl mnop").
+  // Stripping whitespace prevents Gmail 535-5.7.8 BadCredentials failures when users paste directly.
+  const pass = isGmail ? rawPass.replace(/\s+/g, '') : rawPass;
+  if (!pass) return null;
+
+  const rawPort = stripEnvSecretNoise(env.SMTP_PORT);
+  const parsedPort = Number(rawPort);
+  const port =
+    Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535
+      ? parsedPort
+      : 465;
+
+  const rawFrom = stripEnvSecretNoise(env.SMTP_FROM);
+  const from =
+    rawFrom && rawFrom.includes('@')
+      ? rawFrom
+      : `Wings Quote Studio <${user}>`;
+
+  return {
+    host,
+    port,
+    secure: port === 465,
+    requireTLS: port === 587,
+    user,
+    pass,
+    from,
+    isGmail,
+  };
+}
+
+export function classifySmtpError(
+  err: unknown,
+  config?: Pick<NormalizedSmtpConfig, 'isGmail' | 'host' | 'port'> | null
+): { status: number; code: string; message: string } {
+  const errObj = (err && typeof err === 'object' ? err : {}) as {
+    code?: unknown;
+    responseCode?: unknown;
+    message?: unknown;
+    response?: unknown;
+  };
+  const rawCode = typeof errObj.code === 'string' ? errObj.code.toUpperCase() : '';
+  const responseCode =
+    typeof errObj.responseCode === 'number' ? errObj.responseCode : 0;
+  const rawMessage = [
+    typeof errObj.message === 'string' ? errObj.message : '',
+    typeof errObj.response === 'string' ? errObj.response : '',
+  ]
+    .join(' ')
+    .trim();
+
+  const isAuthError =
+    responseCode === 535 ||
+    responseCode === 534 ||
+    rawCode === 'EAUTH' ||
+    /535[-\s]|5\.7\.8|BadCredentials|Username and Password not accepted|Invalid login/i.test(
+      rawMessage
+    );
+
+  if (isAuthError) {
+    if (config?.isGmail) {
+      return {
+        status: 502,
+        code: 'SMTP_AUTH_FAILED',
+        message:
+          'Gmail rejected the SMTP login (535). Set SMTP_USER to your full Gmail address and SMTP_PASS to a 16-character Google App Password (from myaccount.google.com/apppasswords — not your normal Gmail password), without surrounding quotes in Secrets.',
+      };
+    }
+    return {
+      status: 502,
+      code: 'SMTP_AUTH_FAILED',
+      message:
+        'SMTP server rejected the username or password (535). Verify SMTP_USER, SMTP_PASS, SMTP_HOST, and SMTP_PORT in Secrets without quotes and try again.',
+    };
+  }
+
+  const isConnError =
+    rawCode === 'ETIMEDOUT' ||
+    rawCode === 'ECONNECTION' ||
+    rawCode === 'ESOCKET' ||
+    rawCode === 'ENOTFOUND' ||
+    rawCode === 'ECONNREFUSED' ||
+    /ECONNREFUSED|ETIMEDOUT|ENOTFOUND|Greeting never received/i.test(rawMessage);
+
+  if (isConnError) {
+    return {
+      status: 502,
+      code: 'SMTP_CONNECTION_FAILED',
+      message:
+        'Could not connect to the SMTP email server. Verify SMTP_HOST (e.g. smtp.gmail.com) and SMTP_PORT (465 or 587) in Secrets and try again.',
+    };
+  }
+
+  return {
+    status: 502,
+    code: 'SMTP_DELIVERY_FAILED',
+    message:
+      'Could not deliver the verification email right now. Please verify your SMTP settings in Secrets and try again.',
+  };
+}
+

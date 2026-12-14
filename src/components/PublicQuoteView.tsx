@@ -439,9 +439,8 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          shareId: snapshot.shareId,
           question: q,
-          quoteData: simulatedQuote,
-          presetData: snapshot.presetData,
           volumeMultiplier,
           displayCurrency: previewCurrency,
           history: nextHistory.slice(-8).map((m) => ({ role: m.role, text: m.text })),

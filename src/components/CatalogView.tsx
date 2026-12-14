@@ -20,7 +20,7 @@ import type { CatalogItem } from '../types';
 import { formatMoney } from '../utils/calculations';
 import { hasDuplicateActiveSku, parseCatalogCsv } from '../utils/crmRadar';
 import { generateUniqueSku, loadSkuFormatConfig } from '../utils/skuGenerator';
-import { readJsonResponse } from '../utils/safeFetchJson';
+import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import { MagneticGlassCard } from './MagneticGlassCard';
 import { LiquidSelect } from './LiquidSelect';
 
@@ -172,7 +172,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     setEnriching(true);
     setFormError(null);
     try {
-      const resp = await fetch('/api/ai/catalog-enrich', {
+      const resp = await authFetch('/api/ai/catalog-enrich', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

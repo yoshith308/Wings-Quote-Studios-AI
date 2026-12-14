@@ -2,17 +2,31 @@ import { initializeApp, getApps } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  EmailAuthProvider,
   signInWithPopup,
   reauthenticateWithPopup,
+  reauthenticateWithCredential,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendEmailVerification,
+  applyActionCode,
+  checkActionCode,
   updateProfile,
   signOut as firebaseSignOut,
   onAuthStateChanged,
   setPersistence,
   browserLocalPersistence,
+  multiFactor,
+  PhoneAuthProvider,
+  PhoneMultiFactorGenerator,
+  RecaptchaVerifier,
+  getMultiFactorResolver,
+  type MultiFactorError,
+  type MultiFactorInfo,
+  type MultiFactorResolver,
+  type PhoneMultiFactorInfo,
   type User,
+  type UserCredential,
 } from 'firebase/auth';
 import {
   initializeFirestore,
@@ -26,6 +40,13 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { formatFriendlyFirestoreError } from '../utils/firestoreErrors';
+import {
+  maskPhoneNumber,
+  normalizeInternationalPhone,
+  sanitizeSmsOtpCode,
+  validateInternationalPhone,
+  validateSmsOtpCode,
+} from '../utils/mfaPhoneUtils';
 
 export interface FirebaseConfigValidation {
   valid: boolean;
@@ -203,11 +224,11 @@ export function extractFriendlyErrorMessage(error: unknown, fallback: string): s
   return formatFriendlyFirestoreError(error, fallback);
 }
 
-export function formatFirebaseAuthError(error: unknown): string {
-  const code =
-    typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code?: unknown }).code || '')
-      : '';
+export function formatFirebaseAuthError(
+  error: unknown,
+  context: 'auth' | 'mfa' = 'auth'
+): string {
+  const code = getFirebaseErrorCode(error);
   const rawMessage = error instanceof Error ? error.message : String(error || '');
 
   switch (code) {
@@ -222,7 +243,31 @@ export function formatFirebaseAuthError(error: unknown): string {
     case 'auth/network-request-failed':
       return 'Network error while reaching Google Authentication. Check your connection and retry.';
     case 'auth/operation-not-allowed':
-      return 'Google Sign-In is not enabled on the Firebase project yet. Enable Google under Firebase Console → Authentication → Sign-in method.';
+      if (context === 'mfa') {
+        return 'SMS Two-Step Verification is not enabled on this Firebase project yet. Enable SMS Multi-Factor Authentication under Firebase Console → Authentication → Settings → Multi-factor authentication (requires Identity Platform / Blaze plan).';
+      }
+      return 'This sign-in method is not enabled on the Firebase project yet. Enable it under Firebase Console → Authentication → Sign-in method.';
+    case 'auth/requires-recent-login':
+      return 'For your security, please confirm your recent sign-in before enrolling or updating SMS Two-Step Verification.';
+    case 'auth/unverified-email':
+      return 'Please verify your email address before enrolling in SMS Two-Step Verification.';
+    case 'auth/invalid-phone-number':
+    case 'auth/missing-phone-number':
+      return 'Please enter a valid mobile number in international format (for example, +94 77 123 4567).';
+    case 'auth/invalid-verification-code':
+    case 'auth/missing-verification-code':
+      return 'The 6-digit SMS verification code is incorrect. Double-check the message and try again.';
+    case 'auth/code-expired':
+    case 'auth/session-expired':
+      return 'That SMS verification code has expired. Please request a new code and try again.';
+    case 'auth/quota-exceeded':
+      return 'The SMS verification quota for this Firebase project was reached temporarily. Please try again later.';
+    case 'auth/maximum-second-factor-count-exceeded':
+      return 'This account already has the maximum number of Two-Step Verification methods enrolled.';
+    case 'auth/second-factor-already-in-use':
+      return 'This mobile number is already enrolled for Two-Step Verification on your account.';
+    case 'auth/captcha-check-failed':
+      return 'Security verification failed. Please retry sending the SMS verification code.';
     case 'auth/invalid-api-key':
       return 'The Firebase API key in firebase-applet-config.json is invalid.';
     case 'auth/internal-error':
@@ -238,13 +283,64 @@ export function formatFirebaseAuthError(error: unknown): string {
     case 'auth/invalid-email':
       return 'Please enter a valid email address.';
     case 'auth/too-many-requests':
-      return 'Too many login attempts. Please wait a moment before trying again.';
+      return 'Too many verification attempts. Please wait a moment before trying again.';
     default:
       if (rawMessage.includes('access_denied')) {
         return 'Google sign-in permission was declined. Approve the Google account prompt to sign in.';
       }
-      return rawMessage || 'Unable to complete sign-in. Please try again.';
+      return rawMessage || 'Unable to complete authentication. Please try again.';
   }
+}
+
+export function getFirebaseErrorCode(error: unknown): string {
+  return typeof error === 'object' && error !== null && 'code' in error
+    ? String((error as { code?: unknown }).code || '')
+    : '';
+}
+
+export class FirebaseAuthActionError extends Error {
+  public readonly code: string;
+
+  constructor(message: string, code: string) {
+    super(message);
+    this.name = 'FirebaseAuthActionError';
+    this.code = code;
+  }
+}
+
+export function isRequiresRecentLoginError(error: unknown): boolean {
+  return getFirebaseErrorCode(error) === 'auth/requires-recent-login';
+}
+
+export interface MfaSignInChallengeResult {
+  mfaRequired: true;
+  resolver: MultiFactorResolver;
+}
+
+export type GoogleSignInResult =
+  | {
+      mfaRequired: false;
+      user: User;
+      accessToken: string | null;
+    }
+  | MfaSignInChallengeResult;
+
+export type EmailSignInResult =
+  | {
+      mfaRequired: false;
+      user: User;
+    }
+  | MfaSignInChallengeResult;
+
+export function isMfaChallengeResult(value: unknown): value is MfaSignInChallengeResult {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'mfaRequired' in value &&
+    (value as { mfaRequired?: unknown }).mfaRequired === true &&
+    'resolver' in value &&
+    Boolean((value as { resolver?: unknown }).resolver)
+  );
 }
 
 // Mandatory startup connectivity check
@@ -272,10 +368,7 @@ export function subscribeAuth(callback: (user: User | null) => void) {
   });
 }
 
-export async function signInWithGoogleOneClick(): Promise<{
-  user: User;
-  accessToken: string | null;
-}> {
+export async function signInWithGoogleOneClick(): Promise<GoogleSignInResult> {
   if (!firebaseConfigStatus.valid) {
     throw new Error(
       `Firebase OAuth configuration issue: ${firebaseConfigStatus.issues.join(' ')}`
@@ -289,9 +382,18 @@ export async function signInWithGoogleOneClick(): Promise<{
     // Invoke signInWithPopup synchronously on the click gesture so browsers never block the popup
     const result = await signInWithPopup(auth, googleSignInProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
-    return { user: result.user, accessToken: credential?.accessToken ?? null };
+    return {
+      mfaRequired: false,
+      user: result.user,
+      accessToken: credential?.accessToken ?? null,
+    };
   } catch (error) {
-    throw new Error(formatFirebaseAuthError(error));
+    const code = getFirebaseErrorCode(error);
+    if (code === 'auth/multi-factor-auth-required') {
+      const resolver = getMultiFactorResolver(auth, error as MultiFactorError);
+      return { mfaRequired: true, resolver };
+    }
+    throw new FirebaseAuthActionError(formatFirebaseAuthError(error), code);
   } finally {
     isSigningIn = false;
   }
@@ -361,15 +463,23 @@ export function getCachedGmailAccessToken(): string | null {
   return cachedGmailAccessToken;
 }
 
-export async function signInWithEmail(email: string, password: string): Promise<User> {
+export async function signInWithEmail(
+  email: string,
+  password: string
+): Promise<EmailSignInResult> {
   if (!firebaseConfigStatus.valid) {
     throw new Error(`Firebase configuration issue: ${firebaseConfigStatus.issues.join(' ')}`);
   }
   try {
     const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-    return cred.user;
+    return { mfaRequired: false, user: cred.user };
   } catch (error) {
-    throw new Error(formatFirebaseAuthError(error));
+    const code = getFirebaseErrorCode(error);
+    if (code === 'auth/multi-factor-auth-required') {
+      const resolver = getMultiFactorResolver(auth, error as MultiFactorError);
+      return { mfaRequired: true, resolver };
+    }
+    throw new FirebaseAuthActionError(formatFirebaseAuthError(error), code);
   }
 }
 
@@ -388,7 +498,7 @@ export async function signUpWithEmail(
         () => {}
       );
     }
-    await sendEmailVerification(cred.user).catch(() => {});
+    await sendFirebaseVerificationEmail().catch(() => {});
     return cred.user;
   } catch (error) {
     throw new Error(formatFirebaseAuthError(error));
@@ -401,7 +511,424 @@ export async function resendVerificationEmail(): Promise<void> {
   }
 }
 
+export async function reloadCurrentUserVerification(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user) return false;
+  await user.reload();
+  await user.getIdToken(true);
+  return Boolean(auth.currentUser?.emailVerified);
+}
+
+// ============================================================================
+// Firebase Web v13 Multi-Factor Authentication (Required SMS 2-Step Verification)
+// ============================================================================
+
+export interface EnrolledSmsFactor {
+  uid: string;
+  displayName: string;
+  phoneNumber: string;
+  maskedPhoneNumber: string;
+  enrollmentTime: string;
+}
+
+const activeRecaptchaVerifiers = new Map<string, RecaptchaVerifier>();
+
+export function clearMfaRecaptcha(containerId?: string): void {
+  if (containerId) {
+    const existing = activeRecaptchaVerifiers.get(containerId);
+    if (existing) {
+      try {
+        existing.clear();
+      } catch {
+        // Ignore cleanup errors if DOM element was already unmounted
+      }
+      activeRecaptchaVerifiers.delete(containerId);
+    }
+    if (typeof document !== 'undefined') {
+      const el = document.getElementById(containerId);
+      if (el) el.innerHTML = '';
+    }
+    return;
+  }
+
+  for (const [id, verifier] of activeRecaptchaVerifiers.entries()) {
+    try {
+      verifier.clear();
+    } catch {
+      // Ignore cleanup errors
+    }
+    if (typeof document !== 'undefined') {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = '';
+    }
+    activeRecaptchaVerifiers.delete(id);
+  }
+}
+
+export function clearRecaptchaVerifier(containerId?: string): void {
+  clearMfaRecaptcha(containerId);
+}
+
+function createInvisibleRecaptchaVerifier(containerId: string): RecaptchaVerifier {
+  clearMfaRecaptcha(containerId);
+  if (typeof document !== 'undefined') {
+    const el = document.getElementById(containerId);
+    if (!el) {
+      throw new Error('Security verification container is not ready. Please try again.');
+    }
+  }
+  const verifier = new RecaptchaVerifier(auth, containerId, {
+    size: 'invisible',
+    'expired-callback': () => {
+      clearMfaRecaptcha(containerId);
+    },
+  });
+  activeRecaptchaVerifiers.set(containerId, verifier);
+  return verifier;
+}
+
+export function getEnrolledSmsFactors(
+  user: User | null = auth.currentUser
+): PhoneMultiFactorInfo[] {
+  if (!user) return [];
+  try {
+    const enrolled = multiFactor(user).enrolledFactors || [];
+    return enrolled.filter(
+      (f: MultiFactorInfo): f is PhoneMultiFactorInfo =>
+        f.factorId === PhoneMultiFactorGenerator.FACTOR_ID
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function hasEnrolledSmsMfa(user: User | null = auth.currentUser): boolean {
+  return getEnrolledSmsFactors(user).length > 0;
+}
+
+export function getEnrolledMfaFactors(
+  user: User | null = auth.currentUser
+): EnrolledSmsFactor[] {
+  return getEnrolledSmsFactors(user).map((phoneFactor) => {
+    const phoneNumber = phoneFactor.phoneNumber || '';
+    return {
+      uid: phoneFactor.uid,
+      displayName: phoneFactor.displayName || 'Primary Mobile',
+      phoneNumber,
+      maskedPhoneNumber: maskPhoneNumber(phoneNumber),
+      enrollmentTime: phoneFactor.enrollmentTime || '',
+    };
+  });
+}
+
+export async function startSmsMfaEnrollment(
+  phoneNumber: string,
+  recaptchaContainerId: string
+): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in to your account before enabling SMS Two-Step Verification.');
+  }
+  if (!user.emailVerified) {
+    throw new FirebaseAuthActionError(
+      'Please verify your email address before enrolling in SMS Two-Step Verification.',
+      'auth/unverified-email'
+    );
+  }
+  const phoneErr = validateInternationalPhone(phoneNumber);
+  if (phoneErr) {
+    throw new FirebaseAuthActionError(phoneErr, 'auth/invalid-phone-number');
+  }
+  const normalizedPhone = normalizeInternationalPhone(phoneNumber);
+
+  try {
+    const verifier = createInvisibleRecaptchaVerifier(recaptchaContainerId);
+    const session = await multiFactor(user).getSession();
+    const provider = new PhoneAuthProvider(auth);
+    const verificationId = await provider.verifyPhoneNumber(
+      { phoneNumber: normalizedPhone, session },
+      verifier
+    );
+    return verificationId;
+  } catch (error) {
+    clearMfaRecaptcha(recaptchaContainerId);
+    const code = getFirebaseErrorCode(error);
+    throw new FirebaseAuthActionError(formatFirebaseAuthError(error, 'mfa'), code);
+  }
+}
+
+export async function completeSmsMfaEnrollment(
+  verificationId: string,
+  verificationCode: string,
+  displayName = 'Primary Mobile'
+): Promise<EnrolledSmsFactor[]> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Your session expired. Please sign in again to finish 2FA setup.');
+  }
+  const codeErr = validateSmsOtpCode(verificationCode);
+  if (codeErr) {
+    throw new FirebaseAuthActionError(codeErr, 'auth/invalid-verification-code');
+  }
+  const cleanedCode = sanitizeSmsOtpCode(verificationCode);
+
+  try {
+    const cred = PhoneAuthProvider.credential(verificationId, cleanedCode);
+    const assertion = PhoneMultiFactorGenerator.assertion(cred);
+    await multiFactor(user).enroll(assertion, displayName.trim().slice(0, 60) || 'Primary Mobile');
+    await user.getIdToken(true);
+    await user.reload().catch(() => {});
+    clearMfaRecaptcha();
+    return getEnrolledMfaFactors(auth.currentUser);
+  } catch (error) {
+    const code = getFirebaseErrorCode(error);
+    throw new FirebaseAuthActionError(formatFirebaseAuthError(error, 'mfa'), code);
+  }
+}
+
+export async function startSmsMfaSignIn(
+  resolver: MultiFactorResolver,
+  hintIndex: number,
+  recaptchaContainerId: string
+): Promise<string> {
+  const selectedHint = resolver.hints[hintIndex];
+  if (!selectedHint || selectedHint.factorId !== PhoneMultiFactorGenerator.FACTOR_ID) {
+    throw new Error('Selected Two-Step Verification factor is not an SMS phone factor.');
+  }
+
+  try {
+    const verifier = createInvisibleRecaptchaVerifier(recaptchaContainerId);
+    const provider = new PhoneAuthProvider(auth);
+    const verificationId = await provider.verifyPhoneNumber(
+      {
+        multiFactorHint: selectedHint,
+        session: resolver.session,
+      },
+      verifier
+    );
+    return verificationId;
+  } catch (error) {
+    clearMfaRecaptcha(recaptchaContainerId);
+    const code = getFirebaseErrorCode(error);
+    throw new FirebaseAuthActionError(formatFirebaseAuthError(error, 'mfa'), code);
+  }
+}
+
+export async function completeSmsMfaSignIn(
+  resolver: MultiFactorResolver,
+  verificationId: string,
+  verificationCode: string
+): Promise<UserCredential> {
+  const codeErr = validateSmsOtpCode(verificationCode);
+  if (codeErr) {
+    throw new FirebaseAuthActionError(codeErr, 'auth/invalid-verification-code');
+  }
+  const cleanedCode = sanitizeSmsOtpCode(verificationCode);
+
+  try {
+    const cred = PhoneAuthProvider.credential(verificationId, cleanedCode);
+    const assertion = PhoneMultiFactorGenerator.assertion(cred);
+    const userCredential = await resolver.resolveSignIn(assertion);
+    clearMfaRecaptcha();
+    return userCredential;
+  } catch (error) {
+    const code = getFirebaseErrorCode(error);
+    throw new FirebaseAuthActionError(formatFirebaseAuthError(error, 'mfa'), code);
+  }
+}
+
+export async function unenrollSmsMfaFactor(factorUid: string): Promise<EnrolledSmsFactor[]> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in to manage Two-Step Verification.');
+  }
+  const smsFactors = getEnrolledSmsFactors(user);
+  if (smsFactors.length <= 1) {
+    throw new Error(
+      'SMS Two-Step Verification is required for all accounts. Add a backup phone number before removing this one.'
+    );
+  }
+  try {
+    await multiFactor(user).unenroll(factorUid);
+    await user.getIdToken(true).catch(() => {});
+    await user.reload().catch(() => {});
+    return getEnrolledMfaFactors(auth.currentUser);
+  } catch (error) {
+    const code = getFirebaseErrorCode(error);
+    throw new FirebaseAuthActionError(formatFirebaseAuthError(error, 'mfa'), code);
+  }
+}
+
+export async function reauthenticateCurrentUserWithGoogle(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('No signed-in user to re-authenticate.');
+  }
+  try {
+    await reauthenticateWithPopup(user, googleSignInProvider);
+    await user.getIdToken(true).catch(() => {});
+  } catch (error) {
+    const code = getFirebaseErrorCode(error);
+    throw new FirebaseAuthActionError(formatFirebaseAuthError(error, 'auth'), code);
+  }
+}
+
+export async function reauthenticateCurrentUserWithPassword(password: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('No email account is currently signed in.');
+  }
+  if (!password) {
+    throw new Error('Please enter your account password to re-authenticate.');
+  }
+  try {
+    const cred = EmailAuthProvider.credential(user.email, password);
+    await reauthenticateWithCredential(user, cred);
+    await user.getIdToken(true).catch(() => {});
+  } catch (error) {
+    const code = getFirebaseErrorCode(error);
+    throw new FirebaseAuthActionError(formatFirebaseAuthError(error, 'auth'), code);
+  }
+}
+
+export function getResolverSmsHints(resolver: MultiFactorResolver): Array<{
+  hintIndex: number;
+  uid: string;
+  displayName: string;
+  phoneNumber: string;
+  maskedPhoneNumber: string;
+}> {
+  const results: Array<{
+    hintIndex: number;
+    uid: string;
+    displayName: string;
+    phoneNumber: string;
+    maskedPhoneNumber: string;
+  }> = [];
+  resolver.hints.forEach((hint, index) => {
+    if (hint.factorId === PhoneMultiFactorGenerator.FACTOR_ID) {
+      const phoneHint = hint as PhoneMultiFactorInfo;
+      const phoneNumber = phoneHint.phoneNumber || '';
+      results.push({
+        hintIndex: index,
+        uid: phoneHint.uid,
+        displayName: phoneHint.displayName || 'Enrolled Mobile',
+        phoneNumber,
+        maskedPhoneNumber: maskPhoneNumber(phoneNumber),
+      });
+    }
+  });
+  return results;
+}
+
+export type { MultiFactorResolver, MultiFactorInfo, PhoneMultiFactorInfo, UserCredential };
+
+export async function sendFirebaseVerificationEmail(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in before requesting a verification email.');
+  }
+  const continueUrl =
+    typeof window !== 'undefined' && window.location?.origin
+      ? `${window.location.origin}/?approval_portal=1`
+      : undefined;
+  try {
+    if (continueUrl) {
+      try {
+        await sendEmailVerification(user, {
+          url: continueUrl,
+          handleCodeInApp: false,
+        });
+        return;
+      } catch (redirectErr) {
+        const redirectCode = getFirebaseErrorCode(redirectErr);
+        // If Firebase rejects a non-allowlisted preview continueUrl, fall back cleanly to default verification email
+        if (
+          redirectCode === 'auth/unauthorized-continue-uri' ||
+          redirectCode === 'auth/invalid-continue-uri'
+        ) {
+          await sendEmailVerification(user);
+          return;
+        }
+        throw redirectErr;
+      }
+    }
+    await sendEmailVerification(user);
+  } catch (error) {
+    const code = getFirebaseErrorCode(error);
+    if (code === 'auth/too-many-requests') {
+      throw new Error(
+        'A verification email was already sent recently. Check your inbox or spam folder, or wait a minute before resending.'
+      );
+    }
+    throw new FirebaseAuthActionError(formatFirebaseAuthError(error, 'auth'), code);
+  }
+}
+
+export async function reloadCurrentUserEmailVerified(): Promise<{
+  emailVerified: boolean;
+  freshIdToken: string | null;
+}> {
+  const user = auth.currentUser;
+  if (!user) {
+    return { emailVerified: false, freshIdToken: null };
+  }
+  await user.reload();
+  const refreshedUser = auth.currentUser || user;
+  const freshIdToken = await refreshedUser.getIdToken(true).catch(() => null);
+  return {
+    emailVerified: Boolean(refreshedUser.emailVerified),
+    freshIdToken,
+  };
+}
+
+/**
+ * Verifies a Firebase Auth `oobCode` from an email verification action link (`?mode=verifyEmail&oobCode=...`)
+ * directly inside the Liquid Glass verification page using Firebase Web SDK v13.
+ */
+export async function verifyFirebaseEmailActionCode(oobCode: string): Promise<{
+  email: string | null;
+}> {
+  const cleanCode = String(oobCode || '').trim();
+  if (!cleanCode) {
+    throw new Error('This verification link is missing its security code.');
+  }
+
+  let verifiedEmail: string | null = null;
+  try {
+    const info = await checkActionCode(auth, cleanCode);
+    if (typeof info.data?.email === 'string' && info.data.email.trim()) {
+      verifiedEmail = info.data.email.trim();
+    }
+    await applyActionCode(auth, cleanCode);
+    if (auth.currentUser) {
+      await auth.currentUser.reload().catch(() => {});
+      await auth.currentUser.getIdToken(true).catch(() => {});
+      if (!verifiedEmail && auth.currentUser.email) {
+        verifiedEmail = auth.currentUser.email;
+      }
+    }
+    return { email: verifiedEmail };
+  } catch (error) {
+    const code = getFirebaseErrorCode(error);
+    if (code === 'auth/expired-action-code') {
+      throw new FirebaseAuthActionError(
+        'This email verification link has expired. Return to Wings Sign-In to send a fresh verification link.',
+        code
+      );
+    }
+    if (code === 'auth/invalid-action-code') {
+      throw new FirebaseAuthActionError(
+        'This verification link is invalid or has already been used. If you already verified your email, continue directly to the Approval Portal.',
+        code
+      );
+    }
+    throw new FirebaseAuthActionError(formatFirebaseAuthError(error, 'auth'), code);
+  }
+}
+
 export async function signOutAccount(): Promise<void> {
+  clearMfaRecaptcha();
   clearCachedGmailAccessToken();
   await firebaseSignOut(auth);
 }

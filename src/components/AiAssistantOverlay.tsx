@@ -25,7 +25,8 @@ import type {
   TemplatePreset,
 } from '../types';
 import { formatMoney } from '../utils/calculations';
-import { readJsonResponse } from '../utils/safeFetchJson';
+import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
+import { auth } from '../services/firebase';
 
 interface AiAssistantOverlayProps {
   open: boolean;
@@ -193,7 +194,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
   const speakReply = async (text: string) => {
     if (!autoSpeak || !text.trim()) return;
     try {
-      const resp = await fetch('/api/ai/tts', {
+      const resp = await authFetch('/api/ai/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, voiceName: 'Kore' }),
@@ -264,7 +265,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
     setBusy(true);
 
     try {
-      const resp = await fetch('/api/ai/chat', {
+      const resp = await authFetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -410,7 +411,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         reader.onloadend = async () => {
           const dataUrl = String(reader.result || '');
           try {
-            const resp = await fetch('/api/ai/transcribe', {
+            const resp = await authFetch('/api/ai/transcribe', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ audioBase64: dataUrl, mimeType: blob.type || 'audio/webm' }),
@@ -578,13 +579,25 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         }
       };
 
-      ws.onopen = () => {
+      ws.onopen = async () => {
+        try {
+          const idToken = await auth.currentUser?.getIdToken(false).catch(() => '');
+          if (!idToken || ws.readyState !== WebSocket.OPEN) {
+            fallbackToDictation();
+            return;
+          }
+          ws.send(JSON.stringify({ type: 'auth', idToken }));
+        } catch {
+          fallbackToDictation();
+          return;
+        }
+
         const inCtx = new AudioContext({ sampleRate: 16000 });
         liveInCtxRef.current = inCtx;
         const source = inCtx.createMediaStreamSource(stream);
         const processor = inCtx.createScriptProcessor(4096, 1, 1);
         processor.onaudioprocess = (e) => {
-          if (ws.readyState !== WebSocket.OPEN) return;
+          if (!wsReady || ws.readyState !== WebSocket.OPEN) return;
           const floatData = e.inputBuffer.getChannelData(0);
           const int16 = new Int16Array(floatData.length);
           for (let i = 0; i < floatData.length; i += 1) {

@@ -1,11 +1,22 @@
 import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
+import nodemailer from 'nodemailer';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { sanitizeSvgMarkup } from '../src/utils/svgSanitizer';
+import {
+  EmailOtpStore,
+  buildEmailOtpMessage,
+  buildOwnerApprovalAlertMessage,
+  classifySmtpError,
+  extractRequestSecurityContext,
+  normalizeSmtpConfig,
+  resolveDesignatedOwnerEmails,
+  type NormalizedSmtpConfig,
+} from './emailOtpStore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -127,19 +138,14 @@ let cachedRates: { rates: Record<string, number>; updatedAt: string; source: str
   source: 'baseline',
 };
 
-// Lightweight per-IP rate limiting middleware
+// Lightweight per-IP rate limiting middleware using Express's trusted req.ip
 function createRateLimiter(options: { windowMs: number; max: number; label: string }) {
   const buckets = new Map<string, { count: number; resetAt: number }>();
 
   return (req: express.Request, res: express.Response, next: express.NextFunction) => {
     const now = Date.now();
-    const xff = req.headers['x-forwarded-for'];
-    const rawIp =
-      (Array.isArray(xff) ? xff[0] : typeof xff === 'string' ? xff.split(',')[0] : '') ||
-      req.ip ||
-      req.socket?.remoteAddress ||
-      'unknown';
-    const key = rawIp.trim();
+    const rawIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    const key = String(rawIp).trim();
 
     if (buckets.size > 2000) {
       for (const [ip, entry] of buckets.entries()) {
@@ -172,15 +178,30 @@ function createRateLimiter(options: { windowMs: number; max: number; label: stri
   };
 }
 
-// Resolve Firebase Web API key dynamically (env or firebase-applet-config.json) for ID token verification
-let cachedFirebaseApiKey: string | null | undefined;
-function getFirebaseWebApiKey(): string | null {
-  if (cachedFirebaseApiKey !== undefined) return cachedFirebaseApiKey;
-  const fromEnv = (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '').trim();
-  if (fromEnv) {
-    cachedFirebaseApiKey = fromEnv;
-    return fromEnv;
-  }
+// Resolve Firebase config dynamically (env or firebase-applet-config.json) for ID token verification
+interface FirebaseRuntimeConfig {
+  apiKey: string | null;
+  projectId: string | null;
+  firestoreDatabaseId: string | null;
+}
+
+let cachedFirebaseConfig: FirebaseRuntimeConfig | null = null;
+function getFirebaseRuntimeConfig(): FirebaseRuntimeConfig {
+  if (cachedFirebaseConfig) return cachedFirebaseConfig;
+
+  const envApiKey = (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '').trim();
+  const envProjectId = (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    ''
+  ).trim();
+  const envDatabaseId = (
+    process.env.FIRESTORE_DATABASE_ID ||
+    process.env.VITE_FIRESTORE_DATABASE_ID ||
+    ''
+  ).trim();
+
+  let fileCfg: { apiKey?: string; projectId?: string; firestoreDatabaseId?: string } = {};
   const candidatePaths = [
     path.resolve(__dirname, '..', 'firebase-applet-config.json'),
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
@@ -188,38 +209,58 @@ function getFirebaseWebApiKey(): string | null {
   for (const cfgPath of candidatePaths) {
     try {
       if (fs.existsSync(cfgPath)) {
-        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: string };
-        if (typeof parsed.apiKey === 'string' && parsed.apiKey.trim()) {
-          cachedFirebaseApiKey = parsed.apiKey.trim();
-          return cachedFirebaseApiKey;
-        }
+        fileCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as typeof fileCfg;
+        break;
       }
     } catch {
       // Ignore unreadable file
     }
   }
-  cachedFirebaseApiKey = null;
-  return null;
+
+  cachedFirebaseConfig = {
+    apiKey: envApiKey || (typeof fileCfg.apiKey === 'string' ? fileCfg.apiKey.trim() : '') || null,
+    projectId:
+      envProjectId ||
+      (typeof fileCfg.projectId === 'string' ? fileCfg.projectId.trim() : '') ||
+      null,
+    firestoreDatabaseId:
+      envDatabaseId ||
+      (typeof fileCfg.firestoreDatabaseId === 'string' ? fileCfg.firestoreDatabaseId.trim() : '') ||
+      '(default)',
+  };
+  return cachedFirebaseConfig;
 }
 
-const verifiedTokenCache = new Map<string, { uid: string; expiresAt: number }>();
+export interface VerifiedFirebaseUser {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  displayName: string;
+}
 
-async function verifyFirebaseIdToken(req: express.Request): Promise<string | null> {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
-    return null;
-  }
-  const idToken = authHeader.slice(7).trim();
+interface AuthenticatedRequest extends express.Request {
+  authUser?: VerifiedFirebaseUser;
+}
+
+const verifiedTokenCache = new Map<
+  string,
+  { user: VerifiedFirebaseUser; expiresAt: number }
+>();
+
+export async function verifyFirebaseIdTokenString(
+  rawIdToken: string
+): Promise<VerifiedFirebaseUser | null> {
+  const idToken = String(rawIdToken || '').trim();
   if (!idToken || idToken.length > 8192) return null;
 
   const tokenHash = crypto.createHash('sha256').update(idToken).digest('hex');
   const now = Date.now();
   const cached = verifiedTokenCache.get(tokenHash);
   if (cached && cached.expiresAt > now) {
-    return cached.uid;
+    return cached.user;
   }
 
-  const apiKey = getFirebaseWebApiKey();
+  const { apiKey } = getFirebaseRuntimeConfig();
   if (!apiKey) return null;
 
   try {
@@ -233,21 +274,121 @@ async function verifyFirebaseIdToken(req: express.Request): Promise<string | nul
       }
     );
     if (!resp.ok) return null;
-    const data = (await resp.json()) as { users?: Array<{ localId?: string }> };
-    const uid = data.users?.[0]?.localId?.trim() || '';
+    const data = (await resp.json()) as {
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        displayName?: string;
+      }>;
+    };
+    const u = data.users?.[0];
+    const uid = u?.localId?.trim() || '';
     if (!uid) return null;
+
+    const verifiedUser: VerifiedFirebaseUser = {
+      uid,
+      email: (u?.email || '').trim().toLowerCase(),
+      emailVerified: Boolean(u?.emailVerified),
+      displayName: (u?.displayName || '').trim(),
+    };
 
     if (verifiedTokenCache.size > 500) {
       for (const [k, v] of verifiedTokenCache.entries()) {
         if (v.expiresAt <= now) verifiedTokenCache.delete(k);
       }
     }
-    verifiedTokenCache.set(tokenHash, { uid, expiresAt: now + 5 * 60 * 1000 });
-    return uid;
+    verifiedTokenCache.set(tokenHash, { user: verifiedUser, expiresAt: now + 5 * 60 * 1000 });
+    return verifiedUser;
   } catch {
     return null;
   }
 }
+
+async function verifyFirebaseIdToken(
+  req: express.Request
+): Promise<VerifiedFirebaseUser | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  return verifyFirebaseIdTokenString(authHeader.slice(7));
+}
+
+async function requireAuth(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const verified = await verifyFirebaseIdToken(req);
+  if (!verified) {
+    return res.status(401).json({
+      error: 'Authentication required. Please sign in to use this workspace feature.',
+    });
+  }
+  (req as AuthenticatedRequest).authUser = verified;
+  return next();
+}
+
+export function isAllowedOrigin(
+  origin: string | undefined,
+  hostHeader?: string
+): boolean {
+  if (!origin) return true; // Same-origin non-CORS or server-to-server requests
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
+    return true;
+  }
+  if (
+    host.endsWith('.vercel.app') ||
+    host.endsWith('.ai.studio') ||
+    host === 'aistudio.google.com' ||
+    /^ais-(dev|pre)-[a-z0-9.-]+\.run\.app$/i.test(host)
+  ) {
+    return true;
+  }
+
+  if (hostHeader && parsed.host.toLowerCase() === hostHeader.toLowerCase()) {
+    return true;
+  }
+
+  const envOrigins = [process.env.APP_URL, process.env.SHARED_APP_URL]
+    .map((u) => (u || '').trim())
+    .filter(Boolean);
+  for (const envUrl of envOrigins) {
+    try {
+      const envParsed = new URL(envUrl);
+      if (envParsed.origin.toLowerCase() === parsed.origin.toLowerCase()) {
+        return true;
+      }
+    } catch {
+      // ignore invalid env URL
+    }
+  }
+  return false;
+}
+
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://*.firebaseapp.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com data:",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' data: blob:",
+  "connect-src 'self' ws: wss: https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com https://accounts.google.com https://apis.google.com https://*.firebaseapp.com https://*.googleapis.com https://open.er-api.com",
+  "frame-src 'self' https://accounts.google.com https://apis.google.com https://*.firebaseapp.com",
+  "frame-ancestors 'self' https://*.ai.studio https://aistudio.google.com",
+].join('; ');
 
 function safeEqualStrings(a: string, b: string): boolean {
   if (!a || !b) return false;
@@ -265,6 +406,86 @@ function getHeaderOwnerToken(req: express.Request): string {
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+const ALLOWED_VERIFICATION_CONFIG_KEYS = new Set([
+  'portalTitle',
+  'verifiedBadgeText',
+  'accentColor',
+  'supportNote',
+  'allowClientPdfDownload',
+  'allowClientPngDownload',
+  'showQrOnWeb',
+  'enablePublicAiAgent',
+  'aiGreeting',
+  'inquiryHeading',
+  'contactPhone',
+  'contactEmail',
+  'contactWhatsApp',
+  'bannerSubtitle',
+  'footerEncryptionBadge',
+  'allowVolumeSimulator',
+  'allowCurrencySwitch',
+  'enableClientResponseActions',
+  'showVerificationHash',
+  'portalThemePreference',
+  'customHeroBadge',
+  'announcementBanner',
+  'showValidityCountdown',
+  'allowClientCsvExport',
+  'showQuickSummaryCards',
+  'customCtaLabel',
+  'customCtaUrl',
+  'portalHeaderStyle',
+  'portalTintStyle',
+  'portalGlassIntensity',
+  'portalButtonRadius',
+  'qrLogoStyle',
+  'qrSectionOrder',
+]);
+
+function sanitizeVerificationConfig(
+  rawConfig: unknown
+): Record<string, unknown> | undefined {
+  if (!isPlainObject(rawConfig)) return undefined;
+  const clean: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(rawConfig)) {
+    if (!ALLOWED_VERIFICATION_CONFIG_KEYS.has(key)) continue;
+    if (typeof val === 'string') {
+      clean[key] = val.slice(0, 800);
+    } else if (typeof val === 'boolean' || typeof val === 'number') {
+      clean[key] = val;
+    } else if (key === 'qrSectionOrder' && Array.isArray(val)) {
+      clean[key] = val
+        .filter((item): item is string => typeof item === 'string')
+        .slice(0, 10)
+        .map((item) => item.slice(0, 40));
+    }
+  }
+  return clean;
+}
+
+function sanitizeQuoteDataForPublic(rawQuoteData: unknown): Record<string, unknown> {
+  if (!isPlainObject(rawQuoteData)) return {};
+  const {
+    voiceAuditLog: _omitRootVoice,
+    auditLog: _omitRootAudit,
+    notes: _omitRootNotes,
+    _ownerToken: _omitRootToken,
+    ...restQuote
+  } = rawQuoteData;
+
+  if (isPlainObject(restQuote.payload)) {
+    const {
+      voiceAuditLog: _omitVoice,
+      auditLog: _omitAudit,
+      notes: _omitNotes,
+      _ownerToken: _omitPayloadToken,
+      ...safePayload
+    } = restQuote.payload;
+    restQuote.payload = safePayload;
+  }
+  return restQuote;
 }
 
 function sanitizePresetDataForStorage(
@@ -286,7 +507,117 @@ function stripInternalSnapshotFields(
   snapshot: Record<string, unknown>
 ): Record<string, unknown> {
   const { _ownerToken: _omit, ...publicSafe } = snapshot;
+  if (isPlainObject(publicSafe.quoteData)) {
+    publicSafe.quoteData = sanitizeQuoteDataForPublic(publicSafe.quoteData);
+  }
+  if (isPlainObject(publicSafe.verificationConfig)) {
+    publicSafe.verificationConfig = sanitizeVerificationConfig(publicSafe.verificationConfig);
+  }
   return publicSafe;
+}
+
+function decodeFirestoreRestValue(val: Record<string, unknown>): unknown {
+  if ('stringValue' in val) return val.stringValue;
+  if ('booleanValue' in val) return val.booleanValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('nullValue' in val) return null;
+  if ('arrayValue' in val && isPlainObject(val.arrayValue)) {
+    const values = Array.isArray(val.arrayValue.values) ? val.arrayValue.values : [];
+    return values.map((v) =>
+      isPlainObject(v) ? decodeFirestoreRestValue(v) : v
+    );
+  }
+  if ('mapValue' in val && isPlainObject(val.mapValue)) {
+    const fields = isPlainObject(val.mapValue.fields) ? val.mapValue.fields : {};
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      if (isPlainObject(v)) out[k] = decodeFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function fetchPublicSnapshotFromFirestoreRest(
+  shareId: string
+): Promise<Record<string, unknown> | null> {
+  const { projectId, firestoreDatabaseId } = getFirebaseRuntimeConfig();
+  if (!projectId) return null;
+  const dbId = firestoreDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/public_quotes/${encodeURIComponent(shareId)}`;
+  try {
+    const resp = await fetch(url, { signal: AbortSignal.timeout(4000) });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as { fields?: Record<string, Record<string, unknown>> };
+    if (!isPlainObject(json.fields)) return null;
+    const decoded: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(json.fields)) {
+      if (isPlainObject(v)) {
+        decoded[k] = decodeFirestoreRestValue(v);
+      }
+    }
+    return stripInternalSnapshotFields(decoded);
+  } catch {
+    return null;
+  }
+}
+
+function maskEmailAddress(email: string): string {
+  const [local, domain] = email.split('@');
+  if (!local || !domain) return email;
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}${'*'.repeat(Math.max(2, local.length - visible.length))}@${domain}`;
+}
+
+function createNodemailerTransport(cfg: NormalizedSmtpConfig, overridePort?: number) {
+  const port = overridePort ?? cfg.port;
+  return nodemailer.createTransport({
+    host: cfg.host,
+    port,
+    secure: port === 465,
+    requireTLS: port === 587,
+    auth: { user: cfg.user, pass: cfg.pass },
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
+  });
+}
+
+function getSmtpTransporter() {
+  const config = normalizeSmtpConfig(process.env);
+  if (!config) return null;
+  const sendMail = async (mail: {
+    to: string;
+    subject: string;
+    text: string;
+    html: string;
+  }) => {
+    const primary = createNodemailerTransport(config);
+    try {
+      return await primary.sendMail({
+        from: config.from,
+        ...mail,
+      });
+    } catch (err) {
+      const classified = classifySmtpError(err, config);
+      // If Gmail port 465 is blocked/timed out in cloud egress, retry once via port 587 STARTTLS
+      if (
+        config.isGmail &&
+        config.port === 465 &&
+        classified.code === 'SMTP_CONNECTION_FAILED'
+      ) {
+        const fallback = createNodemailerTransport(config, 587);
+        return await fallback.sendMail({
+          from: config.from,
+          ...mail,
+        });
+      }
+      throw err;
+    }
+  };
+  return { config, sendMail, from: config.from, user: config.user };
 }
 
 function canMutateSnapshot(
@@ -308,15 +639,70 @@ function canMutateSnapshot(
   return false;
 }
 
+const emailOtpStore = new EmailOtpStore();
+
 export function createApiApp(): express.Express {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '20mb' }));
+
+  // Global security headers & strict CORS policy (preserving Google AI Studio preview iframe compatibility)
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
+    res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (origin) {
+      if (!isAllowedOrigin(origin, req.headers.host)) {
+        return res.status(403).json({ error: 'Cross-origin request blocked by security policy.' });
+      }
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Quote-Owner-Token'
+      );
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      if (req.method === 'OPTIONS') {
+        return res.status(204).end();
+      }
+    }
+    return next();
+  });
+
+  // Per-route JSON payload limits: 12MB ONLY for media/upload routes, 512KB default everywhere else
+  const largeJsonParser = express.json({ limit: '12mb' });
+  const defaultJsonParser = express.json({ limit: '512kb' });
+  for (const largeRoute of [
+    '/api/ai/analyze-letterhead',
+    '/api/ai/analyze-template',
+    '/api/ai/rfq-extract',
+    '/api/ai/transcribe',
+    '/api/ai/transcribe-voice-memo',
+    '/api/public-quotes',
+  ]) {
+    app.use(largeRoute, largeJsonParser);
+  }
+  app.use(defaultJsonParser);
 
   const aiRateLimiter = createRateLimiter({
     windowMs: 60_000,
     max: 60,
     label: 'AI',
+  });
+  const publicQuoteAiRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 15,
+    label: 'public quotation concierge',
+  });
+  const emailOtpRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 12,
+    label: 'email verification',
   });
   const originStatusRateLimiter = createRateLimiter({
     windowMs: 60_000,
@@ -329,9 +715,242 @@ export function createApiApp(): express.Express {
     label: 'public quotation',
   });
 
+  app.use('/api/ai/public-quote-qa', publicQuoteAiRateLimiter);
+  app.use('/api/ai/public-quote-agent', publicQuoteAiRateLimiter);
   app.use('/api/ai', aiRateLimiter);
+  app.use('/api/auth', emailOtpRateLimiter);
   app.use('/api/public-origin-status', originStatusRateLimiter);
   app.use('/api/public-quotes', publicQuotesRateLimiter);
+
+  // Automatic Email 2-Step Verification (6-digit code) endpoints
+  app.post('/api/auth/send-email-otp', requireAuth, async (req, res) => {
+    try {
+      const authUser = (req as AuthenticatedRequest).authUser!;
+      if (!authUser.email) {
+        return res.status(400).json({
+          error: 'Your signed-in account does not have an email address for 2-step verification.',
+        });
+      }
+
+      const smtp = getSmtpTransporter();
+      if (!smtp) {
+        const deliveryMethod = authUser.emailVerified
+          ? 'firebase_verified'
+          : 'firebase_email_link';
+        return res.json({
+          ok: true,
+          deliveryMethod,
+          emailVerified: authUser.emailVerified,
+          maskedEmail: maskEmailAddress(authUser.email),
+          smtpFallbackReason: 'SMTP_UNCONFIGURED',
+          cooldownSec: 60,
+        });
+      }
+
+      const issued = emailOtpStore.issue(authUser.uid, authUser.email);
+      if (!issued.ok) {
+        res.setHeader('Retry-After', String(issued.retryAfterSec));
+        return res.status(429).json({
+          error: issued.error,
+          retryAfterSec: issued.retryAfterSec,
+        });
+      }
+
+      const message = buildEmailOtpMessage({
+        code: issued.code,
+        recipientName: authUser.displayName || authUser.email.split('@')[0],
+      });
+
+      try {
+        await smtp.sendMail({
+          to: authUser.email,
+          subject: message.subject,
+          text: message.text,
+          html: message.html,
+        });
+      } catch (mailErr) {
+        emailOtpStore.revoke(authUser.uid);
+        const classified = classifySmtpError(mailErr, smtp.config);
+        const deliveryMethod = authUser.emailVerified
+          ? 'firebase_verified'
+          : 'firebase_email_link';
+        return res.json({
+          ok: true,
+          deliveryMethod,
+          emailVerified: authUser.emailVerified,
+          maskedEmail: maskEmailAddress(authUser.email),
+          smtpFallbackReason: classified.code,
+          cooldownSec: 60,
+        });
+      }
+
+      return res.json({
+        ok: true,
+        deliveryMethod: 'smtp_otp',
+        emailVerified: authUser.emailVerified,
+        maskedEmail: maskEmailAddress(authUser.email),
+        expiresInSec: 600,
+        cooldownSec: issued.cooldownSec,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to send verification code.';
+      return res.status(500).json({ error: msg });
+    }
+  });
+
+  const dispatchMultiOwnerApprovalAlert = (params: {
+    req: express.Request;
+    authUser: VerifiedFirebaseUser;
+    displayName?: string;
+    securityDetails: ReturnType<typeof extractRequestSecurityContext>;
+  }) => {
+    const smtp = getSmtpTransporter();
+    if (!smtp) return;
+    const ownerEmails = resolveDesignatedOwnerEmails(process.env).filter(
+      (email) => email.toLowerCase() !== params.authUser.email.toLowerCase()
+    );
+    if (ownerEmails.length === 0) return;
+
+    const originHeader =
+      typeof params.req.headers.origin === 'string' ? params.req.headers.origin.trim() : '';
+    const appUrl =
+      (process.env.SHARED_APP_URL || process.env.APP_URL || originHeader || '').trim() ||
+      undefined;
+
+    const alertMsg = buildOwnerApprovalAlertMessage({
+      requesterUid: params.authUser.uid,
+      requesterName:
+        (typeof params.displayName === 'string' && params.displayName.trim()) ||
+        params.authUser.displayName ||
+        params.authUser.email.split('@')[0],
+      requesterEmail: params.authUser.email,
+      appUrl,
+      securityDetails: params.securityDetails,
+    });
+
+    for (const ownerEmail of ownerEmails) {
+      void smtp
+        .sendMail({
+          to: ownerEmail,
+          subject: alertMsg.subject,
+          text: alertMsg.text,
+          html: alertMsg.html,
+        })
+        .catch(() => {
+          // Non-blocking alert; real-time Firestore banner notifies all signed-in owners immediately
+        });
+    }
+  };
+
+  // Server-side authoritative confirmation of Firebase built-in email verification
+  // (used seamlessly when SMTP is unconfigured or unavailable — never trusts client flags)
+  app.post('/api/auth/confirm-firebase-email-verification', requireAuth, async (req, res) => {
+    try {
+      const authUser = (req as AuthenticatedRequest).authUser!;
+      if (!authUser.email) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Your signed-in account does not have an email address to verify.',
+        });
+      }
+      if (!authUser.emailVerified) {
+        return res.status(403).json({
+          ok: false,
+          emailVerified: false,
+          error:
+            'Your email address is not verified yet. Open the verification email in your inbox and click the link, then try again.',
+        });
+      }
+
+      const body = req.body as { displayName?: string; timezone?: string } | undefined;
+      const verifiedAt = new Date().toISOString();
+      const securityDetails = extractRequestSecurityContext({
+        ip: req.ip,
+        headers: req.headers,
+        clientTimezone: typeof body?.timezone === 'string' ? body.timezone : undefined,
+        nowIso: verifiedAt,
+      });
+
+      dispatchMultiOwnerApprovalAlert({
+        req,
+        authUser,
+        displayName: body?.displayName,
+        securityDetails,
+      });
+
+      return res.json({
+        ok: true,
+        emailOtpVerified: true,
+        verificationMethod: 'firebase_verified',
+        verifiedAt,
+        securityDetails,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Email verification check failed.';
+      return res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/auth/verify-email-otp', requireAuth, async (req, res) => {
+    try {
+      const authUser = (req as AuthenticatedRequest).authUser!;
+      const body = req.body as
+        | { code?: string; displayName?: string; timezone?: string }
+        | undefined;
+      const code = typeof body?.code === 'string' ? body.code.trim() : '';
+
+      const result = emailOtpStore.verify(authUser.uid, code);
+      if (!result.ok) {
+        return res.status(result.status).json({
+          ok: false,
+          error: result.error,
+          ...(typeof result.remainingAttempts === 'number'
+            ? { remainingAttempts: result.remainingAttempts }
+            : {}),
+        });
+      }
+
+      const securityDetails = extractRequestSecurityContext({
+        ip: req.ip,
+        headers: req.headers,
+        clientTimezone: typeof body?.timezone === 'string' ? body.timezone : undefined,
+        nowIso: result.verifiedAt,
+      });
+
+      dispatchMultiOwnerApprovalAlert({
+        req,
+        authUser,
+        displayName: body?.displayName,
+        securityDetails,
+      });
+
+      return res.json({
+        ok: true,
+        emailOtpVerified: true,
+        verifiedAt: result.verifiedAt,
+        securityDetails,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Verification failed.';
+      return res.status(500).json({ error: msg });
+    }
+  });
+
+  // Immediately revoke any pending in-memory email OTP when an owner declines & blocks an account
+  app.post('/api/auth/revoke-user-otp', requireAuth, async (req, res) => {
+    try {
+      const body = req.body as { targetUid?: string } | undefined;
+      const targetUid = typeof body?.targetUid === 'string' ? body.targetUid.trim() : '';
+      if (!targetUid || !/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+        return res.status(400).json({ ok: false, error: 'Invalid targetUid.' });
+      }
+      emailOtpStore.revoke(targetUid);
+      return res.json({ ok: true, revokedUid: targetUid });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to revoke pending OTP.';
+      return res.status(500).json({ error: msg });
+    }
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, timestamp: new Date().toISOString() });
@@ -374,7 +993,17 @@ export function createApiApp(): express.Express {
     }
   };
 
-  app.post('/api/public-quotes', async (req, res) => {
+  const resolveServerSidePublicSnapshot = async (
+    shareId: string
+  ): Promise<Record<string, unknown> | null> => {
+    const localFound = publicQuotesMap.get(shareId);
+    if (localFound) {
+      return stripInternalSnapshotFields(localFound);
+    }
+    return fetchPublicSnapshotFromFirestoreRest(shareId);
+  };
+
+  app.post('/api/public-quotes', requireAuth, async (req, res) => {
     try {
       const body = req.body as Record<string, unknown> | undefined;
       if (!isPlainObject(body)) {
@@ -388,7 +1017,8 @@ export function createApiApp(): express.Express {
         return res.status(400).json({ error: 'Quotation snapshot payload is required.' });
       }
 
-      const verifiedUid = await verifyFirebaseIdToken(req);
+      const verifiedUser = (req as AuthenticatedRequest).authUser!;
+      const verifiedUid = verifiedUser.uid;
       const suppliedOwnerToken = getHeaderOwnerToken(req);
       const existing = publicQuotesMap.get(shareId);
 
@@ -398,7 +1028,7 @@ export function createApiApp(): express.Express {
         });
       }
 
-      // Allowlist fields strictly — never spread raw req.body
+      // Allowlist fields strictly — never spread raw req.body or store internal-only fields
       const quoteNumber =
         typeof body.quoteNumber === 'string'
           ? body.quoteNumber.trim().slice(0, 120)
@@ -406,17 +1036,9 @@ export function createApiApp(): express.Express {
             ? body.quoteData.quoteNumber.trim().slice(0, 120)
             : 'WE-Q-OFFICIAL';
 
+      const safeQuoteData = sanitizeQuoteDataForPublic(body.quoteData);
       const sanitizedPreset = sanitizePresetDataForStorage(body.presetData);
-      const safeVerificationConfig = isPlainObject(body.verificationConfig)
-        ? { ...body.verificationConfig }
-        : undefined;
-
-      // Bind ownerId securely: verified Firebase UID if authenticated, else preserve existing ownerId or ''
-      const resolvedOwnerId = verifiedUid
-        ? verifiedUid
-        : existing && typeof existing.ownerId === 'string'
-          ? existing.ownerId
-          : '';
+      const safeVerificationConfig = sanitizeVerificationConfig(body.verificationConfig);
 
       const ownerToken =
         existing && typeof existing._ownerToken === 'string' && existing._ownerToken
@@ -426,9 +1048,9 @@ export function createApiApp(): express.Express {
       const nowIso = new Date().toISOString();
       const stored: Record<string, unknown> = {
         shareId,
-        ownerId: resolvedOwnerId,
+        ownerId: verifiedUid,
         quoteNumber,
-        quoteData: body.quoteData,
+        quoteData: safeQuoteData,
         ...(sanitizedPreset ? { presetData: sanitizedPreset } : {}),
         ...(safeVerificationConfig ? { verificationConfig: safeVerificationConfig } : {}),
         createdAt:
@@ -470,7 +1092,8 @@ export function createApiApp(): express.Express {
         return res.status(400).json({ error: 'verificationConfig object is required.' });
       }
 
-      const verifiedUid = await verifyFirebaseIdToken(req);
+      const verifiedUser = await verifyFirebaseIdToken(req);
+      const verifiedUid = verifiedUser?.uid || null;
       const headerToken = getHeaderOwnerToken(req);
       const tokenMap: Record<string, string> = {};
       if (isPlainObject(body.ownerTokens)) {
@@ -485,6 +1108,11 @@ export function createApiApp(): express.Express {
         return res.status(401).json({
           error: 'Authentication or valid owner token is required to sync verification config.',
         });
+      }
+
+      const safeVerificationConfig = sanitizeVerificationConfig(body.verificationConfig);
+      if (!safeVerificationConfig) {
+        return res.status(400).json({ error: 'Invalid verificationConfig fields.' });
       }
 
       const explicitIds = new Set<string>(
@@ -515,7 +1143,7 @@ export function createApiApp(): express.Express {
           ...existing,
           shareId,
           createdAt: existing.createdAt,
-          verificationConfig: { ...body.verificationConfig },
+          verificationConfig: safeVerificationConfig,
           updatedAt: nowIso,
         });
         updatedShareIds.push(shareId);
@@ -558,7 +1186,8 @@ export function createApiApp(): express.Express {
       return res.json({ ok: true, shareId, removed: false });
     }
 
-    const verifiedUid = await verifyFirebaseIdToken(req);
+    const verifiedUser = await verifyFirebaseIdToken(req);
+    const verifiedUid = verifiedUser?.uid || null;
     const suppliedOwnerToken = getHeaderOwnerToken(req);
     if (!canMutateSnapshot(existing, verifiedUid, suppliedOwnerToken)) {
       return res.status(403).json({
@@ -723,7 +1352,7 @@ export function createApiApp(): express.Express {
   });
 
   // Autonomous AI Assistant + Virtual Cursor Planner (routed through key rotation)
-  app.post('/api/ai/chat', async (req, res) => {
+  app.post('/api/ai/chat', requireAuth, async (req, res) => {
     try {
       const {
         messages = [],
@@ -813,7 +1442,7 @@ Rules:
   });
 
   // AI Generate A4 Template Preset (routed through key rotation + SVG sanitized)
-  app.post('/api/ai/generate-preset', async (req, res) => {
+  app.post('/api/ai/generate-preset', requireAuth, async (req, res) => {
     try {
       const { prompt, styleHint = 'Industrial Executive', companyName = 'Wings Enterprises' } = req.body as {
         prompt: string;
@@ -953,8 +1582,8 @@ Extract:
       res.status(500).json({ error: msg });
     }
   };
-  app.post('/api/ai/analyze-letterhead', handleAnalyzeLetterhead);
-  app.post('/api/ai/analyze-template', handleAnalyzeLetterhead);
+  app.post('/api/ai/analyze-letterhead', requireAuth, handleAnalyzeLetterhead);
+  app.post('/api/ai/analyze-template', requireAuth, handleAnalyzeLetterhead);
 
   // AI Inventory Forecasting Engine (routed through key rotation + model failover)
   const handleInventoryForecast = async (req: express.Request, res: express.Response) => {
@@ -1096,82 +1725,127 @@ If catalog or quotation history is still small, provide tailored baseline procur
       res.status(503).json({ error: msg });
     }
   };
-  app.post('/api/ai/forecast', handleInventoryForecast);
-  app.post('/api/ai/inventory-forecast', handleInventoryForecast);
+  app.post('/api/ai/forecast', requireAuth, handleInventoryForecast);
+  app.post('/api/ai/inventory-forecast', requireAuth, handleInventoryForecast);
 
-  // Real Client-Facing AI Agent for the Public QR Verification Website (routed through key rotation)
+  // Real Client-Facing AI Agent for the Public QR Verification Website (server-side snapshot lookup only)
   app.post('/api/ai/public-quote-agent', async (req, res) => {
     try {
-      const { question, quoteData, presetData, history = [] } = req.body as {
-        question: string;
-        quoteData: unknown;
-        presetData: unknown;
+      const { shareId = '', question = '', history = [] } = req.body as {
+        shareId?: string;
+        question?: string;
         history?: { role: string; text: string }[];
       };
+      const safeShareId = String(shareId || '').trim();
+      const safeQuestion = String(question || '').trim().slice(0, 600);
+      if (!SHARE_ID_RE.test(safeShareId)) {
+        return res.status(400).json({ error: 'A valid published shareId is required.' });
+      }
+      if (!safeQuestion) {
+        return res.status(400).json({ error: 'Question is required.' });
+      }
+
+      const snapshot = await resolveServerSidePublicSnapshot(safeShareId);
+      if (!snapshot) {
+        return res.status(404).json({ error: 'Published quotation record was not found.' });
+      }
+
+      const safeHistory = Array.isArray(history)
+        ? history
+            .slice(-8)
+            .map((h) => `${h?.role === 'assistant' ? 'Assistant' : 'Client'}: ${String(h?.text || '').slice(0, 500)}`)
+            .join('\n')
+        : '';
 
       const response = await runWithKeyRotation((ai) =>
         ai.models.generateContent({
           model: 'gemini-4-hydrogen',
-          contents: `${history.map((h) => `${h.role}: ${h.text}`).join('\n')}\nClient question: ${question}`,
+          contents: `${safeHistory}\nClient question: ${safeQuestion}`,
           config: {
             systemInstruction: `You are the official verified client support agent on the live QR Quotation Verification Portal.
-Answer the client's question accurately, politely, and concisely using ONLY the verified quotation data below. Never invent prices, discounts, or terms not present in the quotation.
-Quotation Data: ${JSON.stringify(quoteData)}
-Preset / Terms Data: ${JSON.stringify(presetData)}`,
+Answer the client's question accurately, politely, and concisely using ONLY the verified server quotation data below. Never invent prices, discounts, or terms not present in the quotation.
+Quotation Data: ${JSON.stringify(snapshot.quoteData || {})}
+Preset / Terms Data: ${JSON.stringify(snapshot.presetData || {})}`,
           },
         })
       );
 
-      res.json({ reply: response.text ?? 'Please refer to the verified quotation document above.' });
+      return res.json({
+        reply: response.text ?? 'Please refer to the verified quotation document above.',
+      });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Public quote agent failed';
-      res.status(500).json({ error: msg });
+      return res.status(500).json({ error: msg });
     }
   });
 
-  // Public Quote Q&A Concierge (with Volume Multiplier & Currency Simulator context)
+  // Public Quote Q&A Concierge (server-side snapshot lookup only + Volume Multiplier & Currency Simulator context)
   app.post('/api/ai/public-quote-qa', async (req, res) => {
     try {
       const {
-        question,
-        quoteData,
-        presetData,
+        shareId = '',
+        question = '',
         volumeMultiplier = 1,
         displayCurrency,
         history = [],
       } = req.body as {
-        question: string;
-        quoteData: unknown;
-        presetData: unknown;
+        shareId?: string;
+        question?: string;
         volumeMultiplier?: number;
         displayCurrency?: string;
         history?: { role: string; text: string }[];
       };
 
+      const safeShareId = String(shareId || '').trim();
+      const safeQuestion = String(question || '').trim().slice(0, 600);
+      if (!SHARE_ID_RE.test(safeShareId)) {
+        return res.status(400).json({ error: 'A valid published shareId is required.' });
+      }
+      if (!safeQuestion) {
+        return res.status(400).json({ error: 'Question is required.' });
+      }
+
+      const snapshot = await resolveServerSidePublicSnapshot(safeShareId);
+      if (!snapshot) {
+        return res.status(404).json({ error: 'Published quotation record was not found.' });
+      }
+
+      const clampedMultiplier = Math.max(0.1, Math.min(1000, Number(volumeMultiplier) || 1));
+      const safeCurrency =
+        typeof displayCurrency === 'string' ? displayCurrency.trim().slice(0, 10) : '';
+      const safeHistory = Array.isArray(history)
+        ? history
+            .slice(-8)
+            .map((h) => `${h?.role === 'assistant' ? 'Assistant' : 'Client'}: ${String(h?.text || '').slice(0, 500)}`)
+            .join('\n')
+        : '';
+
       const response = await runWithKeyRotation((ai) =>
         ai.models.generateContent({
           model: 'gemini-4-hydrogen',
-          contents: `${history.map((h) => `${h.role}: ${h.text}`).join('\n')}\nClient question: ${question}`,
+          contents: `${safeHistory}\nClient question: ${safeQuestion}`,
           config: {
             systemInstruction: `You are the official verified client concierge on the Wings Quote Studio live QR portal.
-Answer accurately, politely, and concisely using ONLY the verified quotation data below.
-Active client simulator context: Volume Multiplier = ${volumeMultiplier}x, Preview Currency = ${displayCurrency || 'Quotation Default'}.
+Answer accurately, politely, and concisely using ONLY the verified server quotation data below.
+Active client simulator context: Volume Multiplier = ${clampedMultiplier}x, Preview Currency = ${safeCurrency || 'Quotation Default'}.
 If the client asks about scaled order volumes, compute exact multiplied quantities and subtotals accurately.
-Quotation Data: ${JSON.stringify(quoteData)}
-Preset / Terms Data: ${JSON.stringify(presetData)}`,
+Quotation Data: ${JSON.stringify(snapshot.quoteData || {})}
+Preset / Terms Data: ${JSON.stringify(snapshot.presetData || {})}`,
           },
         })
       );
 
-      res.json({ reply: response.text ?? 'Please refer to the verified quotation document above.' });
+      return res.json({
+        reply: response.text ?? 'Please refer to the verified quotation document above.',
+      });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Public quote concierge failed';
-      res.status(500).json({ error: msg });
+      return res.status(500).json({ error: msg });
     }
   });
 
   // AI Catalog Spec Auto-Fill (/api/ai/catalog-enrich)
-  app.post('/api/ai/catalog-enrich', async (req, res) => {
+  app.post('/api/ai/catalog-enrich', requireAuth, async (req, res) => {
     try {
       const { name, category = 'Industrial Gloves', sku = '' } = req.body as {
         name: string;
@@ -1221,7 +1895,7 @@ Return JSON with realistic weight (e.g. "65g/pair · 13G"), materialComposition 
   });
 
   // AI CRM Follow-Up Email Drafter (/api/ai/crm-followup-email)
-  app.post('/api/ai/crm-followup-email', async (req, res) => {
+  app.post('/api/ai/crm-followup-email', requireAuth, async (req, res) => {
     try {
       const {
         customerName,
@@ -1276,7 +1950,7 @@ Return JSON with "subject" and "body" (professional plain text, 100-140 words, o
   });
 
   // AI Smart Quote Composer (/api/ai/quote-compose)
-  app.post('/api/ai/quote-compose', async (req, res) => {
+  app.post('/api/ai/quote-compose', requireAuth, async (req, res) => {
     try {
       const { brief, items = [], customers = [] } = req.body as {
         brief: string;
@@ -1332,7 +2006,7 @@ Match existing catalogItemId/customerId whenever possible; if an item is not in 
   });
 
   // Multimodal RFQ Scanner (/api/ai/rfq-extract)
-  app.post('/api/ai/rfq-extract', async (req, res) => {
+  app.post('/api/ai/rfq-extract', requireAuth, async (req, res) => {
     try {
       const { text = '', imageBase64 = '', mimeType = 'image/png' } = req.body as {
         text?: string;
@@ -1453,11 +2127,11 @@ Return structured JSON with estimatedMarginPercent (0-100), riskScore (0-100 whe
     }
   };
 
-  app.post('/api/ai/quote-margin-risk', handleDealAudit);
-  app.post('/api/ai/deal-audit', handleDealAudit);
+  app.post('/api/ai/quote-margin-risk', requireAuth, handleDealAudit);
+  app.post('/api/ai/deal-audit', requireAuth, handleDealAudit);
 
   // Voice-to-Quote Natural Dictation Converter (/api/ai/voice-to-quote)
-  app.post('/api/ai/voice-to-quote', async (req, res) => {
+  app.post('/api/ai/voice-to-quote', requireAuth, async (req, res) => {
     try {
       const { transcript = '', items = [], customers = [] } = req.body as {
         transcript: string;
@@ -1517,7 +2191,7 @@ Match existing catalogItemId/customerId whenever possible; infer realistic indus
   });
 
   // Voice Memo AI Audio Transcription for Line Items & Customer Requests (/api/ai/transcribe-voice-memo)
-  app.post('/api/ai/transcribe-voice-memo', async (req, res) => {
+  app.post('/api/ai/transcribe-voice-memo', requireAuth, async (req, res) => {
     try {
       const {
         audioBase64 = '',
@@ -1675,7 +2349,7 @@ Return JSON with:
   });
 
   // Text-to-Speech via gemini-3.8-flash-tts (routed through key rotation)
-  app.post('/api/ai/tts', async (req, res) => {
+  app.post('/api/ai/tts', requireAuth, async (req, res) => {
     try {
       const { text, voiceName = 'Kore' } = req.body as { text: string; voiceName?: string };
       if (!text?.trim()) {
@@ -1721,7 +2395,7 @@ Return JSON with:
   });
 
   // Audio Transcription via gemini-3.5-transcribe (routed through key rotation)
-  app.post('/api/ai/transcribe', async (req, res) => {
+  app.post('/api/ai/transcribe', requireAuth, async (req, res) => {
     try {
       const { audioBase64, mimeType = 'audio/webm' } = req.body as {
         audioBase64: string;

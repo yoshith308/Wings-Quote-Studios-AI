@@ -5,7 +5,12 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, Modality, LiveServerMessage } from '@google/genai';
-import { createApiApp, getAiClient } from './server/apiApp';
+import {
+  createApiApp,
+  getAiClient,
+  isAllowedOrigin,
+  verifyFirebaseIdTokenString,
+} from './server/apiApp';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -33,68 +38,128 @@ async function startServer() {
 
   const server = http.createServer(app);
 
-  // Real-time Gemini Live API WebSocket bridge (/api/live)
+  // Real-time Gemini Live API WebSocket bridge (/api/live) with Origin & Firebase ID Token verification
   const wss = new WebSocketServer({ server, path: '/api/live' });
-  wss.on('connection', async (clientWs: WebSocket) => {
-    let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
-    try {
-      const ai = getAiClient();
-      liveSession = await ai.live.connect({
-        model: 'gemini-3.8-live',
-        config: {
-          responseModalities: [Modality.AUDIO],
-          outputAudioTranscription: {},
-          inputAudioTranscription: {},
-          speechConfig: {
-            voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } },
-          },
-          systemInstruction:
-            'You are the Wings Enterprises real-time voice operations assistant. Help the user draft industrial quotations, calculate LKR pricing, check CRM clients, and manage A4 templates concisely.',
-        },
-        callbacks: {
-          onmessage: (message: LiveServerMessage) => {
-            if (clientWs.readyState !== WebSocket.OPEN) return;
-            const content = message.serverContent;
-            if (content?.inputTranscription?.text) {
-              clientWs.send(JSON.stringify({ inputTranscript: content.inputTranscription.text }));
-            }
-            if (content?.outputTranscription?.text) {
-              clientWs.send(JSON.stringify({ outputTranscript: content.outputTranscription.text }));
-            }
-            for (const part of content?.modelTurn?.parts ?? []) {
-              if (part.inlineData?.data) {
-                clientWs.send(JSON.stringify({ audio: part.inlineData.data }));
-              }
-            }
-            if (content?.interrupted) {
-              clientWs.send(JSON.stringify({ interrupted: true }));
-            }
-          },
-          onerror: (err) => {
-            if (clientWs.readyState === WebSocket.OPEN) {
-              clientWs.send(JSON.stringify({ error: String(err) }));
-            }
-          },
-          onclose: () => {
-            if (clientWs.readyState === WebSocket.OPEN) {
-              clientWs.send(JSON.stringify({ closed: true }));
-            }
-          },
-        },
-      });
-      clientWs.send(JSON.stringify({ ready: true }));
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Failed to connect Live Voice API';
-      if (clientWs.readyState === WebSocket.OPEN) {
-        clientWs.send(JSON.stringify({ error: msg }));
-        clientWs.close();
+  wss.on('connection', (clientWs: WebSocket, req: http.IncomingMessage) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (!isAllowedOrigin(origin, req.headers.host)) {
+      try {
+        clientWs.send(JSON.stringify({ error: 'Origin not permitted.' }));
+      } catch {
+        // ignore
       }
+      clientWs.close(1008, 'Origin not allowed');
       return;
     }
 
-    clientWs.on('message', (raw) => {
+    let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
+    let authenticated = false;
+    let authenticating = false;
+
+    const authTimeout = setTimeout(() => {
+      if (!authenticated && clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(
+          JSON.stringify({ error: 'Authentication timeout. Sign in to use Live Voice.' })
+        );
+        clientWs.close(1008, 'Authentication required');
+      }
+    }, 6000);
+
+    const openLiveSession = async () => {
       try {
-        const msg = JSON.parse(raw.toString()) as { audio?: string; text?: string };
+        const ai = getAiClient();
+        liveSession = await ai.live.connect({
+          model: 'gemini-3.8-live',
+          config: {
+            responseModalities: [Modality.AUDIO],
+            outputAudioTranscription: {},
+            inputAudioTranscription: {},
+            speechConfig: {
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } },
+            },
+            systemInstruction:
+              'You are the Wings Enterprises real-time voice operations assistant. Help the user draft industrial quotations, calculate LKR pricing, check CRM clients, and manage A4 templates concisely.',
+          },
+          callbacks: {
+            onmessage: (message: LiveServerMessage) => {
+              if (clientWs.readyState !== WebSocket.OPEN) return;
+              const content = message.serverContent;
+              if (content?.inputTranscription?.text) {
+                clientWs.send(JSON.stringify({ inputTranscript: content.inputTranscription.text }));
+              }
+              if (content?.outputTranscription?.text) {
+                clientWs.send(
+                  JSON.stringify({ outputTranscript: content.outputTranscription.text })
+                );
+              }
+              for (const part of content?.modelTurn?.parts ?? []) {
+                if (part.inlineData?.data) {
+                  clientWs.send(JSON.stringify({ audio: part.inlineData.data }));
+                }
+              }
+              if (content?.interrupted) {
+                clientWs.send(JSON.stringify({ interrupted: true }));
+              }
+            },
+            onerror: (err) => {
+              if (clientWs.readyState === WebSocket.OPEN) {
+                clientWs.send(JSON.stringify({ error: String(err) }));
+              }
+            },
+            onclose: () => {
+              if (clientWs.readyState === WebSocket.OPEN) {
+                clientWs.send(JSON.stringify({ closed: true }));
+              }
+            },
+          },
+        });
+        if (clientWs.readyState === WebSocket.OPEN) {
+          clientWs.send(JSON.stringify({ ready: true }));
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Failed to connect Live Voice API';
+        if (clientWs.readyState === WebSocket.OPEN) {
+          clientWs.send(JSON.stringify({ error: msg }));
+          clientWs.close();
+        }
+      }
+    };
+
+    clientWs.on('message', async (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as {
+          type?: string;
+          idToken?: string;
+          audio?: string;
+          text?: string;
+        };
+
+        if (!authenticated) {
+          if (msg.type !== 'auth' || typeof msg.idToken !== 'string' || !msg.idToken.trim()) {
+            if (clientWs.readyState === WebSocket.OPEN) {
+              clientWs.send(
+                JSON.stringify({ error: 'Authentication required before starting Live Voice.' })
+              );
+              clientWs.close(1008, 'Authentication required');
+            }
+            return;
+          }
+          if (authenticating) return;
+          authenticating = true;
+          const verified = await verifyFirebaseIdTokenString(msg.idToken);
+          clearTimeout(authTimeout);
+          if (!verified) {
+            if (clientWs.readyState === WebSocket.OPEN) {
+              clientWs.send(JSON.stringify({ error: 'Invalid or expired authentication token.' }));
+              clientWs.close(1008, 'Unauthorized');
+            }
+            return;
+          }
+          authenticated = true;
+          await openLiveSession();
+          return;
+        }
+
         if (msg.audio && liveSession) {
           liveSession.sendRealtimeInput({
             audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
@@ -108,6 +173,7 @@ async function startServer() {
     });
 
     clientWs.on('close', () => {
+      clearTimeout(authTimeout);
       try {
         liveSession?.close();
       } catch {

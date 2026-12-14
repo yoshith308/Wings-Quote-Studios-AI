@@ -59,6 +59,7 @@ import {
   saveCustomFolders,
 } from '../utils/presetFolders';
 import { sanitizeSvgMarkup } from '../utils/svgSanitizer';
+import { authFetch } from '../utils/safeFetchJson';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidToggleSwitch } from './LiquidToggleSwitch';
 import { LiquidSelect } from './LiquidSelect';
@@ -394,7 +395,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
     setAiGenerating(true);
     setAiError(null);
     try {
-      const res = await fetch('/api/ai/generate-preset', {
+      const res = await authFetch('/api/ai/generate-preset', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -504,7 +505,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
     reader.onload = async () => {
       const dataUrl = String(reader.result || '');
       try {
-        const res = await fetch('/api/ai/analyze-letterhead', {
+        const res = await authFetch('/api/ai/analyze-letterhead', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

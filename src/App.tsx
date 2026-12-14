@@ -4,7 +4,9 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import type { User as FirebaseAuthUser } from 'firebase/auth';
+import { Loader2, CheckCircle2, AlertCircle, ShieldCheck, XCircle } from 'lucide-react';
 import type {
   BrandAsset,
   CatalogItem,
@@ -57,15 +59,19 @@ import {
   OFFICIAL_WINGS_LOGO_PATH,
 } from './utils/defaultPresets';
 import {
+  auth,
   signInWithEmail,
   signInWithGoogleOneClick,
   signOutAccount,
   signUpWithEmail,
 } from './services/firebase';
 import {
+  approveAccessRequest,
+  blockApprovedUserAccount,
   buildDefaultUserProfile,
   clearOfflineMutations,
   clearPrivateLocalCaches,
+  declineAccessRequest,
   deleteAssetFromFirestore,
   deleteCustomerFromFirestore,
   deleteEmailTemplateFromFirestore,
@@ -76,9 +82,19 @@ import {
   loadOfflineMutations,
   propagateQrVerificationConfigToAllPublicDocs,
   publishPublicQuoteSnapshot,
+  removeApprovedUserWithoutBlocking,
+  removeBlockedUserAccount,
   revokePublicQuoteSnapshot,
   saveLocalWorkspace,
   saveProfileToFirestore,
+  submitAccessRequest,
+  subscribeActiveUserApprovalStatus,
+  subscribeActiveUserBlockedStatus,
+  subscribeApprovedUsers,
+  subscribeBlockedUsers,
+  subscribePendingAccessRequests,
+  subscribeUserApprovalGate,
+  updateApprovedUserRole,
   upsertAssetToFirestore,
   upsertCustomerToFirestore,
   upsertEmailTemplateToFirestore,
@@ -88,11 +104,25 @@ import {
   WorkspaceDataManager,
   type PublishPublicQuoteResult,
 } from './services/dataManager';
+import {
+  isApprovedOwnerAccount,
+  parseApprovalDeepLink,
+  parseFirebaseAuthActionLink,
+  type AccessRequestRecord,
+  type ApprovalRole,
+  type ApprovedUserRecord,
+  type BlockedUserRecord,
+  type FirebaseAuthActionLinkState,
+  type RequestSecurityDetails,
+} from './utils/accessApproval';
+import { LIQUID_BUTTON_SPRING } from './utils/liquidModalMotion';
 import { normalizeQrVerificationConfig } from './utils/publicQuoteNormalizer';
 import type { BackupBundle } from './utils/cryptoBackup';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OnboardingFlow } from './components/OnboardingFlow';
 import { AuthScreen } from './components/AuthScreen';
+import { AccessApprovalModal } from './components/AccessApprovalModal';
+import { EmailVerificationActionView } from './components/EmailVerificationActionView';
 import { FloatingDock, NAV_ITEMS, TopHeader } from './components/FloatingDock';
 import { DetachedTabWindow } from './components/DetachedTabWindow';
 import { QuotationBuilder } from './components/QuotationBuilder';
@@ -306,6 +336,23 @@ function WingsAppContent() {
       : null;
   });
   const publicShareId = publicRoute?.shareId || null;
+
+  // Liquid Glass Firebase Email Verification Action page (/__/auth/action or /verify-email or ?mode=verifyEmail&oobCode=...)
+  const [authActionRoute, setAuthActionRoute] = useState<FirebaseAuthActionLinkState | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const parsed = parseFirebaseAuthActionLink(window.location.search, window.location.pathname);
+    return parsed.isAuthActionPage ? parsed : null;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      const parsed = parseFirebaseAuthActionLink(window.location.search, window.location.pathname);
+      setAuthActionRoute(parsed.isAuthActionPage ? parsed : null);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const isAutostart = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -522,6 +569,17 @@ function WingsAppContent() {
     };
   }, [densityMode]);
 
+  const initialDeepLink = useMemo(() => {
+    if (typeof window === 'undefined') {
+      return {
+        isEmailVerificationReturn: false,
+        isOwnerReviewPortal: false,
+        targetRequestUid: null,
+      };
+    }
+    return parseApprovalDeepLink(window.location.search);
+  }, []);
+
   // Onboarding & Auth lifecycle
   const [authResolved, setAuthResolved] = useState<boolean>(isAutostart);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
@@ -529,13 +587,39 @@ function WingsAppContent() {
   const [isHydrating, setIsHydrating] = useState<boolean>(false);
   const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(0);
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => {
-    if (isAutostart) return false;
+    if (
+      isAutostart ||
+      initialDeepLink.isEmailVerificationReturn ||
+      initialDeepLink.isOwnerReviewPortal
+    ) {
+      return false;
+    }
     try {
       return localStorage.getItem(ONBOARDING_KEY) !== '1';
     } catch {
       return true;
     }
   });
+  const [approvalGate, setApprovalGate] = useState<{
+    user: FirebaseAuthUser;
+    step: 'email_otp' | 'waiting_approval' | 'declined' | 'blocked';
+    request: AccessRequestRecord | null;
+    blockedRecord: BlockedUserRecord | null;
+  } | null>(null);
+  const [pendingAccessRequests, setPendingAccessRequests] = useState<AccessRequestRecord[]>([]);
+  const [approvedUsers, setApprovedUsers] = useState<ApprovedUserRecord[]>([]);
+  const [blockedUsers, setBlockedUsers] = useState<BlockedUserRecord[]>([]);
+  const [bannerReviewingUid, setBannerReviewingUid] = useState<string | null>(null);
+  const [approvalModalOpen, setApprovalModalOpen] = useState<boolean>(false);
+  const [focusApprovalUid, setFocusApprovalUid] = useState<string | null>(
+    initialDeepLink.targetRequestUid
+  );
+  const [pendingReviewDeepLink, setPendingReviewDeepLink] = useState<boolean>(
+    initialDeepLink.isOwnerReviewPortal
+  );
+  const [emailVerifyDeepLink, setEmailVerifyDeepLink] = useState<boolean>(
+    initialDeepLink.isEmailVerificationReturn
+  );
 
   const dataManagerRef = useRef<WorkspaceDataManager | null>(null);
 
@@ -728,6 +812,11 @@ function WingsAppContent() {
     const stop = manager.start({
       onSignedOut: (hadPreviousUser) => {
         setIsHydrating(false);
+        setApprovalGate(null);
+        setPendingAccessRequests([]);
+        setApprovedUsers([]);
+        setBlockedUsers([]);
+        setApprovalModalOpen(false);
         if (hadPreviousUser) {
           setItems([]);
           setCustomers([]);
@@ -744,7 +833,20 @@ function WingsAppContent() {
         }
         setIsAuthenticated(false);
       },
+      onApprovalGateRequired: (user, step, existingRequest, blockedRecord = null) => {
+        setIsAuthenticated(false);
+        setLocalSessionActive(false);
+        setIsHydrating(false);
+        setShowOnboarding(false);
+        setApprovalGate({
+          user,
+          step,
+          request: existingRequest,
+          blockedRecord,
+        });
+      },
       onUserInitialized: (user, ensuredProfile, initialPresets) => {
+        setApprovalGate(null);
         setIsAuthenticated(true);
         setLocalSessionActive(false);
         setIsHydrating(true);
@@ -787,6 +889,267 @@ function WingsAppContent() {
       dataManagerRef.current = null;
     };
   }, [notify, publicShareId]);
+
+  // Real-time auto-unlock & auto-block subscription while a user is on the Approval Gate
+  useEffect(() => {
+    if (!approvalGate || publicShareId) return;
+    const gatedUser = approvalGate.user;
+    let unlocked = false;
+    return subscribeUserApprovalGate(gatedUser.uid, {
+      onBlocked: (blockedRec) => {
+        clearPrivateLocalCaches();
+        setApprovalGate((prev) =>
+          prev && prev.user.uid === gatedUser.uid
+            ? { ...prev, step: 'blocked', blockedRecord: blockedRec }
+            : prev
+        );
+      },
+      onApproved: () => {
+        if (unlocked) return;
+        unlocked = true;
+        setApprovalGate(null);
+        void dataManagerRef.current?.completeApprovalAndEnter(gatedUser);
+        notify('Workspace access approved! Welcome to Wings Suite.');
+      },
+      onRequestUpdated: (req) => {
+        if (!req) return;
+        setApprovalGate((prev) => {
+          if (!prev || prev.user.uid !== gatedUser.uid) return prev;
+          if (prev.step === 'blocked') return prev;
+          if (req.blocked || req.status === 'declined') {
+            clearPrivateLocalCaches();
+            return { ...prev, step: 'blocked', request: req };
+          }
+          if (req.status === 'pending' && req.emailOtpVerified && prev.step === 'email_otp') {
+            return { ...prev, step: 'waiting_approval', request: req };
+          }
+          return { ...prev, request: req };
+        });
+      },
+    });
+  }, [approvalGate?.user.uid, notify, publicShareId]);
+
+  // Instant revocation listeners for active authenticated users:
+  // 1) If an owner blocks this user -> lock immediately in 'blocked' state.
+  // 2) If an owner removes this user without blocking -> return cleanly to 'email_otp' approval gate.
+  useEffect(() => {
+    if (!isAuthenticated || publicShareId || !profile.uid || profile.uid === LOCAL_GUEST_UID) {
+      return;
+    }
+    const unsubBlocked = subscribeActiveUserBlockedStatus(profile.uid, (blockedRec) => {
+      clearPrivateLocalCaches();
+      setIsAuthenticated(false);
+      setApprovalModalOpen(false);
+      setItems([]);
+      setCustomers([]);
+      setAssets([]);
+      setQuotations([]);
+      if (auth.currentUser) {
+        setApprovalGate({
+          user: auth.currentUser,
+          step: 'blocked',
+          request: null,
+          blockedRecord: blockedRec,
+        });
+      }
+      notify('Your workspace access has been revoked by an owner.', 'err');
+    });
+
+    const unsubApproval = subscribeActiveUserApprovalStatus(profile.uid, () => {
+      clearPrivateLocalCaches();
+      setIsAuthenticated(false);
+      setApprovalModalOpen(false);
+      setItems([]);
+      setCustomers([]);
+      setAssets([]);
+      setQuotations([]);
+      if (auth.currentUser) {
+        setApprovalGate((prev) =>
+          prev?.step === 'blocked'
+            ? prev
+            : {
+                user: auth.currentUser!,
+                step: 'email_otp',
+                request: null,
+                blockedRecord: null,
+              }
+        );
+      }
+      notify('Your workspace access was removed by an owner. You may request access again.', 'err');
+    });
+
+    return () => {
+      unsubBlocked();
+      unsubApproval();
+    };
+  }, [isAuthenticated, notify, profile.uid, publicShareId]);
+
+  // Real-time pending approval requests, approved users, and blocked accounts subscriptions
+  useEffect(() => {
+    if (!isAuthenticated || publicShareId) {
+      setPendingAccessRequests([]);
+      setApprovedUsers([]);
+      setBlockedUsers([]);
+      return;
+    }
+    const unsubPending = subscribePendingAccessRequests((list) => {
+      setPendingAccessRequests(list);
+    });
+    const unsubApproved = subscribeApprovedUsers((list) => {
+      setApprovedUsers(list);
+    });
+    const unsubBlocked = subscribeBlockedUsers((list) => {
+      setBlockedUsers(list);
+    });
+    return () => {
+      unsubPending();
+      unsubApproved();
+      unsubBlocked();
+    };
+  }, [isAuthenticated, publicShareId]);
+
+  const isCurrentUserOwner = useMemo(() => {
+    if (!isAuthenticated) return false;
+    if (approvedUsers.length === 0) return true;
+    return isApprovedOwnerAccount(approvedUsers, profile.uid);
+  }, [approvedUsers, isAuthenticated, profile.uid]);
+
+  // Auto-open Liquid Glass Multi-Owner Approval Modal when an owner arrives via ?review_access=<uid> deep link
+  useEffect(() => {
+    if (!isAuthenticated || !pendingReviewDeepLink || publicShareId) return;
+    setApprovalModalOpen(true);
+    setPendingReviewDeepLink(false);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('review_access');
+      url.searchParams.delete('approval_portal');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // Ignore history API restrictions
+    }
+  }, [isAuthenticated, pendingReviewDeepLink, publicShareId]);
+
+  const handleApproveAccessRequest = useCallback(
+    async (req: AccessRequestRecord, grantRole: ApprovalRole = 'member') => {
+      try {
+        await approveAccessRequest(
+          req,
+          profile.email || profile.displayName || 'Owner',
+          grantRole
+        );
+        notify(
+          grantRole === 'owner'
+            ? `Approved ${req.email} as a Workspace Owner`
+            : `Approved workspace access for ${req.email}`
+        );
+      } catch (err) {
+        notify(
+          err instanceof Error ? err.message : 'Unable to approve access request.',
+          'err'
+        );
+      }
+    },
+    [notify, profile.displayName, profile.email]
+  );
+
+  const handleDeclineAccessRequest = useCallback(
+    async (req: AccessRequestRecord, reason?: string) => {
+      try {
+        await declineAccessRequest(
+          req,
+          profile.email || profile.displayName || 'Owner',
+          reason
+        );
+        notify(`Declined request & automatically blocked ${req.email}`);
+      } catch (err) {
+        notify(
+          err instanceof Error ? err.message : 'Unable to decline and block account.',
+          'err'
+        );
+      }
+    },
+    [notify, profile.displayName, profile.email]
+  );
+
+  const handleUpdateUserRole = useCallback(
+    async (member: ApprovedUserRecord, nextRole: ApprovalRole) => {
+      try {
+        await updateApprovedUserRole(
+          member,
+          nextRole,
+          profile.email || profile.displayName || 'Owner'
+        );
+        notify(
+          nextRole === 'owner'
+            ? `Promoted ${member.email} to Workspace Owner`
+            : `Updated ${member.email} to Approved Member`
+        );
+      } catch (err) {
+        notify(
+          err instanceof Error ? err.message : 'Unable to update user role.',
+          'err'
+        );
+      }
+    },
+    [notify, profile.displayName, profile.email]
+  );
+
+  const handleRemoveApprovedUser = useCallback(
+    async (member: ApprovedUserRecord) => {
+      try {
+        await removeApprovedUserWithoutBlocking(
+          member,
+          profile.email || profile.displayName || 'Owner'
+        );
+        notify(
+          `Removed ${member.email} from Approved Accounts without blocking. They may request access again.`
+        );
+      } catch (err) {
+        notify(
+          err instanceof Error ? err.message : 'Unable to remove approved account.',
+          'err'
+        );
+      }
+    },
+    [notify, profile.displayName, profile.email]
+  );
+
+  const handleBlockApprovedUser = useCallback(
+    async (member: ApprovedUserRecord, reason?: string) => {
+      try {
+        await blockApprovedUserAccount(
+          member,
+          profile.email || profile.displayName || 'Owner',
+          reason
+        );
+        notify(`Revoked access & blocked ${member.email}`);
+      } catch (err) {
+        notify(
+          err instanceof Error ? err.message : 'Unable to revoke and block user.',
+          'err'
+        );
+      }
+    },
+    [notify, profile.displayName, profile.email]
+  );
+
+  const handleUnblockUser = useCallback(
+    async (blocked: BlockedUserRecord) => {
+      try {
+        await removeBlockedUserAccount(
+          blocked,
+          profile.email || profile.displayName || 'Owner'
+        );
+        notify(`Removed ${blocked.email} from Blocked Accounts. They may request access again.`);
+      } catch (err) {
+        notify(
+          err instanceof Error ? err.message : 'Unable to remove blocked account.',
+          'err'
+        );
+      }
+    },
+    [notify, profile.displayName, profile.email]
+  );
 
   const ownerId = isAuthenticated ? profile.uid : LOCAL_GUEST_UID;
 
@@ -2106,10 +2469,13 @@ function WingsAppContent() {
   );
 
   const handleSignOut = useCallback(async () => {
-    if (isAuthenticated) {
+    if (isAuthenticated || approvalGate) {
       await signOutAccount();
     }
     clearPrivateLocalCaches();
+    setApprovalGate(null);
+    setPendingAccessRequests([]);
+    setApprovedUsers([]);
     setLocalSessionActive(false);
     setIsAuthenticated(false);
     setDetachedWindows([]);
@@ -2125,7 +2491,41 @@ function WingsAppContent() {
       createFreshQuotation(LOCAL_GUEST_UID, cleanProfile, cleanPresets, [], ratesFromLkr, 'quotation')
     );
     notify('Signed out and cleared local account caches');
-  }, [isAuthenticated, notify, ratesFromLkr]);
+  }, [approvalGate, isAuthenticated, notify, ratesFromLkr]);
+
+  // 0. Modern Liquid Glass Email Verification Action Website (/__/auth/action or /verify-email)
+  if (authActionRoute) {
+    return (
+      <>
+        <LiquidGlassFilters />
+        <LiquidGlassCaret />
+        <EmailVerificationActionView
+          actionLink={authActionRoute}
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((d) => !d)}
+          onNavigateToApp={(targetUrl) => {
+            try {
+              const resolved = new URL(targetUrl, window.location.origin);
+              if (resolved.origin !== window.location.origin) {
+                window.location.assign(resolved.toString());
+                return;
+              }
+              const nextPath = `${resolved.pathname}${resolved.search}${resolved.hash}`;
+              window.history.replaceState({}, '', nextPath || '/');
+              if (resolved.searchParams.get('approval_portal') === '1') {
+                setEmailVerifyDeepLink(true);
+              }
+              setAuthActionRoute(null);
+            } catch {
+              window.history.replaceState({}, '', '/?approval_portal=1');
+              setEmailVerifyDeepLink(true);
+              setAuthActionRoute(null);
+            }
+          }}
+        />
+      </>
+    );
+  }
 
   // 1. Public Read-Only QR Verification Website (strictly isolated ?quote= vs ?notice=, zero back-to-workspace option)
   if (publicRoute) {
@@ -2163,9 +2563,9 @@ function WingsAppContent() {
     );
   }
 
-  // 3. First-Launch Onboarding Guide -> Glowing Liquid Glass Sign-In Screen
+  // 3. First-Launch Onboarding Guide -> Glowing Liquid Glass Sign-In / One-Time Approval Screen
   if (!isAuthenticated && !localSessionActive) {
-    if (showOnboarding) {
+    if (showOnboarding && !approvalGate) {
       return (
         <OnboardingFlow
           isDark={isDark}
@@ -2194,6 +2594,43 @@ function WingsAppContent() {
           onEmailSignUp={handleEmailSignUp}
           onContinueLocal={initializeLocalWorkspace}
           onReplayGuide={() => setShowOnboarding(true)}
+          approvalGate={
+            approvalGate
+              ? {
+                  step: approvalGate.step,
+                  email: approvalGate.user.email || '',
+                  displayName:
+                    approvalGate.user.displayName ||
+                    approvalGate.user.email?.split('@')[0] ||
+                    'New User',
+                  blockedReason:
+                    approvalGate.blockedRecord?.reason || approvalGate.request?.declineReason,
+                  blockedBy:
+                    approvalGate.blockedRecord?.blockedBy || approvalGate.request?.reviewedBy,
+                  blockedAt:
+                    approvalGate.blockedRecord?.blockedAt || approvalGate.request?.reviewedAt,
+                  autoVerifyFromDeepLink: emailVerifyDeepLink,
+                  onOtpVerified: async (securityDetails?: RequestSecurityDetails) => {
+                    await submitAccessRequest(approvalGate.user, securityDetails);
+                    setEmailVerifyDeepLink(false);
+                    try {
+                      const url = new URL(window.location.href);
+                      if (url.searchParams.has('approval_portal') || url.searchParams.has('mode')) {
+                        url.searchParams.delete('approval_portal');
+                        url.searchParams.delete('mode');
+                        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+                      }
+                    } catch {
+                      // Ignore history API restrictions
+                    }
+                    setApprovalGate((prev) =>
+                      prev ? { ...prev, step: 'waiting_approval' } : null
+                    );
+                  },
+                  onSignOut: handleSignOut,
+                }
+              : null
+          }
         />
       </>
     );
@@ -2430,6 +2867,21 @@ function WingsAppContent() {
             onGoogleSignIn={handleGoogleSignIn}
             onExportBackupBundle={handleExportBackupBundle}
             onRestoreBackupBundle={handleRestoreBackupBundle}
+            pendingAccessRequests={pendingAccessRequests}
+            approvedUsers={approvedUsers}
+            blockedUsers={blockedUsers}
+            currentUserUid={profile.uid}
+            isCurrentUserOwner={isCurrentUserOwner}
+            onOpenApprovalModal={(targetUid?: string) => {
+              setFocusApprovalUid(targetUid || null);
+              setApprovalModalOpen(true);
+            }}
+            onApproveAccessRequest={handleApproveAccessRequest}
+            onDeclineAccessRequest={handleDeclineAccessRequest}
+            onUpdateUserRole={handleUpdateUserRole}
+            onRemoveApprovedUser={handleRemoveApprovedUser}
+            onBlockApprovedUser={handleBlockApprovedUser}
+            onUnblockUser={handleUnblockUser}
           />
         );
     }
@@ -2466,6 +2918,116 @@ function WingsAppContent() {
             )}
             <span className="text-slate-900 dark:text-white">{toast.text}</span>
           </div>
+        </div>
+      )}
+
+      {/* Non-Intrusive Liquid Glass Multi-Owner Sign-In Approval Request Banner */}
+      {!isPrintPreview && isAuthenticated && isCurrentUserOwner && (
+        <div className="fixed top-20 right-4 sm:right-6 z-[85] max-w-sm w-[calc(100vw-2rem)] space-y-2.5 pointer-events-none">
+          <AnimatePresence mode="popLayout">
+            {pendingAccessRequests.slice(0, 2).map((req, idx) => (
+              <motion.div
+                key={req.uid}
+                layout
+                initial={{ opacity: 0, scale: 0.88, y: -16 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.9, y: -12 }}
+                transition={{
+                  type: 'spring',
+                  stiffness: 420,
+                  damping: 26,
+                  mass: 0.85,
+                  delay: idx * 0.05,
+                  opacity: { duration: 0.22, ease: [0.16, 1, 0.3, 1] },
+                }}
+                role="region"
+                aria-label="New Sign-In Approval Request"
+                className="liquid-glass-strong pointer-events-auto origin-top-right rounded-[26px] p-4 shadow-xl border border-sky-400/30 space-y-3"
+              >
+                <div className="flex items-start gap-2.5">
+                  <motion.div
+                    initial={{ scale: 0.7, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    transition={{
+                      type: 'spring',
+                      stiffness: 500,
+                      damping: 22,
+                      delay: 0.08 + idx * 0.05,
+                    }}
+                    className="w-8 h-8 rounded-2xl bg-sky-500/15 border border-sky-500/25 flex items-center justify-center shrink-0 mt-0.5"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                  </motion.div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-display font-bold text-slate-900 dark:text-white">
+                      New Sign-In Approval Request
+                    </p>
+                    <p className="text-[11.5px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                      {req.displayName} · {req.email}
+                    </p>
+                    <p className="text-[10.5px] text-emerald-700 dark:text-emerald-300 font-medium mt-0.5 truncate">
+                      {req.securityDetails
+                        ? `${req.securityDetails.device} · ${req.securityDetails.ipAddress} · ${req.securityDetails.location}`
+                        : 'Email verification passed · One-time approval'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.015 }}
+                    whileTap={{ scale: 0.97 }}
+                    transition={LIQUID_BUTTON_SPRING}
+                    disabled={bannerReviewingUid === req.uid}
+                    onClick={async () => {
+                      setBannerReviewingUid(req.uid);
+                      try {
+                        await handleApproveAccessRequest(req, 'member');
+                      } finally {
+                        setBannerReviewingUid(null);
+                      }
+                    }}
+                    className="liquid-btn-primary flex-1 py-2 px-3 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Approve</span>
+                  </motion.button>
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.015 }}
+                    whileTap={{ scale: 0.97 }}
+                    transition={LIQUID_BUTTON_SPRING}
+                    onClick={() => {
+                      setFocusApprovalUid(req.uid);
+                      setApprovalModalOpen(true);
+                    }}
+                    className="liquid-btn-ghost py-2 px-3 rounded-full text-xs font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
+                  >
+                    Details
+                  </motion.button>
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.015 }}
+                    whileTap={{ scale: 0.97 }}
+                    transition={LIQUID_BUTTON_SPRING}
+                    disabled={bannerReviewingUid === req.uid}
+                    onClick={async () => {
+                      setBannerReviewingUid(req.uid);
+                      try {
+                        await handleDeclineAccessRequest(req);
+                      } finally {
+                        setBannerReviewingUid(null);
+                      }
+                    }}
+                    className="liquid-btn-ghost py-2 px-3 rounded-full text-xs font-semibold text-red-600 dark:text-red-300 flex items-center justify-center gap-1 cursor-pointer disabled:opacity-60"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>Block</span>
+                  </motion.button>
+                </div>
+              </motion.div>
+            ))}
+          </AnimatePresence>
         </div>
       )}
 
@@ -2518,6 +3080,28 @@ function WingsAppContent() {
         presets={presets}
         onExecuteCursorAction={handleExecuteCursorAction}
       />
+
+      {isAuthenticated && (
+        <AccessApprovalModal
+          open={approvalModalOpen}
+          onClose={() => {
+            setApprovalModalOpen(false);
+            setFocusApprovalUid(null);
+          }}
+          currentUserUid={profile.uid}
+          isCurrentUserOwner={isCurrentUserOwner}
+          focusRequestUid={focusApprovalUid}
+          pendingRequests={pendingAccessRequests}
+          approvedUsers={approvedUsers}
+          blockedUsers={blockedUsers}
+          onApproveRequest={handleApproveAccessRequest}
+          onDeclineRequest={handleDeclineAccessRequest}
+          onUpdateUserRole={handleUpdateUserRole}
+          onRemoveApprovedUser={handleRemoveApprovedUser}
+          onBlockApprovedUser={handleBlockApprovedUser}
+          onUnblockUser={handleUnblockUser}
+        />
+      )}
     </div>
   );
 }

@@ -155,6 +155,70 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["shareId", "ownerId", "quoteNumber", "quoteData", "presetData", "createdAt", "updatedAt"]
+    },
+    "ApprovedUser": {
+      "title": "ApprovedUser",
+      "description": "One-time approved workspace user record granting permanent workspace access without repeating email OTP or owner approval.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "member"] },
+        "approved": { "type": "boolean" },
+        "emailOtpVerified": { "type": "boolean" },
+        "approvedBy": { "type": "string", "maxLength": 200 },
+        "approvedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "approved", "emailOtpVerified", "approvedBy", "approvedAt", "createdAt", "updatedAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "One-time new-user workspace approval request with verified security context (device, IP, browser, location, timestamp).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "approved", "declined", "removed"] },
+        "emailOtpVerified": { "type": "boolean" },
+        "requestedAt": { "type": "string", "format": "date-time" },
+        "reviewedBy": { "type": "string", "maxLength": 200 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "blocked": { "type": "boolean" },
+        "declineReason": { "type": "string", "maxLength": 240 },
+        "securityDetails": {
+          "type": "object",
+          "properties": {
+            "ipAddress": { "type": "string", "maxLength": 64 },
+            "browser": { "type": "string", "maxLength": 80 },
+            "os": { "type": "string", "maxLength": 80 },
+            "device": { "type": "string", "maxLength": 100 },
+            "location": { "type": "string", "maxLength": 180 },
+            "timezone": { "type": "string", "maxLength": 64 },
+            "userAgent": { "type": "string", "maxLength": 320 },
+            "verifiedAt": { "type": "string", "maxLength": 64 }
+          }
+        }
+      },
+      "required": ["uid", "email", "displayName", "status", "emailOtpVerified", "requestedAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Automatically created when an owner declines an access request or revokes an account, blocking all workspace access and pending requests.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "blockedBy": { "type": "string", "maxLength": 200 },
+        "blockedAt": { "type": "string", "format": "date-time" },
+        "reason": { "type": "string", "maxLength": 240 },
+        "securityDetails": { "type": "object" }
+      },
+      "required": ["uid", "email", "displayName", "blockedBy", "blockedAt", "reason"]
     }
   },
   "firestore": {
@@ -189,6 +253,18 @@
     "/public_quotes/{shareId}": {
       "schema": { "$ref": "#/entities/PublicQuote" },
       "description": "Public read-only published quotation snapshots fetched by exact QR share ID (get only; no list scraping)."
+    },
+    "/approved_users/{userId}": {
+      "schema": { "$ref": "#/entities/ApprovedUser" },
+      "description": "One-time approved workspace accounts supporting multiple approved owners and permanent member entry."
+    },
+    "/access_requests/{userId}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Pending and reviewed one-time access approval requests with full security telemetry."
+    },
+    "/blocked_users/{userId}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "Blocked accounts whose access requests were declined or revoked by a workspace owner."
     }
   }
 }

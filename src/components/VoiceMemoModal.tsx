@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Mic,
   Square,
@@ -23,6 +24,11 @@ import {
   validateAudioUpload,
   type VoiceMemoTarget,
 } from '../utils/voiceAnnotations';
+import { authFetch } from '../utils/safeFetchJson';
+import {
+  LIQUID_BACKDROP_VARIANTS,
+  LIQUID_MODAL_VARIANTS,
+} from '../utils/liquidModalMotion';
 
 interface VoiceMemoModalProps {
   isOpen: boolean;
@@ -375,7 +381,7 @@ export const VoiceMemoModal: React.FC<VoiceMemoModalProps> = ({
     setTranscribing(true);
     try {
       const audioBase64 = await blobToBase64(clip.blob);
-      const res = await fetch('/api/ai/transcribe-voice-memo', {
+      const res = await authFetch('/api/ai/transcribe-voice-memo', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -440,19 +446,33 @@ export const VoiceMemoModal: React.FC<VoiceMemoModalProps> = ({
     onClose();
   };
 
-  if (!isOpen || typeof document === 'undefined') return null;
+  if (typeof document === 'undefined') return null;
 
   return createPortal(
-    <div
-      data-testid="voice-memo-modal"
-      className="fixed inset-0 z-[9998] flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-md"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isRecording && !transcribing) {
-          handleRequestClose();
-        }
-      }}
-    >
-      <div className="liquid-glass-strong bg-white/88 dark:bg-slate-900/90 w-full max-w-lg rounded-[32px] p-5 sm:p-6 flex flex-col max-h-[88vh] shadow-2xl overflow-hidden">
+    <AnimatePresence>
+      {isOpen && (
+        <motion.div
+          key="voice-memo-backdrop"
+          variants={LIQUID_BACKDROP_VARIANTS}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          data-testid="voice-memo-modal"
+          className="fixed inset-0 z-[9998] flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-md"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isRecording && !transcribing) {
+              handleRequestClose();
+            }
+          }}
+        >
+          <motion.div
+            key="voice-memo-panel"
+            variants={LIQUID_MODAL_VARIANTS}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="liquid-glass-strong bg-white/88 dark:bg-slate-900/90 w-full max-w-lg rounded-[32px] p-5 sm:p-6 flex flex-col max-h-[88vh] shadow-2xl overflow-hidden"
+          >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 pb-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
@@ -770,8 +790,10 @@ export const VoiceMemoModal: React.FC<VoiceMemoModalProps> = ({
             <span>Attach to Audit Log</span>
           </button>
         </div>
-      </div>
-    </div>,
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>,
     document.body
   );
 };

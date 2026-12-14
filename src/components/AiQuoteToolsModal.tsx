@@ -1,4 +1,6 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Sparkles,
   ScanText,
@@ -13,7 +15,11 @@ import {
 } from 'lucide-react';
 import type { CatalogItem, Customer, Quotation, QuotationLineItem } from '../types';
 import { createSafeId } from '../utils/calculations';
-import { readJsonResponse } from '../utils/safeFetchJson';
+import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
+import {
+  LIQUID_BACKDROP_VARIANTS,
+  LIQUID_MODAL_VARIANTS,
+} from '../utils/liquidModalMotion';
 
 interface AiQuoteToolsModalProps {
   open: boolean;
@@ -63,7 +69,16 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [audit, setAudit] = useState<MarginAuditResult | null>(null);
 
-  if (!open) return null;
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, busy, onClose]);
 
   const toggleVoiceDictation = () => {
     if (listening) {
@@ -111,7 +126,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const resp = await fetch('/api/ai/voice-to-quote', {
+      const resp = await authFetch('/api/ai/voice-to-quote', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -212,7 +227,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const resp = await fetch('/api/ai/quote-compose', {
+      const resp = await authFetch('/api/ai/quote-compose', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -299,7 +314,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const resp = await fetch('/api/ai/rfq-extract', {
+      const resp = await authFetch('/api/ai/rfq-extract', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -362,7 +377,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const resp = await fetch('/api/ai/deal-audit', {
+      const resp = await authFetch('/api/ai/deal-audit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ quotation }),
@@ -380,14 +395,35 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
     }
   };
 
-  return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="AI Quote Studio Tools"
-    >
-      <div className="liquid-glass-strong max-w-2xl w-full rounded-[30px] p-6 max-h-[90vh] overflow-y-auto space-y-5">
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="ai-quote-tools-backdrop"
+          variants={LIQUID_BACKDROP_VARIANTS}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !busy) {
+              onClose();
+            }
+          }}
+          className="fixed inset-0 z-[9997] bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="AI Quote Studio Tools"
+        >
+          <motion.div
+            key="ai-quote-tools-panel"
+            variants={LIQUID_MODAL_VARIANTS}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="liquid-glass-strong max-w-2xl w-full rounded-[30px] p-6 max-h-[90vh] overflow-y-auto space-y-5"
+          >
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
@@ -654,7 +690,10 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
             {error}
           </div>
         )}
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>,
+    document.body
   );
 };
