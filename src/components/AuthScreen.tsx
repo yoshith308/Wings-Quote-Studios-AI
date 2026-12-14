@@ -20,12 +20,16 @@ import {
 import { OFFICIAL_WINGS_LOGO_PATH } from '../utils/defaultPresets';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import {
+  clearVerificationLinkCooldown,
+  getVerificationLinkCooldownRemaining,
   reloadCurrentUserEmailVerified,
   sendFirebaseVerificationEmail,
 } from '../services/firebase';
-import type {
-  EmailVerificationDeliveryMode,
-  RequestSecurityDetails,
+import {
+  DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
+  formatCountdownTimer,
+  type EmailVerificationDeliveryMode,
+  type RequestSecurityDetails,
 } from '../utils/accessApproval';
 import { LIQUID_MODAL_SPRING } from '../utils/liquidModalMotion';
 
@@ -78,6 +82,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [otpSending, setOtpSending] = useState(false);
   const [otpVerifying, setOtpVerifying] = useState(false);
   const [otpCooldown, setOtpCooldown] = useState(0);
+  const [otpCooldownTotal, setOtpCooldownTotal] = useState(DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
+  const [otpChallengeToken, setOtpChallengeToken] = useState<string | null>(null);
+  const [emailVerifiedDetected, setEmailVerifiedDetected] = useState(false);
   const [otpSentTo, setOtpSentTo] = useState<string | null>(null);
   const [otpError, setOtpError] = useState<string | null>(null);
   const [otpInfo, setOtpInfo] = useState<string | null>(null);
@@ -91,25 +98,37 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     return () => window.clearInterval(t);
   }, [otpCooldown]);
 
+  const startCooldownTimer = useCallback((seconds: number) => {
+    const safeSec = Math.max(1, Math.ceil(seconds));
+    setOtpCooldownTotal((prev) => (safeSec > prev ? safeSec : DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC));
+    setOtpCooldown(safeSec);
+  }, []);
+
   const handleSendFirebaseLink = useCallback(async () => {
     if (otpSending || otpCooldown > 0) return;
     setOtpSending(true);
     setOtpError(null);
     setOtpInfo(null);
     try {
-      await sendFirebaseVerificationEmail();
-      setOtpCooldown(60);
+      const result = await sendFirebaseVerificationEmail();
+      startCooldownTimer(result.cooldownRemainingSec || DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
       setOtpInfo(
-        `A verification link was sent to ${approvalGate?.email || 'your email'} via Firebase Auth. Open the link in your inbox (or spam folder), then click "I've Verified My Email" below.`
+        result.alreadySentRecently
+          ? `A verification link was already sent to ${approvalGate?.email || 'your email'}. Check your inbox or spam folder, or resend once the countdown finishes.`
+          : `A fresh verification link was sent to ${approvalGate?.email || 'your email'}. Open the link in your inbox (or spam folder) — this portal will detect verification automatically.`
       );
     } catch (err) {
+      const remaining = getVerificationLinkCooldownRemaining(approvalGate?.email);
+      if (remaining > 0) {
+        startCooldownTimer(remaining);
+      }
       setOtpError(
         err instanceof Error ? err.message : 'Unable to send verification link right now.'
       );
     } finally {
       setOtpSending(false);
     }
-  }, [approvalGate?.email, otpCooldown, otpSending]);
+  }, [approvalGate?.email, otpCooldown, otpSending, startCooldownTimer]);
 
   const handleConfirmFirebaseVerification = useCallback(async () => {
     if (!approvalGate || otpVerifying) return;
@@ -119,11 +138,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     try {
       const { emailVerified, freshIdToken } = await reloadCurrentUserEmailVerified();
       if (!emailVerified) {
+        setEmailVerifiedDetected(false);
         setOtpError(
           'Your email is not verified yet. Open the verification email in your inbox, click the link, then click "I\'ve Verified My Email" again.'
         );
         return;
       }
+      setEmailVerifiedDetected(true);
+      clearVerificationLinkCooldown(approvalGate.email);
       const clientTimezone =
         typeof Intl !== 'undefined'
           ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
@@ -174,7 +196,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           parsed = null;
         }
         if (parsed?.retryAfterSec && Number(parsed.retryAfterSec) > 0) {
-          setOtpCooldown(Math.ceil(Number(parsed.retryAfterSec)));
+          startCooldownTimer(Number(parsed.retryAfterSec));
         }
         throw new Error(
           parsed?.error || `Unable to send verification code (HTTP ${resp.status})`
@@ -186,6 +208,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         maskedEmail?: string;
         cooldownSec?: number;
         retryAfterSec?: number;
+        challengeToken?: string;
         error?: string;
       }>(resp, 'Unable to send verification code');
 
@@ -194,26 +217,44 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setOtpSentTo(data.maskedEmail || approvalGate?.email || 'your email');
 
       if (method === 'smtp_otp') {
-        setOtpCooldown(Math.max(1, Number(data.cooldownSec) || 60));
+        setOtpChallengeToken(typeof data.challengeToken === 'string' ? data.challengeToken : null);
+        startCooldownTimer(Number(data.cooldownSec) || DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
         setOtpInfo(
           `A 6-digit verification code was sent to ${data.maskedEmail || approvalGate?.email}.`
         );
       } else if (method === 'firebase_verified') {
+        setOtpChallengeToken(null);
+        setEmailVerifiedDetected(true);
         setOtpCooldown(0);
         setOtpInfo(null);
       } else if (method === 'firebase_email_link') {
-        try {
-          await sendFirebaseVerificationEmail();
-          setOtpCooldown(60);
+        setOtpChallengeToken(null);
+        const existingCooldown = getVerificationLinkCooldownRemaining(approvalGate?.email);
+        if (existingCooldown > 0) {
+          startCooldownTimer(existingCooldown);
           setOtpInfo(
-            `A verification link was sent to ${approvalGate?.email || data.maskedEmail}. Open your inbox, click the link, then click "I've Verified My Email" below.`
+            `A verification link was sent to ${approvalGate?.email || data.maskedEmail}. Open your inbox, click the link, and this portal will update automatically.`
           );
-        } catch (linkErr) {
-          setOtpError(
-            linkErr instanceof Error
-              ? linkErr.message
-              : 'Click "Resend Verification Link" to send a verification email to your inbox.'
-          );
+        } else {
+          try {
+            const linkRes = await sendFirebaseVerificationEmail();
+            startCooldownTimer(
+              linkRes.cooldownRemainingSec || DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC
+            );
+            setOtpInfo(
+              `A verification link was sent to ${approvalGate?.email || data.maskedEmail}. Open your inbox, click the link, and this portal will update automatically.`
+            );
+          } catch (linkErr) {
+            const remaining = getVerificationLinkCooldownRemaining(approvalGate?.email);
+            if (remaining > 0) {
+              startCooldownTimer(remaining);
+            }
+            setOtpError(
+              linkErr instanceof Error
+                ? linkErr.message
+                : 'Wait for the countdown timer to finish, then click "Resend Verification Link".'
+            );
+          }
         }
       }
     } catch (err) {
@@ -224,7 +265,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     } finally {
       setOtpSending(false);
     }
-  }, [approvalGate?.email, otpCooldown, otpSending]);
+  }, [approvalGate?.email, otpCooldown, otpSending, startCooldownTimer]);
 
   // Auto-initiate Step 1 verification (or auto-confirm immediately when returning from email verification deep link)
   useEffect(() => {
@@ -232,11 +273,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       if (autoSentEmailRef.current !== approvalGate.email) {
         autoSentEmailRef.current = approvalGate.email;
         setDeliveryMode('checking');
+        setEmailVerifiedDetected(false);
         if (approvalGate.autoVerifyFromDeepLink) {
           void (async () => {
             try {
               const { emailVerified } = await reloadCurrentUserEmailVerified();
               if (emailVerified) {
+                setEmailVerifiedDetected(true);
                 await handleConfirmFirebaseVerification();
                 return;
               }
@@ -253,6 +296,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       autoSentEmailRef.current = null;
       setDeliveryMode('checking');
       setOtpCode('');
+      setOtpChallengeToken(null);
+      setEmailVerifiedDetected(false);
       setOtpError(null);
       setOtpInfo(null);
       setOtpSentTo(null);
@@ -260,25 +305,49 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   }, [approvalGate, handleConfirmFirebaseVerification, handleSendOtp]);
 
-  // When awaiting a Firebase email link click, auto-check verification when returning to the tab
+  // Live "Email Verified" auto-detection while waiting on a Firebase verification link
+  // (checks on window focus, tab visibility change, and gently every 5s while tab is visible)
   useEffect(() => {
     if (approvalGate?.step !== 'email_otp' || deliveryMode !== 'firebase_email_link') {
       return;
     }
-    const handleFocus = async () => {
-      if (otpVerifying) return;
+    let cancelled = false;
+    const checkNow = async () => {
+      if (cancelled || otpVerifying || emailVerifiedDetected) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
         const { emailVerified } = await reloadCurrentUserEmailVerified();
-        if (emailVerified) {
+        if (!cancelled && emailVerified) {
+          setEmailVerifiedDetected(true);
           void handleConfirmFirebaseVerification();
         }
       } catch {
-        // Ignore transient focus reload errors
+        // Ignore transient network reload errors
       }
     };
-    window.addEventListener('focus', handleFocus);
-    return () => window.removeEventListener('focus', handleFocus);
-  }, [approvalGate?.step, deliveryMode, handleConfirmFirebaseVerification, otpVerifying]);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkNow();
+      }
+    };
+    window.addEventListener('focus', checkNow);
+    document.addEventListener('visibilitychange', handleVisibility);
+    const pollTimer = window.setInterval(() => {
+      void checkNow();
+    }, 5000);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', checkNow);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(pollTimer);
+    };
+  }, [
+    approvalGate?.step,
+    deliveryMode,
+    emailVerifiedDetected,
+    handleConfirmFirebaseVerification,
+    otpVerifying,
+  ]);
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -303,6 +372,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           code: cleanCode,
           displayName: approvalGate.displayName,
           timezone: clientTimezone,
+          ...(otpChallengeToken ? { challengeToken: otpChallengeToken } : {}),
         }),
       });
       const data = await readJsonResponse<{
@@ -579,18 +649,107 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
             {deliveryMode === 'firebase_email_link' && (
               <div className="space-y-3">
-                <div className="rounded-2xl bg-sky-500/10 border border-sky-500/25 p-4 text-left space-y-1.5">
-                  <div className="flex items-center gap-2 text-sky-700 dark:text-sky-300 text-xs font-semibold">
-                    <Mail className="w-4 h-4 shrink-0" />
-                    <span>Firebase Verification Link Sent</span>
+                <div
+                  className={`rounded-2xl p-4 text-left space-y-2.5 border transition-colors ${
+                    emailVerifiedDetected
+                      ? 'bg-emerald-500/12 border-emerald-500/30'
+                      : 'bg-sky-500/10 border-sky-500/25'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div
+                      className={`flex items-center gap-2 text-xs font-semibold ${
+                        emailVerifiedDetected
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : 'text-sky-700 dark:text-sky-300'
+                      }`}
+                    >
+                      {emailVerifiedDetected ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <Mail className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>
+                        {emailVerifiedDetected
+                          ? 'Email Verified!'
+                          : 'Firebase Verification Link Sent'}
+                      </span>
+                    </div>
+                    {emailVerifiedDetected ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 shrink-0">
+                        <CheckCircle2 className="w-3 h-3" />
+                        Verified
+                      </span>
+                    ) : (
+                      <span
+                        data-testid="resend-countdown-badge"
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold border shrink-0 ${
+                          otpCooldown > 0
+                            ? 'bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border-sky-500/25'
+                            : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                        }`}
+                      >
+                        <Clock className="w-3 h-3" />
+                        {otpCooldown > 0
+                          ? `Resend in ${formatCountdownTimer(otpCooldown)}`
+                          : 'Ready to resend'}
+                      </span>
+                    )}
                   </div>
+
                   <p className="text-[11.5px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                    Click the verification link sent to{' '}
-                    <span className="font-semibold text-slate-900 dark:text-white">
-                      {approvalGate.email}
-                    </span>
-                    , then return here and press the button below.
+                    {emailVerifiedDetected ? (
+                      <>
+                        Your address{' '}
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {approvalGate.email}
+                        </span>{' '}
+                        has been confirmed. Proceeding to Owner Approval…
+                      </>
+                    ) : (
+                      <>
+                        Click the verification link sent to{' '}
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {approvalGate.email}
+                        </span>
+                        . This portal automatically detects verification, or press the button below
+                        once you&apos;ve clicked the link.
+                      </>
+                    )}
                   </p>
+
+                  {!emailVerifiedDetected && (
+                    <div className="pt-0.5 space-y-1">
+                      <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-sky-600 dark:bg-sky-400 transition-[width] duration-1000 ease-linear"
+                          style={{
+                            width:
+                              otpCooldown > 0
+                                ? `${Math.max(
+                                    2,
+                                    Math.min(
+                                      100,
+                                      Math.round(
+                                        (otpCooldown /
+                                          Math.max(1, otpCooldownTotal)) *
+                                          100
+                                      )
+                                    )
+                                  )}%`
+                                : '0%',
+                          }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10.5px] text-slate-500 dark:text-slate-400">
+                        <span>
+                          {otpCooldown > 0
+                            ? `Resend unlocks in ${otpCooldown}s (default ${otpCooldownTotal}s cooldown)`
+                            : 'Timer finished — you can safely resend the verification link now.'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <button
@@ -601,23 +760,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   <span>
-                    {otpVerifying ? 'Checking Verification…' : "I've Verified My Email · Continue"}
+                    {otpVerifying
+                      ? 'Checking Verification…'
+                      : emailVerifiedDetected
+                        ? 'Email Verified · Continue to Approval'
+                        : "I've Verified My Email · Continue"}
                   </span>
                 </button>
 
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
-                    disabled={otpSending || otpCooldown > 0}
+                    disabled={otpSending || otpCooldown > 0 || emailVerifiedDetected}
                     onClick={() => void handleSendFirebaseLink()}
-                    className="liquid-btn-ghost flex-1 h-10 px-3 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    className="liquid-btn-ghost flex-1 h-10 px-3 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${otpSending ? 'animate-spin' : ''}`} />
                     <span>
                       {otpSending
                         ? 'Sending…'
                         : otpCooldown > 0
-                          ? `Resend Link (${otpCooldown}s)`
+                          ? `Resend Link (${formatCountdownTimer(otpCooldown)})`
                           : 'Resend Verification Link'}
                     </span>
                   </button>

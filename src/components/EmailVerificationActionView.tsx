@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
@@ -54,6 +54,8 @@ export const EmailVerificationActionView: React.FC<EmailVerificationActionViewPr
   const [countdown, setCountdown] = useState<number>(5);
   const [autoRedirectPaused, setAutoRedirectPaused] = useState(false);
 
+  const attemptedCodeRef = useRef<string | null>(null);
+
   const runVerification = useCallback(async () => {
     if (!actionLink.oobCode) {
       setStatus('preview');
@@ -85,8 +87,10 @@ export const EmailVerificationActionView: React.FC<EmailVerificationActionViewPr
 
   useEffect(() => {
     if (!hasVerifiableCode || actionLink.isPreview) return;
+    if (attemptedCodeRef.current === actionLink.oobCode) return;
+    attemptedCodeRef.current = actionLink.oobCode;
     void runVerification();
-  }, [actionLink.isPreview, hasVerifiableCode, runVerification]);
+  }, [actionLink.isPreview, actionLink.oobCode, hasVerifiableCode, runVerification]);
 
   useEffect(() => {
     if (status !== 'success' || autoRedirectPaused) return;
@@ -344,7 +348,10 @@ export const EmailVerificationActionView: React.FC<EmailVerificationActionViewPr
                       whileHover={{ scale: 1.015 }}
                       whileTap={{ scale: 0.97 }}
                       transition={LIQUID_BUTTON_SPRING}
-                      onClick={() => void runVerification()}
+                      onClick={() => {
+                        attemptedCodeRef.current = null;
+                        void runVerification();
+                      }}
                       className="liquid-btn-ghost w-full sm:w-auto py-3 px-4 rounded-full text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />

@@ -34,11 +34,13 @@ import {
   persistentLocalCache,
   persistentMultipleTabManager,
   memoryLocalCache,
-  doc,
-  getDocFromServer,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
+  computeCooldownRemainingSec,
+} from '../utils/accessApproval';
 import { formatFriendlyFirestoreError } from '../utils/firestoreErrors';
 import {
   maskPhoneNumber,
@@ -343,21 +345,9 @@ export function isMfaChallengeResult(value: unknown): value is MfaSignInChalleng
   );
 }
 
-// Mandatory startup connectivity check
-async function testConnection() {
-  if (!firebaseConfigStatus.valid) {
-    console.error('Invalid Firebase config:', firebaseConfigStatus.issues.join(' '));
-    return;
-  }
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
+if (!firebaseConfigStatus.valid) {
+  console.error('Invalid Firebase config:', firebaseConfigStatus.issues.join(' '));
 }
-void testConnection();
 
 export function subscribeAuth(callback: (user: User | null) => void) {
   return onAuthStateChanged(auth, (user) => {
@@ -498,7 +488,6 @@ export async function signUpWithEmail(
         () => {}
       );
     }
-    await sendFirebaseVerificationEmail().catch(() => {});
     return cred.user;
   } catch (error) {
     throw new Error(formatFirebaseAuthError(error));
@@ -823,10 +812,99 @@ export function getResolverSmsHints(resolver: MultiFactorResolver): Array<{
 
 export type { MultiFactorResolver, MultiFactorInfo, PhoneMultiFactorInfo, UserCredential };
 
-export async function sendFirebaseVerificationEmail(): Promise<void> {
+const VERIFICATION_LINK_SENT_KEY_PREFIX = 'wings_verify_link_sent_at_v1:';
+
+function getVerificationCooldownStorageKey(identifier?: string | null): string | null {
+  const user = auth.currentUser;
+  const raw = String(identifier || user?.uid || user?.email || '')
+    .trim()
+    .toLowerCase();
+  return raw ? `${VERIFICATION_LINK_SENT_KEY_PREFIX}${raw}` : null;
+}
+
+export function recordVerificationLinkSent(
+  identifier?: string | null,
+  sentAtMs: number = Date.now()
+): void {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  const key = getVerificationCooldownStorageKey(identifier);
+  if (!key) return;
+  try {
+    window.sessionStorage.setItem(key, String(sentAtMs));
+    // Also mirror by email so lookups by either uid or email match cleanly
+    const email = auth.currentUser?.email?.trim().toLowerCase();
+    if (email) {
+      window.sessionStorage.setItem(`${VERIFICATION_LINK_SENT_KEY_PREFIX}${email}`, String(sentAtMs));
+    }
+  } catch {
+    // Ignore storage quota / privacy restrictions
+  }
+}
+
+export function getVerificationLinkCooldownRemaining(
+  identifier?: string | null,
+  cooldownSec: number = DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC
+): number {
+  if (typeof window === 'undefined' || !window.sessionStorage) return 0;
+  const candidates = new Set<string>();
+  const primary = getVerificationCooldownStorageKey(identifier);
+  if (primary) candidates.add(primary);
+  const uid = auth.currentUser?.uid?.trim().toLowerCase();
+  const email = auth.currentUser?.email?.trim().toLowerCase();
+  if (uid) candidates.add(`${VERIFICATION_LINK_SENT_KEY_PREFIX}${uid}`);
+  if (email) candidates.add(`${VERIFICATION_LINK_SENT_KEY_PREFIX}${email}`);
+
+  let maxRemaining = 0;
+  for (const key of candidates) {
+    try {
+      const raw = window.sessionStorage.getItem(key);
+      if (!raw) continue;
+      const sentAt = Number(raw);
+      const rem = computeCooldownRemainingSec(sentAt, Date.now(), cooldownSec);
+      if (rem > maxRemaining) {
+        maxRemaining = rem;
+      } else if (rem === 0) {
+        window.sessionStorage.removeItem(key);
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+  }
+  return maxRemaining;
+}
+
+export function clearVerificationLinkCooldown(identifier?: string | null): void {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  const candidates = new Set<string>();
+  const primary = getVerificationCooldownStorageKey(identifier);
+  if (primary) candidates.add(primary);
+  const uid = auth.currentUser?.uid?.trim().toLowerCase();
+  const email = auth.currentUser?.email?.trim().toLowerCase();
+  if (uid) candidates.add(`${VERIFICATION_LINK_SENT_KEY_PREFIX}${uid}`);
+  if (email) candidates.add(`${VERIFICATION_LINK_SENT_KEY_PREFIX}${email}`);
+  for (const key of candidates) {
+    try {
+      window.sessionStorage.removeItem(key);
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+export async function sendFirebaseVerificationEmail(): Promise<{
+  alreadySentRecently: boolean;
+  cooldownRemainingSec: number;
+}> {
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Please sign in before requesting a verification email.');
+  }
+  const existingRemaining = getVerificationLinkCooldownRemaining(user.uid);
+  if (existingRemaining > 0) {
+    return {
+      alreadySentRecently: true,
+      cooldownRemainingSec: existingRemaining,
+    };
   }
   const continueUrl =
     typeof window !== 'undefined' && window.location?.origin
@@ -839,7 +917,11 @@ export async function sendFirebaseVerificationEmail(): Promise<void> {
           url: continueUrl,
           handleCodeInApp: false,
         });
-        return;
+        recordVerificationLinkSent(user.uid);
+        return {
+          alreadySentRecently: false,
+          cooldownRemainingSec: DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
+        };
       } catch (redirectErr) {
         const redirectCode = getFirebaseErrorCode(redirectErr);
         // If Firebase rejects a non-allowlisted preview continueUrl, fall back cleanly to default verification email
@@ -848,17 +930,28 @@ export async function sendFirebaseVerificationEmail(): Promise<void> {
           redirectCode === 'auth/invalid-continue-uri'
         ) {
           await sendEmailVerification(user);
-          return;
+          recordVerificationLinkSent(user.uid);
+          return {
+            alreadySentRecently: false,
+            cooldownRemainingSec: DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
+          };
         }
         throw redirectErr;
       }
     }
     await sendEmailVerification(user);
+    recordVerificationLinkSent(user.uid);
+    return {
+      alreadySentRecently: false,
+      cooldownRemainingSec: DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
+    };
   } catch (error) {
     const code = getFirebaseErrorCode(error);
     if (code === 'auth/too-many-requests') {
-      throw new Error(
-        'A verification email was already sent recently. Check your inbox or spam folder, or wait a minute before resending.'
+      recordVerificationLinkSent(user.uid);
+      throw new FirebaseAuthActionError(
+        'A verification email was already sent recently. Check your inbox or spam folder, or wait for the timer below to finish before resending.',
+        code
       );
     }
     throw new FirebaseAuthActionError(formatFirebaseAuthError(error, 'auth'), code);

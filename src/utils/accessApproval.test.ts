@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
   INITIAL_OWNER_EMAIL,
   canDemoteOwnerRole,
+  computeCooldownRemainingSec,
+  formatCountdownTimer,
   isApprovedOwnerAccount,
   parseApprovalDeepLink,
   parseFirebaseAuthActionLink,
@@ -288,5 +291,28 @@ test('sanitizeAuthContinueUrl allows trusted origins and blocks open redirects',
     '/?approval_portal=1'
   );
 });
+
+test('computeCooldownRemainingSec and formatCountdownTimer enforce default 60s verification resend countdown cleanly', () => {
+  assert.equal(DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC, 60);
+  const sentAt = 1_750_000_000_000;
+
+  // Immediately after send -> full 60s
+  assert.equal(computeCooldownRemainingSec(sentAt, sentAt), 60);
+  // 15.2s later -> 45s remaining
+  assert.equal(computeCooldownRemainingSec(sentAt, sentAt + 15_200), 45);
+  // After 60s elapsed -> 0 (unlocked for resend)
+  assert.equal(computeCooldownRemainingSec(sentAt, sentAt + 60_000), 0);
+  assert.equal(computeCooldownRemainingSec(sentAt, sentAt + 95_000), 0);
+  // Missing / invalid timestamps -> 0
+  assert.equal(computeCooldownRemainingSec(null, sentAt), 0);
+  assert.equal(computeCooldownRemainingSec(undefined, sentAt), 0);
+
+  // Readable timer formatting
+  assert.equal(formatCountdownTimer(60), '1:00');
+  assert.equal(formatCountdownTimer(45), '0:45');
+  assert.equal(formatCountdownTimer(5), '0:05');
+  assert.equal(formatCountdownTimer(0), '0:00');
+});
+
 
 

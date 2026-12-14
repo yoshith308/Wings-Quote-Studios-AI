@@ -608,6 +608,7 @@ function WingsAppContent() {
   } | null>(null);
   const [pendingAccessRequests, setPendingAccessRequests] = useState<AccessRequestRecord[]>([]);
   const [approvedUsers, setApprovedUsers] = useState<ApprovedUserRecord[]>([]);
+  const [approvedUsersLoaded, setApprovedUsersLoaded] = useState<boolean>(false);
   const [blockedUsers, setBlockedUsers] = useState<BlockedUserRecord[]>([]);
   const [bannerReviewingUid, setBannerReviewingUid] = useState<string | null>(null);
   const [approvalModalOpen, setApprovalModalOpen] = useState<boolean>(false);
@@ -984,35 +985,47 @@ function WingsAppContent() {
     };
   }, [isAuthenticated, notify, profile.uid, publicShareId]);
 
-  // Real-time pending approval requests, approved users, and blocked accounts subscriptions
+  // Subscribe to approved users directory when authenticated so owner status resolves cleanly
   useEffect(() => {
     if (!isAuthenticated || publicShareId) {
-      setPendingAccessRequests([]);
       setApprovedUsers([]);
+      setApprovedUsersLoaded(false);
+      return;
+    }
+    const unsubApproved = subscribeApprovedUsers((list) => {
+      setApprovedUsers(list);
+      setApprovedUsersLoaded(true);
+    });
+    return () => {
+      unsubApproved();
+    };
+  }, [isAuthenticated, publicShareId]);
+
+  const isCurrentUserOwner = useMemo(() => {
+    if (!isAuthenticated) return false;
+    if (isApprovedOwnerAccount(approvedUsers, profile.uid)) return true;
+    return approvedUsersLoaded && approvedUsers.length === 0;
+  }, [approvedUsers, approvedUsersLoaded, isAuthenticated, profile.uid]);
+
+  // Owner-only real-time subscriptions for pending access requests and blocked accounts
+  // (avoids Firestore permission-denied console errors for standard non-owner members)
+  useEffect(() => {
+    if (!isAuthenticated || publicShareId || !isCurrentUserOwner) {
+      setPendingAccessRequests([]);
       setBlockedUsers([]);
       return;
     }
     const unsubPending = subscribePendingAccessRequests((list) => {
       setPendingAccessRequests(list);
     });
-    const unsubApproved = subscribeApprovedUsers((list) => {
-      setApprovedUsers(list);
-    });
     const unsubBlocked = subscribeBlockedUsers((list) => {
       setBlockedUsers(list);
     });
     return () => {
       unsubPending();
-      unsubApproved();
       unsubBlocked();
     };
-  }, [isAuthenticated, publicShareId]);
-
-  const isCurrentUserOwner = useMemo(() => {
-    if (!isAuthenticated) return false;
-    if (approvedUsers.length === 0) return true;
-    return isApprovedOwnerAccount(approvedUsers, profile.uid);
-  }, [approvedUsers, isAuthenticated, profile.uid]);
+  }, [isAuthenticated, isCurrentUserOwner, publicShareId]);
 
   // Auto-open Liquid Glass Multi-Owner Approval Modal when an owner arrives via ?review_access=<uid> deep link
   useEffect(() => {

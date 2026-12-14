@@ -6,17 +6,19 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { sanitizeSvgMarkup } from '../src/utils/svgSanitizer';
+import { sanitizeSvgMarkup } from '../src/utils/svgSanitizer.js';
 import {
   EmailOtpStore,
   buildEmailOtpMessage,
   buildOwnerApprovalAlertMessage,
   classifySmtpError,
+  createOtpChallengeToken,
   extractRequestSecurityContext,
   normalizeSmtpConfig,
   resolveDesignatedOwnerEmails,
+  verifyOtpChallengeToken,
   type NormalizedSmtpConfig,
-} from './emailOtpStore';
+} from './emailOtpStore.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -380,13 +382,13 @@ export function isAllowedOrigin(
 
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://*.firebaseapp.com",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://*.firebaseapp.com https://www.google.com https://www.gstatic.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https:",
   "media-src 'self' data: blob:",
   "connect-src 'self' ws: wss: https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com https://accounts.google.com https://apis.google.com https://*.firebaseapp.com https://*.googleapis.com https://open.er-api.com",
-  "frame-src 'self' https://accounts.google.com https://apis.google.com https://*.firebaseapp.com",
+  "frame-src 'self' https://accounts.google.com https://apis.google.com https://*.firebaseapp.com https://www.google.com https://www.gstatic.com",
   "frame-ancestors 'self' https://*.ai.studio https://aistudio.google.com",
 ].join('; ');
 
@@ -722,6 +724,19 @@ export function createApiApp(): express.Express {
   app.use('/api/public-origin-status', originStatusRateLimiter);
   app.use('/api/public-quotes', publicQuotesRateLimiter);
 
+  const bootFallbackOtpSecret = crypto.randomBytes(32).toString('hex');
+  const getOtpSigningSecret = (): string => {
+    const firebaseApiKey = getFirebaseRuntimeConfig().apiKey || '';
+    const candidate = (
+      process.env.OTP_SECRET ||
+      process.env.SMTP_PASS ||
+      process.env.GEMINI_API_KEY ||
+      firebaseApiKey ||
+      bootFallbackOtpSecret
+    ).trim();
+    return candidate || bootFallbackOtpSecret;
+  };
+
   // Automatic Email 2-Step Verification (6-digit code) endpoints
   app.post('/api/auth/send-email-otp', requireAuth, async (req, res) => {
     try {
@@ -784,6 +799,15 @@ export function createApiApp(): express.Express {
         });
       }
 
+      const challengeToken = createOtpChallengeToken({
+        uid: authUser.uid,
+        email: authUser.email,
+        codeHash: issued.codeHash,
+        salt: issued.salt,
+        expiresAt: issued.expiresAt,
+        secret: getOtpSigningSecret(),
+      });
+
       return res.json({
         ok: true,
         deliveryMethod: 'smtp_otp',
@@ -791,6 +815,7 @@ export function createApiApp(): express.Express {
         maskedEmail: maskEmailAddress(authUser.email),
         expiresInSec: 600,
         cooldownSec: issued.cooldownSec,
+        challengeToken,
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Failed to send verification code.';
@@ -895,11 +920,24 @@ export function createApiApp(): express.Express {
     try {
       const authUser = (req as AuthenticatedRequest).authUser!;
       const body = req.body as
-        | { code?: string; displayName?: string; timezone?: string }
+        | { code?: string; displayName?: string; timezone?: string; challengeToken?: string }
         | undefined;
       const code = typeof body?.code === 'string' ? body.code.trim() : '';
+      const challengeToken =
+        typeof body?.challengeToken === 'string' ? body.challengeToken.trim() : '';
 
-      const result = emailOtpStore.verify(authUser.uid, code);
+      let result = emailOtpStore.verify(authUser.uid, code);
+      // Serverless fallback: if the in-memory store does not hold a record (e.g. cold start / new instance),
+      // verify against the HMAC-SHA256 signed challengeToken issued when the OTP was sent.
+      if (!result.ok && !emailOtpStore.getRecordForDebug(authUser.uid) && challengeToken) {
+        result = verifyOtpChallengeToken({
+          token: challengeToken,
+          uid: authUser.uid,
+          email: authUser.email,
+          candidateCode: code,
+          secret: getOtpSigningSecret(),
+        });
+      }
       if (!result.ok) {
         return res.status(result.status).json({
           ok: false,
@@ -936,13 +974,67 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // Immediately revoke any pending in-memory email OTP when an owner declines & blocks an account
+  const isVerifiedWorkspaceOwner = async (
+    authUser: VerifiedFirebaseUser,
+    callerBearerToken: string
+  ): Promise<boolean> => {
+    const normalizedEmail = String(authUser.email || '').trim().toLowerCase();
+    if (
+      authUser.emailVerified &&
+      normalizedEmail &&
+      resolveDesignatedOwnerEmails(process.env).includes(normalizedEmail)
+    ) {
+      return true;
+    }
+    const { projectId, firestoreDatabaseId } = getFirebaseRuntimeConfig();
+    if (!projectId || !callerBearerToken) return false;
+    try {
+      const dbId = encodeURIComponent(firestoreDatabaseId || '(default)');
+      const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/${dbId}/documents/approved_users/${encodeURIComponent(authUser.uid)}`;
+      const resp = await fetch(docUrl, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${callerBearerToken}`,
+        },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!resp.ok) return false;
+      const docJson = (await resp.json()) as {
+        fields?: {
+          approved?: { booleanValue?: boolean };
+          role?: { stringValue?: string };
+        };
+      };
+      return (
+        docJson.fields?.approved?.booleanValue === true &&
+        docJson.fields?.role?.stringValue === 'owner'
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  // Immediately revoke any pending in-memory email OTP when an owner declines & blocks an account (or self-revoke)
   app.post('/api/auth/revoke-user-otp', requireAuth, async (req, res) => {
     try {
+      const authUser = (req as AuthenticatedRequest).authUser!;
       const body = req.body as { targetUid?: string } | undefined;
       const targetUid = typeof body?.targetUid === 'string' ? body.targetUid.trim() : '';
       if (!targetUid || !/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
         return res.status(400).json({ ok: false, error: 'Invalid targetUid.' });
+      }
+      if (targetUid !== authUser.uid) {
+        const authHeader = String(req.headers.authorization || '').trim();
+        const callerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        const ownerAuthorized = await isVerifiedWorkspaceOwner(authUser, callerToken);
+        if (!ownerAuthorized) {
+          return res.status(403).json({
+            ok: false,
+            error: 'Only workspace owners can revoke another user verification code.',
+          });
+        }
       }
       emailOtpStore.revoke(targetUid);
       return res.json({ ok: true, revokedUid: targetUid });

@@ -354,3 +354,38 @@ export function parseFirebaseAuthActionLink(
   };
 }
 
+export const DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC = 60;
+
+/**
+ * Pure calculation of remaining resend cooldown seconds from a sent timestamp.
+ * Returns 0 once the cooldown window has elapsed or if no valid timestamp exists.
+ */
+export function computeCooldownRemainingSec(
+  sentAtMs: number | null | undefined,
+  nowMs: number = Date.now(),
+  cooldownSec: number = DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC
+): number {
+  if (typeof sentAtMs !== 'number' || !Number.isFinite(sentAtMs) || sentAtMs <= 0) {
+    return 0;
+  }
+  const safeCooldown = Math.max(1, Math.floor(cooldownSec));
+  const elapsedMs = nowMs - sentAtMs;
+  if (elapsedMs < 0) {
+    return safeCooldown;
+  }
+  const remainingMs = safeCooldown * 1000 - elapsedMs;
+  if (remainingMs <= 0) return 0;
+  return Math.min(safeCooldown, Math.ceil(remainingMs / 1000));
+}
+
+/**
+ * Formats countdown seconds into a crisp readable timer (e.g., "0:45" or "1:00").
+ */
+export function formatCountdownTimer(seconds: number): string {
+  const safe = Math.max(0, Math.ceil(Number.isFinite(seconds) ? seconds : 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+

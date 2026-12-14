@@ -148,9 +148,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [reviewingUid, setReviewingUid] = useState<string | null>(null);
   const [copiedVerifyUrl, setCopiedVerifyUrl] = useState(false);
   const [draft, setDraft] = useState<UserProfile>(profile);
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
   useEffect(() => {
     setDraft(profile);
   }, [profile]);
+  useEffect(() => {
+    setAvatarLoadError(false);
+  }, [draft.photoUrl]);
   const [previewToggle, setPreviewToggle] = useState(true);
   const [saving, setSaving] = useState(false);
   const [flushing, setFlushing] = useState(false);
@@ -326,11 +330,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="flex items-center gap-4">
             <div className="w-16 h-16 rounded-2xl overflow-hidden border border-sky-500/30 bg-sky-500/10 flex items-center justify-center shrink-0">
-              {draft.photoUrl ? (
+              {draft.photoUrl && !avatarLoadError ? (
                 <img
                   src={draft.photoUrl}
                   alt={draft.displayName}
                   referrerPolicy="no-referrer"
+                  onError={() => setAvatarLoadError(true)}
                   className="w-full h-full object-cover"
                 />
               ) : (

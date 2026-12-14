@@ -63,6 +63,7 @@ const WORKSPACE_TABS: Array<{
   mode: DocumentMode;
   label: string;
   shortLabel: string;
+  singularLabel: string;
   prefixHint: string;
   title: string;
   newCta: string;
@@ -78,6 +79,7 @@ const WORKSPACE_TABS: Array<{
     mode: 'quotation',
     label: 'Quotation Workspace',
     shortLabel: 'Quotations',
+    singularLabel: 'Quotation',
     prefixHint: 'WE-Q · 100001+',
     title: 'Quotation Workspace',
     newCta: 'New Quotation',
@@ -94,6 +96,7 @@ const WORKSPACE_TABS: Array<{
     mode: 'invoice',
     label: 'Invoice Workspace',
     shortLabel: 'Invoices',
+    singularLabel: 'Invoice',
     prefixHint: 'WE-INV · 500001+',
     title: 'Invoice Workspace',
     newCta: 'New Invoice',
@@ -110,6 +113,7 @@ const WORKSPACE_TABS: Array<{
     mode: 'note',
     label: 'Notice Workspace',
     shortLabel: 'Notices',
+    singularLabel: 'Notice',
     prefixHint: 'WE-NTC · 900001+',
     title: 'Notice Workspace',
     newCta: 'New Notice',
@@ -340,7 +344,9 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
             </span>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-            {filtered.length} {activeMeta.shortLabel.toLowerCase()} in isolated workspace
+            {filtered.length}{' '}
+            {(filtered.length === 1 ? activeMeta.singularLabel : activeMeta.shortLabel).toLowerCase()}{' '}
+            in isolated workspace
             {!isNoticeMode && (
               <>
                 {' · '}

@@ -58,6 +58,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onToggleAi,
 }) => {
   const [scrolled, setScrolled] = useState(false);
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
+
+  useEffect(() => {
+    setAvatarLoadError(false);
+  }, [profile?.photoUrl]);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 18);
@@ -193,11 +198,12 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             className="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full liquid-btn-ghost cursor-pointer"
             title="Account & Workspace Settings"
           >
-            {profile?.photoUrl ? (
+            {profile?.photoUrl && !avatarLoadError ? (
               <img
                 src={profile.photoUrl}
                 alt={profile.displayName}
                 referrerPolicy="no-referrer"
+                onError={() => setAvatarLoadError(true)}
                 className="w-7 h-7 rounded-full object-cover border border-white/80"
               />
             ) : (

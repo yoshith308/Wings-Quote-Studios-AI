@@ -7,11 +7,13 @@ import {
   EmailOtpStore,
   buildOwnerApprovalAlertMessage,
   classifySmtpError,
+  createOtpChallengeToken,
   extractRequestSecurityContext,
   hashEmailOtp,
   normalizeSmtpConfig,
   resolveDesignatedOwnerEmails,
   verifyEmailOtpHash,
+  verifyOtpChallengeToken,
 } from '../../server/emailOtpStore';
 import { resolveEmailVerificationDeliveryMode } from './accessApproval';
 
@@ -249,5 +251,86 @@ test('resolveDesignatedOwnerEmails deduplicates multi-owner env lists and builds
   assert.doesNotMatch(msg.html, /<script>/);
   assert.match(msg.text, /review_access=uid_new_99/);
 });
+
+test('stateless HMAC-SHA256 OTP challenge token verifies across cold starts and rejects tampering, wrong account, or expiry', () => {
+  const store = new EmailOtpStore();
+  const t0 = 1_750_500_000_000;
+  const secret = 'test-signing-secret-wings-2026';
+  const issued = store.issue('uid_serverless_1', 'Staff@Wings.lk', t0, () => '642918');
+  assert.equal(issued.ok, true);
+  if (!issued.ok) return;
+
+  const token = createOtpChallengeToken({
+    uid: 'uid_serverless_1',
+    email: 'Staff@Wings.lk',
+    codeHash: issued.codeHash,
+    salt: issued.salt,
+    expiresAt: issued.expiresAt,
+    secret,
+  });
+
+  // Never leaks plaintext 6-digit OTP inside token payload
+  const decodedPayload = Buffer.from(token.split('.')[0], 'base64url').toString('utf8');
+  assert.doesNotMatch(decodedPayload, /642918/);
+
+  // Valid verification succeeds even without in-memory store
+  const okRes = verifyOtpChallengeToken({
+    token,
+    uid: 'uid_serverless_1',
+    email: 'staff@wings.lk',
+    candidateCode: '642918',
+    secret,
+    nowMs: t0 + 30_000,
+  });
+  assert.equal(okRes.ok, true);
+
+  // Wrong code fails
+  const wrongCode = verifyOtpChallengeToken({
+    token,
+    uid: 'uid_serverless_1',
+    email: 'staff@wings.lk',
+    candidateCode: '111111',
+    secret,
+    nowMs: t0 + 30_000,
+  });
+  assert.equal(wrongCode.ok, false);
+
+  // Wrong UID or email returns 403
+  const wrongUid = verifyOtpChallengeToken({
+    token,
+    uid: 'uid_attacker',
+    email: 'staff@wings.lk',
+    candidateCode: '642918',
+    secret,
+    nowMs: t0 + 30_000,
+  });
+  assert.equal(wrongUid.ok, false);
+  if (!wrongUid.ok) assert.equal(wrongUid.status, 403);
+
+  // Tampered signature fails
+  const tampered = `${token.slice(0, -4)}AAAA`;
+  const tamperedRes = verifyOtpChallengeToken({
+    token: tampered,
+    uid: 'uid_serverless_1',
+    email: 'staff@wings.lk',
+    candidateCode: '642918',
+    secret,
+    nowMs: t0 + 30_000,
+  });
+  assert.equal(tamperedRes.ok, false);
+
+  // Expired token fails
+  const expiredRes = verifyOtpChallengeToken({
+    token,
+    uid: 'uid_serverless_1',
+    email: 'staff@wings.lk',
+    candidateCode: '642918',
+    secret,
+    nowMs: t0 + EMAIL_OTP_TTL_MS + 1,
+  });
+  assert.equal(expiredRes.ok, false);
+  if (!expiredRes.ok) assert.match(expiredRes.error, /expired/i);
+});
+
 
 

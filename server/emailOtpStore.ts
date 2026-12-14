@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { parseUserAgentSummary } from '../src/utils/accessApproval';
+import { parseUserAgentSummary } from '../src/utils/accessApproval.js';
 
 export const EMAIL_OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
 export const EMAIL_OTP_RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
@@ -17,7 +17,14 @@ export interface StoredEmailOtpRecord {
 }
 
 export type IssueOtpResult =
-  | { ok: true; code: string; expiresAt: number; cooldownSec: number }
+  | {
+      ok: true;
+      code: string;
+      codeHash: string;
+      salt: string;
+      expiresAt: number;
+      cooldownSec: number;
+    }
   | { ok: false; retryAfterSec: number; error: string };
 
 export type VerifyOtpResult =
@@ -102,6 +109,8 @@ export class EmailOtpStore {
     return {
       ok: true,
       code,
+      codeHash,
+      salt,
       expiresAt,
       cooldownSec: Math.round(EMAIL_OTP_RESEND_COOLDOWN_MS / 1000),
     };
@@ -189,6 +198,142 @@ export class EmailOtpStore {
       }
     }
   }
+}
+
+export interface OtpChallengeTokenPayload {
+  uid: string;
+  email: string;
+  codeHash: string;
+  salt: string;
+  exp: number;
+}
+
+function signOtpTokenPayload(encodedPayload: string, secret: string): string {
+  return crypto
+    .createHmac('sha256', `wings_otp_token_v1:${secret}`)
+    .update(encodedPayload)
+    .digest('base64url');
+}
+
+/**
+ * Creates a stateless HMAC-SHA256 signed OTP challenge token containing ONLY the salted SHA-256 hash
+ * (never the plaintext 6-digit code) so verification succeeds cleanly across Vercel serverless cold starts.
+ */
+export function createOtpChallengeToken(params: {
+  uid: string;
+  email: string;
+  codeHash: string;
+  salt: string;
+  expiresAt: number;
+  secret: string;
+}): string {
+  const payload: OtpChallengeTokenPayload = {
+    uid: String(params.uid || '').trim(),
+    email: String(params.email || '').trim().toLowerCase(),
+    codeHash: String(params.codeHash || '').trim(),
+    salt: String(params.salt || '').trim(),
+    exp: Number(params.expiresAt) || 0,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = signOtpTokenPayload(encoded, params.secret);
+  return `${encoded}.${sig}`;
+}
+
+/**
+ * Timing-safe stateless fallback verifier for `otpChallengeToken` when a serverless instance
+ * does not have the in-memory `EmailOtpStore` record.
+ */
+export function verifyOtpChallengeToken(params: {
+  token: string;
+  uid: string;
+  email: string;
+  candidateCode: string;
+  secret: string;
+  nowMs?: number;
+}): VerifyOtpResult {
+  const nowMs = params.nowMs ?? Date.now();
+  const rawToken = String(params.token || '').trim();
+  const dotIdx = rawToken.indexOf('.');
+  if (dotIdx <= 0 || dotIdx === rawToken.length - 1 || rawToken.length > 2048) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'No active verification code found. Please send a new 6-digit code.',
+    };
+  }
+
+  const encoded = rawToken.slice(0, dotIdx);
+  const receivedSig = rawToken.slice(dotIdx + 1);
+  const expectedSig = signOtpTokenPayload(encoded, params.secret);
+  const sigBufA = Buffer.from(receivedSig, 'utf8');
+  const sigBufB = Buffer.from(expectedSig, 'utf8');
+  if (sigBufA.length !== sigBufB.length || !crypto.timingSafeEqual(sigBufA, sigBufB)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Verification session is invalid. Please request a fresh 6-digit code.',
+    };
+  }
+
+  let payload: Partial<OtpChallengeTokenPayload>;
+  try {
+    payload = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as Partial<OtpChallengeTokenPayload>;
+  } catch {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Verification session is corrupted. Please request a fresh 6-digit code.',
+    };
+  }
+
+  const normalizedUid = String(params.uid || '').trim();
+  const normalizedEmail = String(params.email || '').trim().toLowerCase();
+  if (
+    payload.uid !== normalizedUid ||
+    String(payload.email || '').trim().toLowerCase() !== normalizedEmail
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Verification code does not match the signed-in account.',
+    };
+  }
+
+  if (typeof payload.exp !== 'number' || payload.exp <= nowMs) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'This verification code has expired. Please request a fresh 6-digit code.',
+    };
+  }
+
+  const normalizedCode = String(params.candidateCode || '').trim();
+  if (!/^\d{6}$/.test(normalizedCode)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Please enter the exact 6-digit verification code sent to your email.',
+    };
+  }
+
+  if (
+    !payload.codeHash ||
+    !payload.salt ||
+    !verifyEmailOtpHash(normalizedUid, normalizedCode, payload.codeHash, payload.salt)
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Incorrect verification code. Please double-check the 6-digit code in your email.',
+    };
+  }
+
+  return {
+    ok: true,
+    verifiedAt: new Date(nowMs).toISOString(),
+  };
 }
 
 export function buildEmailOtpMessage(params: {
