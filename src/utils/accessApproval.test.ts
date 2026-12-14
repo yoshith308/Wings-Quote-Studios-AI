@@ -3,10 +3,15 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
   INITIAL_OWNER_EMAIL,
+  VERIFICATION_CHANNELS,
+  buildWhatsAppVerificationUrl,
   canDemoteOwnerRole,
   computeCooldownRemainingSec,
   formatCountdownTimer,
+  formatSpokenVerificationCode,
+  formatVerificationChannelBadge,
   isApprovedOwnerAccount,
+  isValidVerificationChannel,
   parseApprovalDeepLink,
   parseFirebaseAuthActionLink,
   parseUserAgentSummary,
@@ -313,6 +318,46 @@ test('computeCooldownRemainingSec and formatCountdownTimer enforce default 60s v
   assert.equal(formatCountdownTimer(5), '0:05');
   assert.equal(formatCountdownTimer(0), '0:00');
 });
+
+test('4-channel verification badges, spoken voice phrase, and sanitized WhatsApp handshake URL work safely', () => {
+  assert.deepEqual([...VERIFICATION_CHANNELS], ['email', 'sms', 'phone_call', 'whatsapp']);
+  assert.equal(isValidVerificationChannel('email'), true);
+  assert.equal(isValidVerificationChannel('sms'), true);
+  assert.equal(isValidVerificationChannel('phone_call'), true);
+  assert.equal(isValidVerificationChannel('whatsapp'), true);
+  assert.equal(isValidVerificationChannel('telegram'), false);
+
+  assert.deepEqual(formatVerificationChannelBadge('sms', '+94 •••• 4567'), {
+    label: 'Verified via SMS',
+    detail: '+94 •••• 4567',
+  });
+  assert.deepEqual(formatVerificationChannelBadge('phone_call', '+94 •••• 1122'), {
+    label: 'Verified via Phone Call',
+    detail: '+94 •••• 1122',
+  });
+  assert.deepEqual(formatVerificationChannelBadge('whatsapp', '+94 •••• 8899'), {
+    label: 'Verified via WhatsApp',
+    detail: '+94 •••• 8899',
+  });
+  assert.deepEqual(formatVerificationChannelBadge(undefined, null), {
+    label: 'Verified via Email',
+    detail: null,
+  });
+
+  // Spoken voice code formats digits clearly twice
+  const spoken = formatSpokenVerificationCode('482915');
+  assert.match(spoken, /4, 8, 2, 9, 1, 5/);
+  assert.equal(formatSpokenVerificationCode('123'), '');
+
+  // WhatsApp handshake URL builds strict https://wa.me/<digits>?text=... and rejects invalid phones/codes
+  const waUrl = buildWhatsAppVerificationUrl('+94 77 123 4567', '654321', 'client@wings.lk');
+  assert.ok(waUrl.startsWith('https://wa.me/94771234567?text='));
+  assert.ok(decodeURIComponent(waUrl).includes('654321'));
+  assert.equal(buildWhatsAppVerificationUrl('javascript:alert(1)', '654321'), '');
+  assert.equal(buildWhatsAppVerificationUrl('12345', '654321'), '');
+  assert.equal(buildWhatsAppVerificationUrl('+94771234567', 'abc'), '');
+});
+
 
 
 

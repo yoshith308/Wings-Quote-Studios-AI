@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   Search,
   Plus,
@@ -26,6 +27,10 @@ import { formatMoney } from '../utils/calculations';
 import { buildMergedPresetConfig } from '../utils/documentSettings';
 import { exportBulkQuotationsPdf } from '../utils/exportEngine';
 import { buildPublicShareUrl, resolveDocumentMode } from '../utils/quoteShareState';
+import {
+  LIQUID_CARD_ELEVATION_SPRING,
+  LIQUID_CARD_HOVER_ELEVATION,
+} from '../utils/liquidModalMotion';
 import { runLiquidMorph } from '../utils/viewTransitionMorph';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidSkeleton } from './LiquidSkeleton';
@@ -147,6 +152,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'All' | QuotationStatus>('All');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkExporting, setBulkExporting] = useState(false);
+  const prefersReducedMotion = useReducedMotion();
   const bulkStageRef = useRef<HTMLDivElement | null>(null);
 
   const activeMeta = useMemo(
@@ -419,16 +425,16 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
         </div>
       </div>
 
-      {/* Isolated Workspace Table / Skeleton / Empty State */}
+      {/* Isolated Workspace Quote Cards / Skeleton / Empty State */}
       {isLoading ? (
         <LiquidSkeleton variant="quotations" count={4} />
       ) : (
         <div
           data-testid={`quotes-workspace-panel-${isNoticeMode ? 'notice' : activeWorkspaceMode}`}
-          className="liquid-glass lg-squircle-card rounded-[28px] overflow-hidden"
+          className="space-y-3"
         >
           {filtered.length === 0 ? (
-            <div className="py-16 px-6 text-center">
+            <div className="liquid-glass lg-squircle-card rounded-[28px] py-16 px-6 text-center">
               <p className="text-base font-display font-semibold text-slate-800 dark:text-slate-100">
                 {activeMeta.emptyHeading}
               </p>
@@ -444,57 +450,101 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
               </button>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-900/10 dark:border-sky-200/15 text-xs text-slate-500 dark:text-slate-400">
-                    <th className="py-3.5 px-4 w-10">
-                      <button
-                        type="button"
-                        onClick={toggleSelectAll}
-                        aria-label={`Select all ${activeMeta.shortLabel.toLowerCase()}`}
-                        className="text-slate-600 dark:text-slate-300 cursor-pointer"
-                      >
-                        {selectedIds.length === filtered.length && filtered.length > 0 ? (
-                          <CheckSquare className="w-4 h-4 text-sky-600" />
-                        ) : (
-                          <Square className="w-4 h-4" />
-                        )}
-                      </button>
-                    </th>
-                    <th className="py-3.5 px-4 font-semibold">{activeMeta.numberColumn}</th>
-                    <th className="py-3.5 px-4 font-semibold">
-                      {isNoticeMode ? 'Recipient / Entity' : 'Client'}
-                    </th>
-                    <th className="py-3.5 px-4 font-semibold">{activeMeta.dateColumn}</th>
-                    <th className="py-3.5 px-4 font-semibold">Status</th>
-                    {!isNoticeMode && (
-                      <th
-                        data-testid="quotes-col-net-total"
-                        className="py-3.5 px-4 font-semibold text-right"
-                      >
-                        Net Total
-                      </th>
+            <div className="space-y-2.5">
+              {/* Compact Column & Select-All Header Strip */}
+              <div
+                className={`hidden lg:grid items-center gap-4 px-5 py-2.5 rounded-2xl liquid-glass text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 ${
+                  isNoticeMode
+                    ? 'lg:grid-cols-[28px_minmax(175px,1.25fr)_minmax(180px,1.3fr)_135px_140px_190px]'
+                    : 'lg:grid-cols-[28px_minmax(170px,1.2fr)_minmax(175px,1.2fr)_130px_136px_132px_186px]'
+                }`}
+              >
+                <div className="flex items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={toggleSelectAll}
+                    aria-label={`Select all ${activeMeta.shortLabel.toLowerCase()}`}
+                    className="text-slate-600 dark:text-slate-300 cursor-pointer"
+                  >
+                    {selectedIds.length === filtered.length && filtered.length > 0 ? (
+                      <CheckSquare className="w-4 h-4 text-sky-600" />
+                    ) : (
+                      <Square className="w-4 h-4" />
                     )}
-                    <th className="py-3.5 px-4 font-semibold text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-900/8 dark:divide-sky-200/10 text-sm">
-                  {filtered.map((q) => {
-                    const isChecked = selectedIds.includes(q.id);
-                    const rowMode = resolveDocumentMode(q.payload.documentMode, undefined, q);
-                    return (
-                      <tr
-                        key={q.id}
-                        data-testid={`saved-doc-row-${q.quoteNumber}`}
-                        className="hover:bg-white/25 dark:hover:bg-white/5 transition-colors"
+                  </button>
+                </div>
+                <div>{activeMeta.numberColumn}</div>
+                <div>{isNoticeMode ? 'Recipient / Entity' : 'Client'}</div>
+                <div>{activeMeta.dateColumn}</div>
+                <div>Status</div>
+                {!isNoticeMode && (
+                  <div data-testid="quotes-col-net-total" className="text-right">
+                    Net Total
+                  </div>
+                )}
+                <div className="text-right">Actions</div>
+              </div>
+
+              {/* Mobile Select-All Bar */}
+              <div className="flex lg:hidden items-center justify-between px-4 py-2 rounded-2xl liquid-glass text-xs text-slate-600 dark:text-slate-300">
+                <button
+                  type="button"
+                  onClick={toggleSelectAll}
+                  aria-label={`Select all ${activeMeta.shortLabel.toLowerCase()}`}
+                  className="inline-flex items-center gap-2 font-semibold cursor-pointer"
+                >
+                  {selectedIds.length === filtered.length && filtered.length > 0 ? (
+                    <CheckSquare className="w-4 h-4 text-sky-600" />
+                  ) : (
+                    <Square className="w-4 h-4" />
+                  )}
+                  <span>
+                    {selectedIds.length === filtered.length && filtered.length > 0
+                      ? 'Deselect All'
+                      : `Select All (${filtered.length})`}
+                  </span>
+                </button>
+                {selectedIds.length > 0 && (
+                  <span className="font-mono-num text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                    {selectedIds.length} selected
+                  </span>
+                )}
+              </div>
+
+              {/* Spring-Elevated Liquid Glass Quote Cards */}
+              <div className="space-y-3">
+                {filtered.map((q) => {
+                  const isChecked = selectedIds.includes(q.id);
+                  const rowMode = resolveDocumentMode(q.payload.documentMode, undefined, q);
+                  return (
+                    <motion.article
+                      key={q.id}
+                      data-testid={`saved-doc-row-${q.quoteNumber}`}
+                      data-quote-card="true"
+                      initial={false}
+                      whileHover={prefersReducedMotion ? undefined : LIQUID_CARD_HOVER_ELEVATION}
+                      whileTap={prefersReducedMotion ? undefined : { y: -1, scale: 0.996 }}
+                      transition={LIQUID_CARD_ELEVATION_SPRING}
+                      className={`liquid-glass relative rounded-[24px] px-4 sm:px-5 py-4 border transition-colors will-change-transform hover:z-20 focus-within:z-20 ${
+                        isChecked
+                          ? 'border-sky-500/45 bg-sky-500/[0.06] dark:bg-sky-400/[0.08]'
+                          : 'border-white/65 dark:border-sky-200/15 hover:border-sky-400/40 dark:hover:border-sky-300/30'
+                      }`}
+                    >
+                      <div
+                        className={`grid grid-cols-1 gap-3 lg:gap-4 items-center text-sm ${
+                          isNoticeMode
+                            ? 'lg:grid-cols-[28px_minmax(175px,1.25fr)_minmax(180px,1.3fr)_135px_140px_190px]'
+                            : 'lg:grid-cols-[28px_minmax(170px,1.2fr)_minmax(175px,1.2fr)_130px_136px_132px_186px]'
+                        }`}
                       >
-                        <td className="py-3.5 px-4">
+                        {/* Select Checkbox */}
+                        <div className="flex items-center justify-between lg:justify-center">
                           <button
                             type="button"
                             onClick={() => toggleSelect(q.id)}
                             aria-label={`Select ${q.quoteNumber}`}
-                            className="text-slate-600 dark:text-slate-300 cursor-pointer"
+                            className="text-slate-600 dark:text-slate-300 cursor-pointer p-0.5"
                           >
                             {isChecked ? (
                               <CheckSquare className="w-4 h-4 text-sky-600" />
@@ -502,38 +552,50 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
                               <Square className="w-4 h-4" />
                             )}
                           </button>
-                        </td>
-                        <td className="py-3.5 px-4">
+                          {!isNoticeMode && (
+                            <span className="lg:hidden font-mono-num font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                              {formatMoney(q.grandTotal, q.currency)}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Quote / Invoice / Notice Number */}
+                        <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <button
                               type="button"
                               onClick={() => onOpenQuotation(q)}
-                              className="font-mono-num font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+                              className="font-mono-num font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer text-left"
                             >
                               {q.quoteNumber}
                             </button>
-                            {rowMode === 'invoice' && (q.payload.invoicePoNumber || q.payload.referencePoNumber) && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono-num font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-200 border border-emerald-400/30">
-                                {q.payload.invoicePoNumber || q.payload.referencePoNumber}
-                              </span>
-                            )}
+                            {rowMode === 'invoice' &&
+                              (q.payload.invoicePoNumber || q.payload.referencePoNumber) && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono-num font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-200 border border-emerald-400/30">
+                                  {q.payload.invoicePoNumber || q.payload.referencePoNumber}
+                                </span>
+                              )}
                           </div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                             {rowMode === 'note'
                               ? `${q.payload.noteSubject || q.payload.title || 'Official Notice'}`
                               : `${q.payload.lineItems.length} item(s) · ${q.currency}`}
                           </p>
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <p className="font-medium text-slate-900 dark:text-white">
+                        </div>
+
+                        {/* Client / Recipient */}
+                        <div className="min-w-0">
+                          <p className="font-medium text-slate-900 dark:text-white truncate">
                             {q.payload.customerName ||
                               (rowMode === 'note' ? 'All Stakeholders' : 'Unspecified Client')}
                           </p>
-                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                             {q.payload.customerEmail || q.payload.customerContact || '—'}
                           </p>
-                        </td>
-                        <td className="py-3.5 px-4 font-mono-num text-xs text-slate-600 dark:text-slate-300">
+                        </div>
+
+                        {/* Dates */}
+                        <div className="font-mono-num text-xs text-slate-600 dark:text-slate-300">
                           <p>{q.payload.issueDate}</p>
                           <p className="text-[11px] text-slate-400">
                             {rowMode === 'invoice'
@@ -544,8 +606,10 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
                                 ? 'Official Notice'
                                 : `Valid: ${q.payload.validUntil}`}
                           </p>
-                        </td>
-                        <td className="py-3.5 px-4">
+                        </div>
+
+                        {/* Status Selector */}
+                        <div>
                           <LiquidSelect
                             ariaLabel={`Status for ${q.quoteNumber}`}
                             size="xs"
@@ -558,74 +622,76 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
                               ['Draft', 'Sent', 'Approved', 'Declined', 'Rejected'] as const
                             ).map((st) => ({ value: st, label: st }))}
                           />
-                        </td>
+                        </div>
+
+                        {/* Net Total (Desktop) */}
                         {!isNoticeMode && (
-                          <td className="py-3.5 px-4 text-right font-mono-num font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                          <div className="hidden lg:block text-right font-mono-num font-semibold text-slate-900 dark:text-white whitespace-nowrap">
                             {formatMoney(q.grandTotal, q.currency)}
-                          </td>
-                        )}
-                        <td className="py-3.5 px-4">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => onOpenQuotation(q)}
-                              title="Edit in Builder"
-                              aria-label={`Edit ${q.quoteNumber}`}
-                              className="liquid-btn-ghost lg-pressable p-2 rounded-full cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void onDuplicateQuotation(q)}
-                              title="Duplicate"
-                              aria-label={`Duplicate ${q.quoteNumber}`}
-                              className="liquid-btn-ghost lg-pressable p-2 rounded-full cursor-pointer"
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void onShareQr(q)}
-                              title="Live QR Share"
-                              aria-label={`Open QR link for ${q.quoteNumber}`}
-                              className="liquid-btn-ghost lg-pressable p-2 rounded-full cursor-pointer"
-                            >
-                              <QrCode className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                            </button>
-                            {q.publicShareId && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenPublicQuote(q.publicShareId!, rowMode)}
-                                title={
-                                  rowMode === 'invoice'
-                                    ? 'Open Live Public Invoice'
-                                    : rowMode === 'note'
-                                      ? 'Open Live Public Notice'
-                                      : 'Open Live Public Quotation'
-                                }
-                                aria-label={`Open public portal for ${q.quoteNumber}`}
-                                className="liquid-btn-ghost lg-pressable p-2 rounded-full cursor-pointer"
-                              >
-                                <ExternalLink className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => void onDeleteQuotation(q.id)}
-                              title="Delete"
-                              aria-label={`Delete ${q.quoteNumber}`}
-                              className="liquid-btn-ghost lg-pressable p-2 rounded-full text-red-600 hover:bg-red-500/10 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
                           </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                        )}
+
+                        {/* Card Actions */}
+                        <div className="flex items-center justify-start lg:justify-end gap-1.5 pt-1 lg:pt-0 border-t border-slate-900/6 dark:border-white/8 lg:border-0">
+                          <button
+                            type="button"
+                            onClick={() => onOpenQuotation(q)}
+                            title="Edit in Builder"
+                            aria-label={`Edit ${q.quoteNumber}`}
+                            className="liquid-btn-ghost lg-pressable p-2 rounded-full cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onDuplicateQuotation(q)}
+                            title="Duplicate"
+                            aria-label={`Duplicate ${q.quoteNumber}`}
+                            className="liquid-btn-ghost lg-pressable p-2 rounded-full cursor-pointer"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onShareQr(q)}
+                            title="Live QR Share"
+                            aria-label={`Open QR link for ${q.quoteNumber}`}
+                            className="liquid-btn-ghost lg-pressable p-2 rounded-full cursor-pointer"
+                          >
+                            <QrCode className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                          </button>
+                          {q.publicShareId && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenPublicQuote(q.publicShareId!, rowMode)}
+                              title={
+                                rowMode === 'invoice'
+                                  ? 'Open Live Public Invoice'
+                                  : rowMode === 'note'
+                                    ? 'Open Live Public Notice'
+                                    : 'Open Live Public Quotation'
+                              }
+                              aria-label={`Open public portal for ${q.quoteNumber}`}
+                              className="liquid-btn-ghost lg-pressable p-2 rounded-full cursor-pointer"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteQuotation(q.id)}
+                            title="Delete"
+                            aria-label={`Delete ${q.quoteNumber}`}
+                            className="liquid-btn-ghost lg-pressable p-2 rounded-full text-red-600 hover:bg-red-500/10 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </motion.article>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>

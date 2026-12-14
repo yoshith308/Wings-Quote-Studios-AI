@@ -32,6 +32,10 @@ import {
   Trash2,
   Copy,
   Check,
+  Mail,
+  Smartphone,
+  PhoneCall,
+  MessageCircle,
 } from 'lucide-react';
 import type {
   ConflictStrategy,
@@ -42,6 +46,8 @@ import type {
 } from '../types';
 import {
   canDemoteOwnerRole,
+  formatVerificationChannelBadge,
+  VERIFICATION_CHANNEL_OPTIONS,
   type AccessRequestRecord,
   type ApprovalRole,
   type ApprovedUserRecord,
@@ -75,6 +81,7 @@ import { LiquidSelect } from './LiquidSelect';
 import { LiquidSlider } from './LiquidSlider';
 import { LiquidToggleSwitch } from './LiquidToggleSwitch';
 import { LiquidInfoTip } from './LiquidInfoTip';
+import { useSafeAvatarUrl } from '../utils/safeAvatar';
 
 interface SettingsViewProps {
   profile: UserProfile;
@@ -148,13 +155,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [reviewingUid, setReviewingUid] = useState<string | null>(null);
   const [copiedVerifyUrl, setCopiedVerifyUrl] = useState(false);
   const [draft, setDraft] = useState<UserProfile>(profile);
-  const [avatarLoadError, setAvatarLoadError] = useState(false);
+  const { safeSrc: safeAvatarSrc, imgRef: avatarImgRef, handleImageError } = useSafeAvatarUrl(
+    draft.photoUrl
+  );
   useEffect(() => {
     setDraft(profile);
   }, [profile]);
-  useEffect(() => {
-    setAvatarLoadError(false);
-  }, [draft.photoUrl]);
   const [previewToggle, setPreviewToggle] = useState(true);
   const [saving, setSaving] = useState(false);
   const [flushing, setFlushing] = useState(false);
@@ -330,12 +336,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="flex items-center gap-4">
             <div className="w-16 h-16 rounded-2xl overflow-hidden border border-sky-500/30 bg-sky-500/10 flex items-center justify-center shrink-0">
-              {draft.photoUrl && !avatarLoadError ? (
+              {safeAvatarSrc ? (
                 <img
-                  src={draft.photoUrl}
+                  ref={avatarImgRef}
+                  src={safeAvatarSrc}
                   alt={draft.displayName}
                   referrerPolicy="no-referrer"
-                  onError={() => setAvatarLoadError(true)}
+                  onError={handleImageError}
                   className="w-full h-full object-cover"
                 />
               ) : (
@@ -1246,10 +1253,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                             {req.displayName}
                           </span>
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                            <CheckCircle2 className="w-3 h-3" />
-                            Email Verified
-                          </span>
+                          {(() => {
+                            const badge = formatVerificationChannelBadge(
+                              req.verificationChannel,
+                              req.maskedDestination
+                            );
+                            const ChannelIcon =
+                              req.verificationChannel === 'sms'
+                                ? Smartphone
+                                : req.verificationChannel === 'phone_call'
+                                  ? PhoneCall
+                                  : req.verificationChannel === 'whatsapp'
+                                    ? MessageCircle
+                                    : Mail;
+                            return (
+                              <span
+                                title={badge.detail ? `Verified destination: ${badge.detail}` : undefined}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20"
+                              >
+                                <ChannelIcon className="w-3 h-3" />
+                                <span>{badge.label}</span>
+                                {badge.detail && req.verificationChannel && req.verificationChannel !== 'email' && (
+                                  <span className="font-mono-num opacity-80">· {badge.detail}</span>
+                                )}
+                              </span>
+                            );
+                          })()}
                         </div>
                         <p className="text-xs text-slate-600 dark:text-slate-300 truncate mt-0.5">
                           {req.email}
@@ -1571,6 +1600,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Security & Verification Channels (Zero Extra Secrets) */}
+      <div
+        data-testid="security-verification-channels-card"
+        className="liquid-glass rounded-[28px] p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-slate-900 dark:text-white">
+            <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <h2 className="text-base font-display font-bold">
+              Security &amp; Verification Channels
+            </h2>
+          </div>
+          <span className="px-3 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+            4 Automatic Methods Ready
+          </span>
+        </div>
+        <p className="text-xs text-slate-600 dark:text-slate-300 max-w-2xl">
+          New accounts choose any of the 4 built-in 2-step verification channels during Step 1
+          before one-time owner approval. All 4 channels run automatically with zero extra API keys
+          or environment secrets.
+        </p>
+
+        <div className="grid sm:grid-cols-2 gap-3">
+          {VERIFICATION_CHANNEL_OPTIONS.map((ch) => {
+            const ChannelIcon =
+              ch.id === 'email'
+                ? Mail
+                : ch.id === 'sms'
+                  ? Smartphone
+                  : ch.id === 'phone_call'
+                    ? PhoneCall
+                    : MessageCircle;
+            const statusText =
+              ch.id === 'email'
+                ? 'Active · Default'
+                : ch.id === 'sms'
+                  ? 'Ready · Firebase Phone Auth'
+                  : ch.id === 'phone_call'
+                    ? 'Ready · Automated Voice'
+                    : 'Ready · Handshake OTP';
+            return (
+              <div
+                key={ch.id}
+                className="rounded-2xl p-3.5 bg-white/50 dark:bg-slate-900/40 border border-white/75 dark:border-sky-200/15 flex items-start gap-3"
+              >
+                <div className="w-8 h-8 rounded-xl bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/20 flex items-center justify-center shrink-0">
+                  <ChannelIcon className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                      {ch.label}
+                    </p>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+                      {statusText}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {ch.subtitle}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
 
       {/* Automated Encrypted Database Backup Utility */}
       <div className="liquid-glass rounded-[28px] p-6 space-y-4">

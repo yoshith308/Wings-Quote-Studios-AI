@@ -16,20 +16,35 @@ import {
   RefreshCw,
   KeyRound,
   Ban,
+  Smartphone,
+  PhoneCall,
+  MessageCircle,
+  Volume2,
+  ExternalLink,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { OFFICIAL_WINGS_LOGO_PATH } from '../utils/defaultPresets';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import {
+  clearMfaRecaptcha,
   clearVerificationLinkCooldown,
+  confirmStandaloneSmsVerification,
   getVerificationLinkCooldownRemaining,
   reloadCurrentUserEmailVerified,
   sendFirebaseVerificationEmail,
+  startStandaloneSmsVerification,
+  type StandaloneSmsSession,
 } from '../services/firebase';
 import {
   DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
+  VERIFICATION_CHANNEL_OPTIONS,
   formatCountdownTimer,
+  formatSpokenVerificationCode,
+  formatVerificationChannelBadge,
   type EmailVerificationDeliveryMode,
   type RequestSecurityDetails,
+  type VerificationChannel,
 } from '../utils/accessApproval';
 import { LIQUID_MODAL_SPRING } from '../utils/liquidModalMotion';
 
@@ -40,8 +55,16 @@ export interface ApprovalGateProps {
   blockedReason?: string;
   blockedBy?: string;
   blockedAt?: string;
+  verificationChannel?: VerificationChannel;
+  maskedDestination?: string;
   autoVerifyFromDeepLink?: boolean;
-  onOtpVerified: (securityDetails?: RequestSecurityDetails) => Promise<void>;
+  onOtpVerified: (
+    securityDetails?: RequestSecurityDetails,
+    channelMeta?: {
+      verificationChannel?: VerificationChannel;
+      maskedDestination?: string;
+    }
+  ) => Promise<void>;
   onSignOut: () => Promise<void>;
 }
 
@@ -74,7 +97,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
 
-  // Email 2-Step Verification state (one-time for brand-new users)
+  // 2-Step Verification state (one-time for brand-new users — 4 optional channels)
+  const [selectedChannel, setSelectedChannel] = useState<VerificationChannel>('email');
   const [deliveryMode, setDeliveryMode] = useState<'checking' | EmailVerificationDeliveryMode>(
     'checking'
   );
@@ -89,6 +113,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [otpError, setOtpError] = useState<string | null>(null);
   const [otpInfo, setOtpInfo] = useState<string | null>(null);
   const autoSentEmailRef = useRef<string | null>(null);
+  const confirmingVerificationRef = useRef(false);
+
+  // SMS, Phone Call, and WhatsApp channel state (zero new environment variables)
+  const [phoneInput, setPhoneInput] = useState('');
+  const [channelCode, setChannelCode] = useState('');
+  const [channelSending, setChannelSending] = useState(false);
+  const [channelVerifying, setChannelVerifying] = useState(false);
+  const [channelCooldown, setChannelCooldown] = useState(0);
+  const [channelCooldownTotal, setChannelCooldownTotal] = useState(
+    DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC
+  );
+  const [channelError, setChannelError] = useState<string | null>(null);
+  const [channelInfo, setChannelInfo] = useState<string | null>(null);
+  const [channelMaskedDest, setChannelMaskedDest] = useState<string | null>(null);
+  const [channelChallengeToken, setChannelChallengeToken] = useState<string | null>(null);
+  const [smsSession, setSmsSession] = useState<StandaloneSmsSession | null>(null);
+  const [voiceSpokenCode, setVoiceSpokenCode] = useState<string | null>(null);
+  const [voiceSpeaking, setVoiceSpeaking] = useState(false);
+  const [showVoiceCodeHint, setShowVoiceCodeHint] = useState(false);
+  const [whatsappLaunchUrl, setWhatsappLaunchUrl] = useState<string | null>(null);
+  const [whatsappCodeHint, setWhatsappCodeHint] = useState<string | null>(null);
+  const [showWhatsappCodeHint, setShowWhatsappCodeHint] = useState(false);
 
   useEffect(() => {
     if (otpCooldown <= 0) return;
@@ -98,10 +144,87 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     return () => window.clearInterval(t);
   }, [otpCooldown]);
 
+  useEffect(() => {
+    if (channelCooldown <= 0) return;
+    const t = window.setInterval(() => {
+      setChannelCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [channelCooldown]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+        }
+      } catch {
+        // Ignore speech synthesis cleanup restrictions
+      }
+      clearMfaRecaptcha();
+    };
+  }, []);
+
   const startCooldownTimer = useCallback((seconds: number) => {
     const safeSec = Math.max(1, Math.ceil(seconds));
     setOtpCooldownTotal((prev) => (safeSec > prev ? safeSec : DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC));
     setOtpCooldown(safeSec);
+  }, []);
+
+  const startChannelCooldownTimer = useCallback((seconds: number) => {
+    const safeSec = Math.max(1, Math.ceil(seconds));
+    setChannelCooldownTotal((prev) =>
+      safeSec > prev ? safeSec : DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC
+    );
+    setChannelCooldown(safeSec);
+  }, []);
+
+  const speakVerificationCode = useCallback((code: string) => {
+    const phrase = formatSpokenVerificationCode(code);
+    if (!phrase || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return false;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(phrase);
+      utterance.lang = 'en-US';
+      utterance.rate = 0.86;
+      utterance.pitch = 1.0;
+      utterance.onstart = () => setVoiceSpeaking(true);
+      utterance.onend = () => setVoiceSpeaking(false);
+      utterance.onerror = () => setVoiceSpeaking(false);
+      window.speechSynthesis.speak(utterance);
+      return true;
+    } catch {
+      setVoiceSpeaking(false);
+      return false;
+    }
+  }, []);
+
+  const handleSelectChannel = useCallback((nextChannel: VerificationChannel) => {
+    setSelectedChannel(nextChannel);
+    setChannelError(null);
+    setChannelInfo(null);
+    setChannelCode('');
+    setChannelChallengeToken(null);
+    setChannelMaskedDest(null);
+    setSmsSession(null);
+    setVoiceSpokenCode(null);
+    setVoiceSpeaking(false);
+    setShowVoiceCodeHint(false);
+    setWhatsappLaunchUrl(null);
+    setWhatsappCodeHint(null);
+    setShowWhatsappCodeHint(false);
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {
+      // Ignore
+    }
+    if (nextChannel !== 'sms') {
+      clearMfaRecaptcha();
+    }
   }, []);
 
   const handleSendFirebaseLink = useCallback(async () => {
@@ -131,19 +254,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   }, [approvalGate?.email, otpCooldown, otpSending, startCooldownTimer]);
 
   const handleConfirmFirebaseVerification = useCallback(async () => {
-    if (!approvalGate || otpVerifying) return;
+    if (!approvalGate || confirmingVerificationRef.current || otpVerifying) return;
+    confirmingVerificationRef.current = true;
     setOtpVerifying(true);
     setOtpError(null);
     setOtpInfo(null);
+    let wasEmailVerified = false;
     try {
       const { emailVerified, freshIdToken } = await reloadCurrentUserEmailVerified();
       if (!emailVerified) {
         setEmailVerifiedDetected(false);
+        setDeliveryMode((prev) => (prev === 'checking' ? 'firebase_email_link' : prev));
         setOtpError(
           'Your email is not verified yet. Open the verification email in your inbox, click the link, then click "I\'ve Verified My Email" again.'
         );
         return;
       }
+      wasEmailVerified = true;
       setEmailVerifiedDetected(true);
       clearVerificationLinkCooldown(approvalGate.email);
       const clientTimezone =
@@ -165,14 +292,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const data = await readJsonResponse<{
         ok?: boolean;
         emailOtpVerified?: boolean;
+        verificationChannel?: VerificationChannel;
+        maskedDestination?: string;
         securityDetails?: RequestSecurityDetails;
       }>(resp, 'Unable to confirm email verification');
-      await approvalGate.onOtpVerified(data.securityDetails);
+      await approvalGate.onOtpVerified(data.securityDetails, {
+        verificationChannel: data.verificationChannel || 'email',
+        maskedDestination: data.maskedDestination || approvalGate.email,
+      });
     } catch (err) {
+      setDeliveryMode((prev) =>
+        prev === 'checking'
+          ? wasEmailVerified
+            ? 'firebase_verified'
+            : 'firebase_email_link'
+          : prev
+      );
       setOtpError(
         err instanceof Error ? err.message : 'Unable to confirm email verification right now.'
       );
     } finally {
+      confirmingVerificationRef.current = false;
       setOtpVerifying(false);
     }
   }, [approvalGate, otpVerifying]);
@@ -292,8 +432,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           void handleSendOtp();
         }
       }
-    } else if (!approvalGate) {
+    } else {
       autoSentEmailRef.current = null;
+      confirmingVerificationRef.current = false;
+      setSelectedChannel('email');
       setDeliveryMode('checking');
       setOtpCode('');
       setOtpChallengeToken(null);
@@ -302,22 +444,44 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setOtpInfo(null);
       setOtpSentTo(null);
       setOtpCooldown(0);
+      setPhoneInput('');
+      setChannelCode('');
+      setChannelChallengeToken(null);
+      setChannelMaskedDest(null);
+      setChannelError(null);
+      setChannelInfo(null);
+      setChannelCooldown(0);
+      setSmsSession(null);
+      setVoiceSpokenCode(null);
+      setWhatsappLaunchUrl(null);
+      setWhatsappCodeHint(null);
     }
   }, [approvalGate, handleConfirmFirebaseVerification, handleSendOtp]);
 
   // Live "Email Verified" auto-detection while waiting on a Firebase verification link
   // (checks on window focus, tab visibility change, and gently every 5s while tab is visible)
   useEffect(() => {
-    if (approvalGate?.step !== 'email_otp' || deliveryMode !== 'firebase_email_link') {
+    if (
+      approvalGate?.step !== 'email_otp' ||
+      selectedChannel !== 'email' ||
+      deliveryMode !== 'firebase_email_link'
+    ) {
       return;
     }
     let cancelled = false;
     const checkNow = async () => {
-      if (cancelled || otpVerifying || emailVerifiedDetected) return;
+      if (
+        cancelled ||
+        confirmingVerificationRef.current ||
+        otpVerifying ||
+        emailVerifiedDetected
+      ) {
+        return;
+      }
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
         const { emailVerified } = await reloadCurrentUserEmailVerified();
-        if (!cancelled && emailVerified) {
+        if (!cancelled && emailVerified && !confirmingVerificationRef.current) {
           setEmailVerifiedDetected(true);
           void handleConfirmFirebaseVerification();
         }
@@ -343,6 +507,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     };
   }, [
     approvalGate?.step,
+    selectedChannel,
     deliveryMode,
     emailVerifiedDetected,
     handleConfirmFirebaseVerification,
@@ -378,13 +543,217 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const data = await readJsonResponse<{
         ok?: boolean;
         emailOtpVerified?: boolean;
+        verificationChannel?: VerificationChannel;
+        maskedDestination?: string;
         securityDetails?: RequestSecurityDetails;
       }>(resp, 'Code verification failed');
-      await approvalGate.onOtpVerified(data.securityDetails);
+      await approvalGate.onOtpVerified(data.securityDetails, {
+        verificationChannel: data.verificationChannel || 'email',
+        maskedDestination: data.maskedDestination || otpSentTo || approvalGate.email,
+      });
     } catch (err) {
       setOtpError(err instanceof Error ? err.message : 'Invalid verification code.');
     } finally {
       setOtpVerifying(false);
+    }
+  };
+
+  const handleSendSmsCode = async () => {
+    if (channelSending || channelCooldown > 0) return;
+    setChannelSending(true);
+    setChannelError(null);
+    setChannelInfo(null);
+    try {
+      const session = await startStandaloneSmsVerification(
+        phoneInput,
+        'auth-sms-recaptcha-container'
+      );
+      setSmsSession(session);
+      setChannelMaskedDest(session.maskedPhone);
+      setChannelCode('');
+      startChannelCooldownTimer(DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
+      setChannelInfo(
+        `A 6-digit SMS verification code was sent to ${session.maskedPhone} via Firebase Phone Auth.`
+      );
+    } catch (err) {
+      setChannelError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to send SMS code right now. Switch to Email, Phone Call, or WhatsApp below.'
+      );
+    } finally {
+      setChannelSending(false);
+    }
+  };
+
+  const handleVerifySmsCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!approvalGate || !smsSession || channelVerifying) return;
+    const cleanCode = channelCode.replace(/\D/g, '').slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setChannelError('Enter the exact 6-digit SMS verification code.');
+      return;
+    }
+    setChannelVerifying(true);
+    setChannelError(null);
+    setChannelInfo(null);
+    try {
+      const { freshIdToken } = await confirmStandaloneSmsVerification(smsSession, cleanCode);
+      const clientTimezone =
+        typeof Intl !== 'undefined'
+          ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+          : '';
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (freshIdToken) {
+        headers.Authorization = `Bearer ${freshIdToken}`;
+      }
+      const resp = await authFetch('/api/auth/confirm-firebase-sms-verification', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          displayName: approvalGate.displayName,
+          timezone: clientTimezone,
+        }),
+      });
+      const data = await readJsonResponse<{
+        ok?: boolean;
+        verificationChannel?: VerificationChannel;
+        maskedDestination?: string;
+        securityDetails?: RequestSecurityDetails;
+      }>(resp, 'Unable to confirm SMS verification');
+      await approvalGate.onOtpVerified(data.securityDetails, {
+        verificationChannel: data.verificationChannel || 'sms',
+        maskedDestination: data.maskedDestination || smsSession.maskedPhone,
+      });
+    } catch (err) {
+      setChannelError(err instanceof Error ? err.message : 'SMS verification failed.');
+    } finally {
+      setChannelVerifying(false);
+    }
+  };
+
+  const handleSendSystemChannelOtp = async (channel: 'phone_call' | 'whatsapp') => {
+    if (channelSending || channelCooldown > 0) return;
+    setChannelSending(true);
+    setChannelError(null);
+    setChannelInfo(null);
+    try {
+      const resp = await authFetch('/api/auth/send-verification-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          channel,
+          phoneNumber: phoneInput,
+        }),
+      });
+      if (!resp.ok) {
+        let parsed: { error?: string; retryAfterSec?: number } | null = null;
+        try {
+          parsed = (await resp.json()) as { error?: string; retryAfterSec?: number };
+        } catch {
+          parsed = null;
+        }
+        if (parsed?.retryAfterSec && Number(parsed.retryAfterSec) > 0) {
+          startChannelCooldownTimer(Number(parsed.retryAfterSec));
+        }
+        throw new Error(parsed?.error || `Unable to initiate verification (HTTP ${resp.status})`);
+      }
+
+      const data = await readJsonResponse<{
+        ok?: boolean;
+        channel?: 'phone_call' | 'whatsapp';
+        maskedDestination?: string;
+        cooldownSec?: number;
+        challengeToken?: string;
+        spokenCode?: string;
+        whatsappUrl?: string;
+        whatsappCode?: string;
+      }>(resp, 'Unable to initiate verification');
+
+      setChannelMaskedDest(data.maskedDestination || phoneInput);
+      setChannelChallengeToken(typeof data.challengeToken === 'string' ? data.challengeToken : null);
+      setChannelCode('');
+      startChannelCooldownTimer(Number(data.cooldownSec) || DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
+
+      if (channel === 'phone_call') {
+        const code = typeof data.spokenCode === 'string' ? data.spokenCode : '';
+        setVoiceSpokenCode(code || null);
+        setShowVoiceCodeHint(false);
+        const spoke = code ? speakVerificationCode(code) : false;
+        setChannelInfo(
+          spoke
+            ? `Automated voice call active for ${data.maskedDestination || 'your number'}. Listen to the 6-digit code and enter it below.`
+            : `Voice verification code ready for ${data.maskedDestination || 'your number'}. Tap "Replay Voice Code" or reveal the audio-muted fallback below.`
+        );
+      } else {
+        setWhatsappLaunchUrl(typeof data.whatsappUrl === 'string' ? data.whatsappUrl : null);
+        setWhatsappCodeHint(typeof data.whatsappCode === 'string' ? data.whatsappCode : null);
+        setShowWhatsappCodeHint(false);
+        setChannelInfo(
+          `WhatsApp verification handshake ready for ${data.maskedDestination || 'your WhatsApp number'}. Open WhatsApp below to dispatch your 6-digit code, then enter it here.`
+        );
+      }
+    } catch (err) {
+      setChannelError(
+        err instanceof Error ? err.message : 'Unable to send verification code right now.'
+      );
+    } finally {
+      setChannelSending(false);
+    }
+  };
+
+  const handleVerifySystemChannelOtp = async (
+    e: React.FormEvent,
+    channel: 'phone_call' | 'whatsapp'
+  ) => {
+    e.preventDefault();
+    if (!approvalGate || channelVerifying) return;
+    const cleanCode = channelCode.replace(/\D/g, '').slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setChannelError('Enter the exact 6-digit verification code.');
+      return;
+    }
+    setChannelVerifying(true);
+    setChannelError(null);
+    setChannelInfo(null);
+    try {
+      const clientTimezone =
+        typeof Intl !== 'undefined'
+          ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+          : '';
+      const resp = await authFetch('/api/auth/verify-verification-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          channel,
+          code: cleanCode,
+          displayName: approvalGate.displayName,
+          timezone: clientTimezone,
+          ...(channelChallengeToken ? { challengeToken: channelChallengeToken } : {}),
+          ...(channelMaskedDest ? { maskedDestination: channelMaskedDest } : {}),
+        }),
+      });
+      const data = await readJsonResponse<{
+        ok?: boolean;
+        verificationChannel?: VerificationChannel;
+        maskedDestination?: string;
+        securityDetails?: RequestSecurityDetails;
+      }>(resp, 'Verification code check failed');
+      try {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+        }
+      } catch {
+        // Ignore
+      }
+      await approvalGate.onOtpVerified(data.securityDetails, {
+        verificationChannel: data.verificationChannel || channel,
+        maskedDestination: data.maskedDestination || channelMaskedDest || undefined,
+      });
+    } catch (err) {
+      setChannelError(err instanceof Error ? err.message : 'Invalid verification code.');
+    } finally {
+      setChannelVerifying(false);
     }
   };
 
@@ -530,22 +899,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
               <h1 className="mt-4 text-2xl sm:text-3xl font-display font-bold text-slate-900 dark:text-white tracking-tight">
                 {approvalGate.step === 'email_otp'
-                  ? 'Email 2-Step Verification'
+                  ? '2-Step Verification'
                   : approvalGate.step === 'waiting_approval'
                     ? 'Waiting for Approval'
                     : 'Account Blocked'}
               </h1>
               <p className="mt-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                 {approvalGate.step === 'email_otp'
-                  ? deliveryMode === 'firebase_verified'
-                    ? `Your email (${approvalGate.email}) is verified via Google Authentication. Continue to request one-time workspace approval.`
-                    : deliveryMode === 'firebase_email_link'
-                      ? `Open the verification email sent to ${approvalGate.email} and click the link to redirect directly to the approval portal.`
-                      : deliveryMode === 'checking'
-                        ? `Preparing one-time email verification for ${approvalGate.email}…`
-                        : `Enter the 6-digit code sent to ${otpSentTo || approvalGate.email} to verify your email once.`
+                  ? selectedChannel === 'email'
+                    ? deliveryMode === 'firebase_verified'
+                      ? `Your email (${approvalGate.email}) is verified via Google Authentication. Continue to request one-time workspace approval.`
+                      : deliveryMode === 'firebase_email_link'
+                        ? `Open the verification email sent to ${approvalGate.email} and click the link, or pick SMS, Phone Call, or WhatsApp below.`
+                        : deliveryMode === 'checking'
+                          ? `Preparing one-time verification for ${approvalGate.email}…`
+                          : `Enter the 6-digit code sent to ${otpSentTo || approvalGate.email} to verify once.`
+                    : selectedChannel === 'sms'
+                      ? 'Verify with a 6-digit SMS code delivered via Firebase Phone Auth.'
+                      : selectedChannel === 'phone_call'
+                        ? 'Listen to an automated voice call speaking your 6-digit security code.'
+                        : 'Verify quickly with a 6-digit WhatsApp verification handshake.'
                   : approvalGate.step === 'waiting_approval'
-                    ? 'Your email is verified and security details (device, IP, browser, location, and timestamp) have been sent to the workspace owners.'
+                    ? 'Your identity is verified and security details (device, IP, browser, location, and timestamp) have been sent to the workspace owners.'
                     : 'This account has been blocked and all pending or prior workspace access has been automatically revoked by an owner.'}
               </p>
             </>
@@ -597,10 +972,67 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           )}
         </div>
 
-        {/* One-Time Email 2-Step Verification Card */}
+        {/* One-Time 2-Step Verification Card (4 Optional Channels) */}
         {approvalGate?.step === 'email_otp' && (
           <div className="mt-6 space-y-4">
-            {deliveryMode === 'checking' && (
+            {/* 2x2 Liquid Glass Verification Channel Selector */}
+            <div className="space-y-1.5">
+              <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 text-left px-1">
+                Choose Verification Method
+              </p>
+              <div
+                role="radiogroup"
+                aria-label="2-Step Verification Method"
+                className="grid grid-cols-2 gap-2"
+              >
+                {VERIFICATION_CHANNEL_OPTIONS.map((opt) => {
+                  const active = selectedChannel === opt.id;
+                  const ChannelIcon =
+                    opt.id === 'email'
+                      ? Mail
+                      : opt.id === 'sms'
+                        ? Smartphone
+                        : opt.id === 'phone_call'
+                          ? PhoneCall
+                          : MessageCircle;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-testid={`verify-channel-${opt.id}`}
+                      onClick={() => handleSelectChannel(opt.id)}
+                      className={`rounded-2xl px-3 py-2.5 text-left transition-all border cursor-pointer flex items-center gap-2.5 ${
+                        active
+                          ? 'bg-sky-500/14 dark:bg-sky-400/18 border-sky-500/45 text-slate-900 dark:text-white shadow-sm'
+                          : 'bg-white/55 dark:bg-slate-900/40 border-white/75 dark:border-sky-200/15 text-slate-600 dark:text-slate-300 hover:bg-white/75 dark:hover:bg-slate-900/55'
+                      }`}
+                    >
+                      <span
+                        className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 border ${
+                          active
+                            ? 'bg-sky-600 text-white border-sky-500/40'
+                            : 'bg-slate-900/[0.04] dark:bg-white/[0.06] text-sky-700 dark:text-sky-300 border-slate-900/8 dark:border-white/10'
+                        }`}
+                      >
+                        <ChannelIcon className="w-3.5 h-3.5" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-[11.5px] font-semibold leading-tight truncate">
+                          {opt.label}
+                        </span>
+                        <span className="block text-[9.5px] text-slate-500 dark:text-slate-400 leading-tight truncate mt-0.5">
+                          {opt.id === 'email' ? 'Default' : 'Optional'}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {selectedChannel === 'email' && deliveryMode === 'checking' && (
               <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-5 flex flex-col items-center gap-2.5 text-center">
                 <RefreshCw className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin" />
                 <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
@@ -609,7 +1041,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </div>
             )}
 
-            {deliveryMode === 'firebase_verified' && (
+            {selectedChannel === 'email' && deliveryMode === 'firebase_verified' && (
               <div className="space-y-3">
                 <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 p-4 text-left space-y-1.5">
                   <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
@@ -647,7 +1079,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </div>
             )}
 
-            {deliveryMode === 'firebase_email_link' && (
+            {selectedChannel === 'email' && deliveryMode === 'firebase_email_link' && (
               <div className="space-y-3">
                 <div
                   className={`rounded-2xl p-4 text-left space-y-2.5 border transition-colors ${
@@ -797,7 +1229,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </div>
             )}
 
-            {deliveryMode === 'smtp_otp' && (
+            {selectedChannel === 'email' && deliveryMode === 'smtp_otp' && (
               <>
                 <form onSubmit={handleVerifyOtp} className="space-y-3">
                   <div className="relative">
@@ -855,20 +1287,446 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </>
             )}
 
-            {otpInfo && (
+            {selectedChannel === 'email' && otpInfo && (
               <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200 flex items-start gap-2 leading-relaxed">
                 <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{otpInfo}</span>
               </div>
             )}
 
-            {otpError && (
+            {selectedChannel === 'email' && otpError && (
               <div
                 role="alert"
                 className="rounded-2xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs text-red-700 dark:text-red-300 flex items-start gap-2 leading-relaxed"
               >
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{otpError}</span>
+              </div>
+            )}
+
+            {/* CHANNEL 2: SMS Verification (Firebase Phone Auth — Zero New Secrets) */}
+            {selectedChannel === 'sms' && (
+              <div className="space-y-3">
+                <div id="auth-sms-recaptcha-container" className="hidden" />
+                <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-4 text-left space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-sky-700 dark:text-sky-300">
+                      <Smartphone className="w-4 h-4 shrink-0" />
+                      <span>SMS 6-Digit Verification</span>
+                    </div>
+                    {channelCooldown > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25">
+                        <Clock className="w-3 h-3" />
+                        {formatCountdownTimer(channelCooldown)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    <input
+                      type="tel"
+                      value={phoneInput}
+                      onChange={(e) => setPhoneInput(e.target.value)}
+                      placeholder="+94 77 123 4567"
+                      aria-label="Mobile number with country code"
+                      className="liquid-input w-full px-3.5 py-2.5 rounded-2xl text-sm font-mono-num"
+                    />
+                    <button
+                      type="button"
+                      disabled={channelSending || channelCooldown > 0 || !phoneInput.trim()}
+                      onClick={() => void handleSendSmsCode()}
+                      className="liquid-btn-primary w-full h-10 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      <span>
+                        {channelSending
+                          ? 'Sending SMS…'
+                          : channelCooldown > 0
+                            ? `Resend SMS (${formatCountdownTimer(channelCooldown)})`
+                            : smsSession
+                              ? 'Resend 6-Digit SMS Code'
+                              : 'Send 6-Digit SMS Code'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {smsSession && (
+                  <form onSubmit={handleVerifySmsCode} className="space-y-2.5">
+                    <div className="relative">
+                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        value={channelCode}
+                        onChange={(e) => setChannelCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="Enter 6-digit SMS code"
+                        aria-label="6-Digit SMS Verification Code"
+                        className="liquid-input w-full pl-10 pr-4 py-3 rounded-2xl text-center text-lg font-mono-num font-bold tracking-[0.32em]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={channelVerifying || channelCode.length !== 6}
+                      className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      {channelVerifying ? 'Verifying SMS Code…' : 'Verify SMS Code & Continue'}
+                    </button>
+                  </form>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectChannel('email')}
+                    className="liquid-btn-ghost flex-1 h-10 px-3 rounded-2xl text-xs font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
+                  >
+                    Switch to Email Verification
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void approvalGate.onSignOut()}
+                    className="liquid-btn-ghost h-10 px-3.5 rounded-2xl text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* CHANNEL 3: Automated Phone Call Verification (System Voice Playback — Zero New Secrets) */}
+            {selectedChannel === 'phone_call' && (
+              <div className="space-y-3">
+                <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-4 text-left space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-sky-700 dark:text-sky-300">
+                      <PhoneCall className="w-4 h-4 shrink-0" />
+                      <span>Automated Voice Call Verification</span>
+                    </div>
+                    {channelCooldown > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25">
+                        <Clock className="w-3 h-3" />
+                        {formatCountdownTimer(channelCooldown)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Enter your phone number to start an automated voice call that clearly speaks
+                    your one-time 6-digit security code twice.
+                  </p>
+                  <div className="space-y-2">
+                    <input
+                      type="tel"
+                      value={phoneInput}
+                      onChange={(e) => setPhoneInput(e.target.value)}
+                      placeholder="+94 77 123 4567"
+                      aria-label="Phone number for voice call verification"
+                      className="liquid-input w-full px-3.5 py-2.5 rounded-2xl text-sm font-mono-num"
+                    />
+                    <button
+                      type="button"
+                      disabled={channelSending || channelCooldown > 0 || !phoneInput.trim()}
+                      onClick={() => void handleSendSystemChannelOtp('phone_call')}
+                      className="liquid-btn-primary w-full h-10 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
+                    >
+                      <PhoneCall className="w-3.5 h-3.5" />
+                      <span>
+                        {channelSending
+                          ? 'Connecting Voice Call…'
+                          : channelCooldown > 0
+                            ? `Call Again in ${formatCountdownTimer(channelCooldown)}`
+                            : voiceSpokenCode
+                              ? 'Request New Voice Code'
+                              : 'Call & Speak 6-Digit Code'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {channelCooldown > 0 && (
+                    <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-sky-600 dark:bg-sky-400 transition-[width] duration-1000 ease-linear"
+                        style={{
+                          width: `${Math.max(
+                            2,
+                            Math.min(
+                              100,
+                              Math.round((channelCooldown / Math.max(1, channelCooldownTotal)) * 100)
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  {voiceSpokenCode && (
+                    <div className="rounded-xl bg-sky-500/10 border border-sky-500/20 p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-sky-800 dark:text-sky-200">
+                          <Volume2 className={`w-3.5 h-3.5 ${voiceSpeaking ? 'animate-pulse' : ''}`} />
+                          {voiceSpeaking ? 'Speaking 6-digit code…' : 'Voice code ready'}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => speakVerificationCode(voiceSpokenCode)}
+                            className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-semibold text-sky-700 dark:text-sky-300 flex items-center gap-1 cursor-pointer"
+                          >
+                            <Volume2 className="w-3 h-3" />
+                            <span>Replay Voice Code</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowVoiceCodeHint((v) => !v)}
+                            className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1 cursor-pointer"
+                            title="Accessible visual fallback if device audio is muted"
+                          >
+                            {showVoiceCodeHint ? (
+                              <EyeOff className="w-3 h-3" />
+                            ) : (
+                              <Eye className="w-3 h-3" />
+                            )}
+                            <span>{showVoiceCodeHint ? 'Hide' : 'Audio Muted?'}</span>
+                          </button>
+                        </div>
+                      </div>
+                      {showVoiceCodeHint && (
+                        <div className="rounded-xl bg-white/75 dark:bg-slate-950/55 border border-sky-500/20 px-3 py-2 text-center">
+                          <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                            Spoken Code Transcript
+                          </span>
+                          <span className="text-base font-mono-num font-bold tracking-[0.28em] text-slate-900 dark:text-white">
+                            {voiceSpokenCode}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {channelChallengeToken && (
+                  <form
+                    onSubmit={(e) => void handleVerifySystemChannelOtp(e, 'phone_call')}
+                    className="space-y-2.5"
+                  >
+                    <div className="relative">
+                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        value={channelCode}
+                        onChange={(e) => setChannelCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="Enter spoken 6-digit code"
+                        aria-label="6-Digit Phone Call Verification Code"
+                        className="liquid-input w-full pl-10 pr-4 py-3 rounded-2xl text-center text-lg font-mono-num font-bold tracking-[0.32em]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={channelVerifying || channelCode.length !== 6}
+                      className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      {channelVerifying ? 'Verifying Voice Code…' : 'Verify Voice Code & Continue'}
+                    </button>
+                  </form>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectChannel('email')}
+                    className="liquid-btn-ghost flex-1 h-10 px-3 rounded-2xl text-xs font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
+                  >
+                    Switch to Email Verification
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void approvalGate.onSignOut()}
+                    className="liquid-btn-ghost h-10 px-3.5 rounded-2xl text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* CHANNEL 4: WhatsApp Verification (System Handshake — Zero New Secrets) */}
+            {selectedChannel === 'whatsapp' && (
+              <div className="space-y-3">
+                <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-4 text-left space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                      <MessageCircle className="w-4 h-4 shrink-0" />
+                      <span>WhatsApp 6-Digit Verification</span>
+                    </div>
+                    {channelCooldown > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25">
+                        <Clock className="w-3 h-3" />
+                        {formatCountdownTimer(channelCooldown)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Enter your WhatsApp number with country code to generate a secure 6-digit
+                    WhatsApp verification code.
+                  </p>
+                  <div className="space-y-2">
+                    <input
+                      type="tel"
+                      value={phoneInput}
+                      onChange={(e) => setPhoneInput(e.target.value)}
+                      placeholder="+94 77 123 4567"
+                      aria-label="WhatsApp number with country code"
+                      className="liquid-input w-full px-3.5 py-2.5 rounded-2xl text-sm font-mono-num"
+                    />
+                    <button
+                      type="button"
+                      disabled={channelSending || channelCooldown > 0 || !phoneInput.trim()}
+                      onClick={() => void handleSendSystemChannelOtp('whatsapp')}
+                      className="liquid-btn-primary w-full h-10 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>
+                        {channelSending
+                          ? 'Preparing WhatsApp Code…'
+                          : channelCooldown > 0
+                            ? `Resend in ${formatCountdownTimer(channelCooldown)}`
+                            : whatsappLaunchUrl
+                              ? 'Generate Fresh WhatsApp Code'
+                              : 'Send WhatsApp Code'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {channelCooldown > 0 && (
+                    <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-emerald-600 dark:bg-emerald-400 transition-[width] duration-1000 ease-linear"
+                        style={{
+                          width: `${Math.max(
+                            2,
+                            Math.min(
+                              100,
+                              Math.round((channelCooldown / Math.max(1, channelCooldownTotal)) * 100)
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  {whatsappLaunchUrl && (
+                    <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <a
+                          href={whatsappLaunchUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="liquid-btn-ghost px-3 py-1.5 rounded-full text-[11.5px] font-semibold text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 inline-flex items-center gap-1.5"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Open WhatsApp Handshake</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                        {whatsappCodeHint && (
+                          <button
+                            type="button"
+                            onClick={() => setShowWhatsappCodeHint((v) => !v)}
+                            className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1 cursor-pointer"
+                          >
+                            {showWhatsappCodeHint ? (
+                              <EyeOff className="w-3 h-3" />
+                            ) : (
+                              <Eye className="w-3 h-3" />
+                            )}
+                            <span>{showWhatsappCodeHint ? 'Hide Code' : 'View Code'}</span>
+                          </button>
+                        )}
+                      </div>
+                      {showWhatsappCodeHint && whatsappCodeHint && (
+                        <div className="rounded-xl bg-white/75 dark:bg-slate-950/55 border border-emerald-500/20 px-3 py-2 text-center">
+                          <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                            WhatsApp Verification Code
+                          </span>
+                          <span className="text-base font-mono-num font-bold tracking-[0.28em] text-slate-900 dark:text-white">
+                            {whatsappCodeHint}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {channelChallengeToken && (
+                  <form
+                    onSubmit={(e) => void handleVerifySystemChannelOtp(e, 'whatsapp')}
+                    className="space-y-2.5"
+                  >
+                    <div className="relative">
+                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        value={channelCode}
+                        onChange={(e) => setChannelCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="Enter 6-digit WhatsApp code"
+                        aria-label="6-Digit WhatsApp Verification Code"
+                        className="liquid-input w-full pl-10 pr-4 py-3 rounded-2xl text-center text-lg font-mono-num font-bold tracking-[0.32em]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={channelVerifying || channelCode.length !== 6}
+                      className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      {channelVerifying
+                        ? 'Verifying WhatsApp Code…'
+                        : 'Verify WhatsApp Code & Continue'}
+                    </button>
+                  </form>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectChannel('email')}
+                    className="liquid-btn-ghost flex-1 h-10 px-3 rounded-2xl text-xs font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
+                  >
+                    Switch to Email Verification
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void approvalGate.onSignOut()}
+                    className="liquid-btn-ghost h-10 px-3.5 rounded-2xl text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {selectedChannel !== 'email' && channelInfo && (
+              <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200 flex items-start gap-2 leading-relaxed">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{channelInfo}</span>
+              </div>
+            )}
+
+            {selectedChannel !== 'email' && channelError && (
+              <div
+                role="alert"
+                className="rounded-2xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs text-red-700 dark:text-red-300 flex items-start gap-2 leading-relaxed"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{channelError}</span>
               </div>
             )}
           </div>
@@ -889,9 +1747,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   {approvalGate.email}
                 </span>
                 {approvalGate.step === 'waiting_approval' ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 shrink-0">
+                  <span
+                    title={
+                      formatVerificationChannelBadge(
+                        approvalGate.verificationChannel,
+                        approvalGate.maskedDestination
+                      ).detail || undefined
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 shrink-0"
+                  >
                     <CheckCircle2 className="w-3 h-3" />
-                    Email Verified
+                    {
+                      formatVerificationChannelBadge(
+                        approvalGate.verificationChannel,
+                        approvalGate.maskedDestination
+                      ).label
+                    }
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-red-500/15 text-red-700 dark:text-red-300 border border-red-500/25 shrink-0">

@@ -18,9 +18,14 @@ import {
   UserCheck,
   UserMinus,
   Trash2,
+  Mail,
+  Smartphone,
+  PhoneCall,
+  MessageCircle,
 } from 'lucide-react';
 import {
   canDemoteOwnerRole,
+  formatVerificationChannelBadge,
   type AccessRequestRecord,
   type ApprovalRole,
   type ApprovedUserRecord,
@@ -248,10 +253,32 @@ export const AccessApprovalModal: React.FC<AccessApprovalModalProps> = ({
                                 <span className="text-sm font-display font-bold text-slate-900 dark:text-white truncate">
                                   {req.displayName}
                                 </span>
-                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  Email Verified
-                                </span>
+                                {(() => {
+                                  const badge = formatVerificationChannelBadge(
+                                    req.verificationChannel,
+                                    req.maskedDestination
+                                  );
+                                  const ChannelIcon =
+                                    req.verificationChannel === 'sms'
+                                      ? Smartphone
+                                      : req.verificationChannel === 'phone_call'
+                                        ? PhoneCall
+                                        : req.verificationChannel === 'whatsapp'
+                                          ? MessageCircle
+                                          : Mail;
+                                  return (
+                                    <span
+                                      title={badge.detail ? `Verified destination: ${badge.detail}` : undefined}
+                                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20"
+                                    >
+                                      <ChannelIcon className="w-3 h-3" />
+                                      <span>{badge.label}</span>
+                                      {badge.detail && req.verificationChannel && req.verificationChannel !== 'email' && (
+                                        <span className="font-mono-num opacity-80">· {badge.detail}</span>
+                                      )}
+                                    </span>
+                                  );
+                                })()}
                                 {isFocused && (
                                   <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-sky-500/15 text-sky-800 dark:text-sky-200 border border-sky-500/25">
                                     Opened via Security Alert Link

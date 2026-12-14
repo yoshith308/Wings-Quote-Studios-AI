@@ -149,7 +149,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'email', 'displayName', 'status', 'emailOtpVerified',
-          'requestedAt', 'reviewedBy', 'reviewedAt', 'blocked', 'declineReason', 'securityDetails'
+          'requestedAt', 'reviewedBy', 'reviewedAt', 'blocked', 'declineReason',
+          'verificationChannel', 'maskedDestination', 'securityDetails'
         ])
         && data.uid == userId
         && isValidId(userId)
@@ -163,6 +164,8 @@ service cloud.firestore {
         && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
         && isOptionalBool(data, 'blocked')
         && isOptionalString(data, 'declineReason', 240)
+        && (!('verificationChannel' in data) || data.verificationChannel in ['email', 'sms', 'phone_call', 'whatsapp'])
+        && isOptionalString(data, 'maskedDestination', 120)
         && isValidSecurityDetails(data);
     }
 
@@ -591,7 +594,8 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'email', 'displayName', 'status', 'emailOtpVerified', 'requestedAt',
-          'reviewedBy', 'reviewedAt', 'blocked', 'declineReason', 'securityDetails'
+          'reviewedBy', 'reviewedAt', 'blocked', 'declineReason',
+          'verificationChannel', 'maskedDestination', 'securityDetails'
         ])
         && (
           (

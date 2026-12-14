@@ -25,6 +25,20 @@ export const LIQUID_BUTTON_SPRING = {
   damping: 28,
 };
 
+export const LIQUID_CARD_ELEVATION_SPRING = {
+  type: 'spring' as const,
+  stiffness: 420,
+  damping: 26,
+  mass: 0.78,
+};
+
+export const LIQUID_CARD_HOVER_ELEVATION = {
+  y: -5,
+  scale: 1.008,
+  boxShadow:
+    '0 22px 44px -14px rgba(15, 23, 42, 0.16), 0 8px 20px -8px rgba(2, 132, 199, 0.14)',
+};
+
 export const LIQUID_BACKDROP_VARIANTS = {
   hidden: { opacity: 0 },
   visible: {

@@ -1,5 +1,10 @@
 import crypto from 'crypto';
-import { parseUserAgentSummary } from '../src/utils/accessApproval.js';
+import {
+  formatVerificationChannelBadge,
+  isValidVerificationChannel,
+  parseUserAgentSummary,
+  type VerificationChannel,
+} from '../src/utils/accessApproval.js';
 
 export const EMAIL_OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
 export const EMAIL_OTP_RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
@@ -66,6 +71,11 @@ export function verifyEmailOtpHash(
 
 export class EmailOtpStore {
   private readonly records = new Map<string, StoredEmailOtpRecord>();
+  private readonly consumedTokenDigests = new Map<string, number>();
+  private readonly statelessFailureWindows = new Map<
+    string,
+    { count: number; resetAt: number }
+  >();
 
   public issue(
     uid: string,
@@ -118,6 +128,23 @@ export class EmailOtpStore {
 
   public revoke(uid: string): void {
     this.records.delete(uid);
+    this.statelessFailureWindows.delete(uid);
+  }
+
+  public revokeAllForUid(uid: string): void {
+    const cleanUid = String(uid || '').trim();
+    if (!cleanUid) return;
+    const keys = [
+      cleanUid,
+      `${cleanUid}:email`,
+      `${cleanUid}:sms`,
+      `${cleanUid}:phone_call`,
+      `${cleanUid}:whatsapp`,
+    ];
+    for (const k of keys) {
+      this.records.delete(k);
+      this.statelessFailureWindows.delete(k);
+    }
   }
 
   public verify(uid: string, candidateCode: string, nowMs = Date.now()): VerifyOtpResult {
@@ -186,6 +213,94 @@ export class EmailOtpStore {
     };
   }
 
+  public verifyChallengeTokenFallback(params: {
+    token: string;
+    uid: string;
+    email: string;
+    candidateCode: string;
+    secret: string;
+    expectedChannel?: VerificationChannel;
+    nowMs?: number;
+  }): VerifyOtpResult {
+    const nowMs = params.nowMs ?? Date.now();
+    this.pruneStatelessGuards(nowMs);
+
+    const normalizedUid = String(params.uid || '').trim();
+    const channelScope = params.expectedChannel || 'email';
+    const failKey = `${normalizedUid}:${channelScope}`;
+    const rawToken = String(params.token || '').trim();
+    if (!rawToken) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'No active verification code found. Please send a new 6-digit code.',
+      };
+    }
+
+    const tokenDigest = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const consumedUntil = this.consumedTokenDigests.get(tokenDigest);
+    if (typeof consumedUntil === 'number' && consumedUntil > nowMs) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'This verification code has already been used. Please request a fresh 6-digit code.',
+      };
+    }
+
+    const failWindow = this.statelessFailureWindows.get(failKey);
+    if (failWindow && failWindow.resetAt > nowMs && failWindow.count >= EMAIL_OTP_MAX_ATTEMPTS) {
+      return {
+        ok: false,
+        status: 429,
+        remainingAttempts: 0,
+        error: 'Too many incorrect verification attempts. Please request a new 6-digit code.',
+      };
+    }
+
+    const result = verifyOtpChallengeToken({ ...params, nowMs });
+    if (!result.ok) {
+      const current =
+        failWindow && failWindow.resetAt > nowMs
+          ? failWindow
+          : { count: 0, resetAt: nowMs + EMAIL_OTP_TTL_MS };
+      current.count += 1;
+      this.statelessFailureWindows.set(failKey, current);
+      const remaining = Math.max(0, EMAIL_OTP_MAX_ATTEMPTS - current.count);
+      if (remaining === 0) {
+        return {
+          ok: false,
+          status: 429,
+          remainingAttempts: 0,
+          error: 'Too many incorrect verification attempts. Please request a new 6-digit code.',
+        };
+      }
+      return {
+        ...result,
+        remainingAttempts: remaining,
+      };
+    }
+
+    // Extract expiry from verified token payload so the digest stays blocked at least until token expiry
+    let tokenExp = nowMs + EMAIL_OTP_TTL_MS;
+    try {
+      const dotIdx = rawToken.indexOf('.');
+      if (dotIdx > 0) {
+        const parsed = JSON.parse(
+          Buffer.from(rawToken.slice(0, dotIdx), 'base64url').toString('utf8')
+        ) as { exp?: unknown };
+        if (typeof parsed.exp === 'number' && Number.isFinite(parsed.exp)) {
+          tokenExp = Math.max(nowMs + 60_000, Math.min(parsed.exp, nowMs + EMAIL_OTP_TTL_MS * 2));
+        }
+      }
+    } catch {
+      // Fallback to default TTL window
+    }
+
+    this.consumedTokenDigests.set(tokenDigest, tokenExp);
+    this.statelessFailureWindows.delete(failKey);
+    return result;
+  }
+
   public getRecordForDebug(uid: string): StoredEmailOtpRecord | undefined {
     return this.records.get(uid);
   }
@@ -198,6 +313,23 @@ export class EmailOtpStore {
       }
     }
   }
+
+  private pruneStatelessGuards(nowMs: number): void {
+    if (this.consumedTokenDigests.size >= 250) {
+      for (const [digest, exp] of this.consumedTokenDigests.entries()) {
+        if (exp <= nowMs) {
+          this.consumedTokenDigests.delete(digest);
+        }
+      }
+    }
+    if (this.statelessFailureWindows.size >= 250) {
+      for (const [uid, entry] of this.statelessFailureWindows.entries()) {
+        if (entry.resetAt <= nowMs) {
+          this.statelessFailureWindows.delete(uid);
+        }
+      }
+    }
+  }
 }
 
 export interface OtpChallengeTokenPayload {
@@ -206,6 +338,8 @@ export interface OtpChallengeTokenPayload {
   codeHash: string;
   salt: string;
   exp: number;
+  channel?: VerificationChannel;
+  maskedDestination?: string;
 }
 
 function signOtpTokenPayload(encodedPayload: string, secret: string): string {
@@ -217,7 +351,8 @@ function signOtpTokenPayload(encodedPayload: string, secret: string): string {
 
 /**
  * Creates a stateless HMAC-SHA256 signed OTP challenge token containing ONLY the salted SHA-256 hash
- * (never the plaintext 6-digit code) so verification succeeds cleanly across Vercel serverless cold starts.
+ * (never the plaintext 6-digit code) bound to UID, email, and verification channel so verification
+ * succeeds cleanly across Vercel serverless cold starts and cannot be replayed across channels.
  */
 export function createOtpChallengeToken(params: {
   uid: string;
@@ -226,6 +361,8 @@ export function createOtpChallengeToken(params: {
   salt: string;
   expiresAt: number;
   secret: string;
+  channel?: VerificationChannel;
+  maskedDestination?: string;
 }): string {
   const payload: OtpChallengeTokenPayload = {
     uid: String(params.uid || '').trim(),
@@ -233,6 +370,10 @@ export function createOtpChallengeToken(params: {
     codeHash: String(params.codeHash || '').trim(),
     salt: String(params.salt || '').trim(),
     exp: Number(params.expiresAt) || 0,
+    ...(params.channel ? { channel: params.channel } : {}),
+    ...(params.maskedDestination
+      ? { maskedDestination: String(params.maskedDestination).trim().slice(0, 120) }
+      : {}),
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = signOtpTokenPayload(encoded, params.secret);
@@ -249,6 +390,7 @@ export function verifyOtpChallengeToken(params: {
   email: string;
   candidateCode: string;
   secret: string;
+  expectedChannel?: VerificationChannel;
   nowMs?: number;
 }): VerifyOtpResult {
   const nowMs = params.nowMs ?? Date.now();
@@ -301,6 +443,19 @@ export function verifyOtpChallengeToken(params: {
     };
   }
 
+  const tokenChannel: VerificationChannel = isValidVerificationChannel(payload.channel)
+    ? payload.channel
+    : 'email';
+  const expectedChannel: VerificationChannel = params.expectedChannel || 'email';
+  if (tokenChannel !== expectedChannel) {
+    return {
+      ok: false,
+      status: 403,
+      error:
+        'Verification code was issued for a different verification channel. Please request a fresh 6-digit code.',
+    };
+  }
+
   if (typeof payload.exp !== 'number' || payload.exp <= nowMs) {
     return {
       ok: false,
@@ -314,19 +469,28 @@ export function verifyOtpChallengeToken(params: {
     return {
       ok: false,
       status: 400,
-      error: 'Please enter the exact 6-digit verification code sent to your email.',
+      error: 'Please enter the exact 6-digit verification code.',
     };
   }
 
-  if (
-    !payload.codeHash ||
-    !payload.salt ||
-    !verifyEmailOtpHash(normalizedUid, normalizedCode, payload.codeHash, payload.salt)
-  ) {
+  const hashScopeKey =
+    tokenChannel === 'email' && !payload.channel
+      ? normalizedUid
+      : payload.channel && payload.channel !== 'email'
+        ? `${normalizedUid}:${tokenChannel}`
+        : normalizedUid;
+
+  const hashMatches =
+    Boolean(payload.codeHash && payload.salt) &&
+    (verifyEmailOtpHash(hashScopeKey, normalizedCode, payload.codeHash!, payload.salt!) ||
+      (hashScopeKey !== normalizedUid &&
+        verifyEmailOtpHash(normalizedUid, normalizedCode, payload.codeHash!, payload.salt!)));
+
+  if (!hashMatches) {
     return {
       ok: false,
       status: 400,
-      error: 'Incorrect verification code. Please double-check the 6-digit code in your email.',
+      error: 'Incorrect verification code. Please double-check the 6-digit code and try again.',
     };
   }
 
@@ -468,6 +632,8 @@ export function buildOwnerApprovalAlertMessage(params: {
   requesterEmail: string;
   appUrl?: string;
   appName?: string;
+  verificationChannel?: VerificationChannel;
+  maskedDestination?: string;
   securityDetails?: {
     ipAddress: string;
     browser: string;
@@ -495,13 +661,21 @@ export function buildOwnerApprovalAlertMessage(params: {
   const ipLabel = sec?.ipAddress || 'Unavailable';
   const locationLabel = sec?.location || 'Unknown location';
   const timestampLabel = sec?.verifiedAt || new Date().toISOString();
+  const channelBadge = formatVerificationChannelBadge(
+    params.verificationChannel,
+    params.maskedDestination
+  );
+  const channelText = channelBadge.detail
+    ? `${channelBadge.label} (${channelBadge.detail})`
+    : channelBadge.label;
 
   const subject = `[${appName}] Security Approval Needed: ${params.requesterEmail}`;
   const text = [
-    `A new user verified their email address and is awaiting one-time owner approval in ${appName}.`,
+    `A new user completed 2-step verification (${channelText}) and is awaiting one-time owner approval in ${appName}.`,
     '',
     `Name: ${params.requesterName || 'New User'}`,
     `Email: ${params.requesterEmail}`,
+    `Verification Channel: ${channelText}`,
     `Device: ${deviceLabel}`,
     `Browser: ${browserLabel}`,
     `IP Address: ${ipLabel}`,
@@ -517,9 +691,10 @@ export function buildOwnerApprovalAlertMessage(params: {
     <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:560px;margin:0 auto;padding:28px 24px;background:#f8fafc;color:#0f172a;border-radius:18px;border:1px solid #e2e8f0;">
       <p style="margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#0284c7;">${safeApp} · Multi-Owner Access Control</p>
       <h1 style="margin:0 0 12px;font-size:20px;font-weight:700;color:#0f172a;">New Sign-In Approval Request</h1>
-      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#334155;">A new account passed email verification and is waiting for an approved owner to grant or decline access:</p>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#334155;">A new account passed 2-step verification and is waiting for an approved owner to grant or decline access:</p>
       <div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:14px;padding:16px;margin:0 0 18px;font-size:13px;line-height:1.75;">
         <div><strong>Account:</strong> ${safeName} (${safeEmail})</div>
+        <div><strong>Verification Method:</strong> ${escapeHtml(channelText)}</div>
         <div><strong>Device:</strong> ${escapeHtml(deviceLabel)}</div>
         <div><strong>Browser:</strong> ${escapeHtml(browserLabel)}</div>
         <div><strong>IP Address:</strong> <span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${escapeHtml(ipLabel)}</span></div>

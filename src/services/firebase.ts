@@ -20,7 +20,10 @@ import {
   PhoneAuthProvider,
   PhoneMultiFactorGenerator,
   RecaptchaVerifier,
+  linkWithPhoneNumber,
+  updatePhoneNumber,
   getMultiFactorResolver,
+  type ConfirmationResult,
   type MultiFactorError,
   type MultiFactorInfo,
   type MultiFactorResolver,
@@ -104,36 +107,48 @@ export const firebaseConfigStatus = validateFirebaseConfig();
 
 const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 
+function canUseIndexedDbSafely(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return Boolean(window.indexedDB);
+  } catch {
+    return false;
+  }
+}
+
 function createResilientFirestore(): Firestore {
   const databaseId = firebaseConfig.firestoreDatabaseId;
   // Force HTTPS long-polling so proxied/sandboxed/iframe networks never stall on
   // buffered WebChannel streams for 10 seconds and drop into offline mode.
-  try {
-    return initializeFirestore(
-      app,
-      {
-        experimentalForceLongPolling: true,
-        ignoreUndefinedProperties: true,
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
-      },
-      databaseId
-    );
-  } catch {
+  if (canUseIndexedDbSafely()) {
     try {
       return initializeFirestore(
         app,
         {
           experimentalForceLongPolling: true,
           ignoreUndefinedProperties: true,
-          localCache: memoryLocalCache(),
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
         },
         databaseId
       );
     } catch {
-      return getFirestore(app, databaseId);
+      // Fall back cleanly to in-memory cache when persistent IndexedDB is blocked in iframes
     }
+  }
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        ignoreUndefinedProperties: true,
+        localCache: memoryLocalCache(),
+      },
+      databaseId
+    );
+  } catch {
+    return getFirestore(app, databaseId);
   }
 }
 
@@ -1017,6 +1032,153 @@ export async function verifyFirebaseEmailActionCode(oobCode: string): Promise<{
       );
     }
     throw new FirebaseAuthActionError(formatFirebaseAuthError(error, 'auth'), code);
+  }
+}
+
+export interface StandaloneSmsSession {
+  mode: 'link' | 'update';
+  phoneNumber: string;
+  maskedPhone: string;
+  confirmationResult?: ConfirmationResult;
+  verificationId?: string;
+}
+
+/**
+ * Starts Step 1 SMS 2-Step Verification using the existing Firebase project config (zero new secrets).
+ * Uses invisible reCAPTCHA + Firebase Phone Auth (`linkWithPhoneNumber`, or `PhoneAuthProvider.verifyPhoneNumber`
+ * if a phone number is already linked to the account).
+ */
+export async function startStandaloneSmsVerification(
+  rawPhoneNumber: string,
+  recaptchaContainerId: string
+): Promise<StandaloneSmsSession> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in before verifying your mobile number.');
+  }
+  const normalizedPhone = normalizeInternationalPhone(rawPhoneNumber);
+  const validationError = validateInternationalPhone(normalizedPhone);
+  if (validationError) {
+    throw new Error(validationError);
+  }
+
+  clearMfaRecaptcha();
+  const verifier = createInvisibleRecaptchaVerifier(recaptchaContainerId);
+  try {
+    await verifier.render();
+    const alreadyHasPhone = Boolean(user.phoneNumber);
+    if (!alreadyHasPhone) {
+      const confirmationResult = await linkWithPhoneNumber(user, normalizedPhone, verifier);
+      return {
+        mode: 'link',
+        phoneNumber: normalizedPhone,
+        maskedPhone: maskPhoneNumber(normalizedPhone),
+        confirmationResult,
+      };
+    }
+    const provider = new PhoneAuthProvider(auth);
+    const verificationId = await provider.verifyPhoneNumber(normalizedPhone, verifier);
+    return {
+      mode: 'update',
+      phoneNumber: normalizedPhone,
+      maskedPhone: maskPhoneNumber(normalizedPhone),
+      verificationId,
+    };
+  } catch (error) {
+    clearMfaRecaptcha();
+    const code = getFirebaseErrorCode(error);
+    if (code === 'auth/provider-already-linked') {
+      const retryVerifier = createInvisibleRecaptchaVerifier(recaptchaContainerId);
+      try {
+        await retryVerifier.render();
+        const provider = new PhoneAuthProvider(auth);
+        const verificationId = await provider.verifyPhoneNumber(normalizedPhone, retryVerifier);
+        return {
+          mode: 'update',
+          phoneNumber: normalizedPhone,
+          maskedPhone: maskPhoneNumber(normalizedPhone),
+          verificationId,
+        };
+      } catch (retryErr) {
+        clearMfaRecaptcha();
+        throw new FirebaseAuthActionError(
+          formatFirebaseAuthError(retryErr, 'mfa'),
+          getFirebaseErrorCode(retryErr)
+        );
+      }
+    }
+    if (code === 'auth/operation-not-allowed') {
+      throw new FirebaseAuthActionError(
+        'SMS Phone Sign-In is not enabled in Firebase Console yet. Switch to Email, Phone Call, or WhatsApp verification below, or enable Phone sign-in in Firebase Console.',
+        code
+      );
+    }
+    if (code === 'auth/credential-already-in-use' || code === 'auth/account-exists-with-different-credential') {
+      throw new FirebaseAuthActionError(
+        'This phone number is already linked to another account. Use a different mobile number or switch to Email, Phone Call, or WhatsApp verification.',
+        code
+      );
+    }
+    if (code === 'auth/unauthorized-domain' || code === 'auth/captcha-check-failed') {
+      throw new FirebaseAuthActionError(
+        'Firebase SMS reCAPTCHA is not authorized on this preview domain yet. Use Email, Phone Call, or WhatsApp verification instead.',
+        code
+      );
+    }
+    throw new FirebaseAuthActionError(formatFirebaseAuthError(error, 'mfa'), code);
+  }
+}
+
+/**
+ * Confirms the 6-digit SMS verification code and refreshes the Firebase ID token so the backend
+ * sees the verified `phoneNumber` authoritatively on Firebase `accounts:lookup`.
+ */
+export async function confirmStandaloneSmsVerification(
+  session: StandaloneSmsSession,
+  rawCode: string
+): Promise<{ phoneNumber: string; freshIdToken: string | null }> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Session expired. Please sign in again.');
+  }
+  const cleanCode = sanitizeSmsOtpCode(rawCode);
+  const codeError = validateSmsOtpCode(cleanCode);
+  if (codeError) {
+    throw new Error(codeError);
+  }
+
+  try {
+    if (session.mode === 'link' && session.confirmationResult) {
+      await session.confirmationResult.confirm(cleanCode);
+    } else if (session.verificationId) {
+      const cred = PhoneAuthProvider.credential(session.verificationId, cleanCode);
+      await updatePhoneNumber(user, cred);
+    } else {
+      throw new Error('SMS verification session expired. Please request a fresh SMS code.');
+    }
+    clearMfaRecaptcha();
+    await user.reload().catch(() => {});
+    const freshUser = auth.currentUser || user;
+    const freshIdToken = await freshUser.getIdToken(true).catch(() => null);
+    return {
+      phoneNumber: freshUser.phoneNumber || session.phoneNumber,
+      freshIdToken,
+    };
+  } catch (error) {
+    const code = getFirebaseErrorCode(error);
+    if (code === 'auth/invalid-verification-code') {
+      throw new FirebaseAuthActionError(
+        'Incorrect 6-digit SMS code. Check your messages and try again.',
+        code
+      );
+    }
+    if (code === 'auth/code-expired' || code === 'auth/session-expired') {
+      throw new FirebaseAuthActionError(
+        'This SMS code has expired. Request a new 6-digit SMS code.',
+        code
+      );
+    }
+    throw new FirebaseAuthActionError(formatFirebaseAuthError(error, 'mfa'), code);
   }
 }
 

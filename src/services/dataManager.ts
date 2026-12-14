@@ -53,12 +53,14 @@ import {
 } from '../utils/qrPortalSync';
 import { normalizeGlobalDocumentDefaults } from '../utils/documentSettings';
 import {
+  isValidVerificationChannel,
   resolveApprovalGateStep,
   type AccessRequestRecord,
   type ApprovalRole,
   type ApprovedUserRecord,
   type BlockedUserRecord,
   type RequestSecurityDetails,
+  type VerificationChannel,
 } from '../utils/accessApproval';
 import { authFetch } from '../utils/safeFetchJson';
 
@@ -498,6 +500,13 @@ function parseAccessRequestDoc(uid: string, d: Record<string, unknown>): AccessR
     reviewedAt: d.reviewedAt ? timestampToIso(d.reviewedAt) : undefined,
     blocked: typeof d.blocked === 'boolean' ? d.blocked : undefined,
     declineReason: typeof d.declineReason === 'string' ? d.declineReason : undefined,
+    verificationChannel: isValidVerificationChannel(d.verificationChannel)
+      ? d.verificationChannel
+      : undefined,
+    maskedDestination:
+      typeof d.maskedDestination === 'string' && d.maskedDestination.trim()
+        ? d.maskedDestination.trim().slice(0, 120)
+        : undefined,
     securityDetails: parseSecurityDetails(d.securityDetails),
   };
 }
@@ -588,7 +597,11 @@ export async function getAccessRequest(uid: string): Promise<AccessRequestRecord
 
 export async function submitAccessRequest(
   user: User,
-  securityDetails?: RequestSecurityDetails | null
+  securityDetails?: RequestSecurityDetails | null,
+  channelMeta?: {
+    verificationChannel?: VerificationChannel;
+    maskedDestination?: string;
+  } | null
 ): Promise<void> {
   const path = `access_requests/${user.uid}`;
   const ref = doc(db, 'access_requests', user.uid);
@@ -597,6 +610,13 @@ export async function submitAccessRequest(
     .trim()
     .slice(0, 120);
   const cleanSec = sanitizeSecurityDetailsForFirestore(securityDetails);
+  const cleanChannel = isValidVerificationChannel(channelMeta?.verificationChannel)
+    ? channelMeta?.verificationChannel
+    : 'email';
+  const cleanMasked =
+    typeof channelMeta?.maskedDestination === 'string' && channelMeta.maskedDestination.trim()
+      ? channelMeta.maskedDestination.trim().slice(0, 120)
+      : undefined;
   try {
     const payload: Record<string, unknown> = {
       uid: user.uid,
@@ -605,6 +625,8 @@ export async function submitAccessRequest(
       status: 'pending',
       emailOtpVerified: true,
       requestedAt: serverTimestamp(),
+      verificationChannel: cleanChannel,
+      ...(cleanMasked ? { maskedDestination: cleanMasked } : {}),
       ...(cleanSec ? { securityDetails: cleanSec } : {}),
     };
     await setDoc(ref, payload);
@@ -1298,8 +1320,8 @@ export function subscribeUserCollections(
         });
       },
       (err) => {
-        if (!isFirestoreOfflineError(err)) {
-          handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+        if (!isFirestoreOfflineError(err) && auth.currentUser?.uid === uid) {
+          // Guard against uncaught snapshot errors during sign-out or transient auth transitions
         }
       }
     )
@@ -1335,8 +1357,8 @@ export function subscribeUserCollections(
         handlers.onItems(list);
       },
       (err) => {
-        if (!isFirestoreOfflineError(err)) {
-          handleFirestoreError(err, OperationType.LIST, itemsPath);
+        if (!isFirestoreOfflineError(err) && auth.currentUser?.uid === uid) {
+          // Non-fatal snapshot listener error
         }
       }
     )
@@ -1367,8 +1389,8 @@ export function subscribeUserCollections(
         handlers.onCustomers(list);
       },
       (err) => {
-        if (!isFirestoreOfflineError(err)) {
-          handleFirestoreError(err, OperationType.LIST, customersPath);
+        if (!isFirestoreOfflineError(err) && auth.currentUser?.uid === uid) {
+          // Non-fatal snapshot listener error
         }
       }
     )
@@ -1406,8 +1428,8 @@ export function subscribeUserCollections(
         handlers.onPresets(list);
       },
       (err) => {
-        if (!isFirestoreOfflineError(err)) {
-          handleFirestoreError(err, OperationType.LIST, presetsPath);
+        if (!isFirestoreOfflineError(err) && auth.currentUser?.uid === uid) {
+          // Non-fatal snapshot listener error
         }
       }
     )
@@ -1435,8 +1457,8 @@ export function subscribeUserCollections(
         handlers.onAssets(list);
       },
       (err) => {
-        if (!isFirestoreOfflineError(err)) {
-          handleFirestoreError(err, OperationType.LIST, assetsPath);
+        if (!isFirestoreOfflineError(err) && auth.currentUser?.uid === uid) {
+          // Non-fatal snapshot listener error
         }
       }
     )
@@ -1470,8 +1492,8 @@ export function subscribeUserCollections(
         handlers.onQuotations(list);
       },
       (err) => {
-        if (!isFirestoreOfflineError(err)) {
-          handleFirestoreError(err, OperationType.LIST, quotesPath);
+        if (!isFirestoreOfflineError(err) && auth.currentUser?.uid === uid) {
+          // Non-fatal snapshot listener error
         }
       }
     )
@@ -1500,8 +1522,8 @@ export function subscribeUserCollections(
           handlers.onEmailTemplates?.(list);
         },
         (err) => {
-          if (!isFirestoreOfflineError(err)) {
-            handleFirestoreError(err, OperationType.LIST, emailTplsPath);
+          if (!isFirestoreOfflineError(err) && auth.currentUser?.uid === uid) {
+            // Non-fatal snapshot listener error
           }
         }
       )

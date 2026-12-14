@@ -2,6 +2,53 @@ export const INITIAL_OWNER_EMAIL = 'yoshithvihansa9@gmail.com';
 
 export type ApprovalRole = 'owner' | 'member';
 export type AccessRequestStatus = 'pending' | 'approved' | 'declined' | 'removed';
+export type VerificationChannel = 'email' | 'sms' | 'phone_call' | 'whatsapp';
+
+export const VERIFICATION_CHANNELS: readonly VerificationChannel[] = [
+  'email',
+  'sms',
+  'phone_call',
+  'whatsapp',
+] as const;
+
+export interface VerificationChannelMeta {
+  id: VerificationChannel;
+  label: string;
+  shortLabel: string;
+  badgeLabel: string;
+  subtitle: string;
+}
+
+export const VERIFICATION_CHANNEL_OPTIONS: readonly VerificationChannelMeta[] = [
+  {
+    id: 'email',
+    label: 'Code via Email',
+    shortLabel: 'Email',
+    badgeLabel: 'Verified via Email',
+    subtitle: 'Automatic Firebase link or 6-digit email code',
+  },
+  {
+    id: 'sms',
+    label: 'Code via SMS',
+    shortLabel: 'SMS',
+    badgeLabel: 'Verified via SMS',
+    subtitle: '6-digit text via Firebase Phone Auth',
+  },
+  {
+    id: 'phone_call',
+    label: 'Code via Phone Call',
+    shortLabel: 'Phone Call',
+    badgeLabel: 'Verified via Phone Call',
+    subtitle: 'Automated voice call code playback',
+  },
+  {
+    id: 'whatsapp',
+    label: 'Code via WhatsApp',
+    shortLabel: 'WhatsApp',
+    badgeLabel: 'Verified via WhatsApp',
+    subtitle: 'Instant WhatsApp verification handshake',
+  },
+] as const;
 
 export interface RequestSecurityDetails {
   ipAddress: string;
@@ -38,6 +85,8 @@ export interface AccessRequestRecord {
   reviewedAt?: string;
   blocked?: boolean;
   declineReason?: string;
+  verificationChannel?: VerificationChannel;
+  maskedDestination?: string;
   securityDetails?: RequestSecurityDetails;
 }
 
@@ -387,5 +436,65 @@ export function formatCountdownTimer(seconds: number): string {
   const secs = safe % 60;
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
+
+export function isValidVerificationChannel(val: unknown): val is VerificationChannel {
+  return val === 'email' || val === 'sms' || val === 'phone_call' || val === 'whatsapp';
+}
+
+export function formatVerificationChannelBadge(
+  channel?: VerificationChannel | null,
+  maskedDestination?: string | null
+): { label: string; detail: string | null } {
+  const normalized: VerificationChannel = isValidVerificationChannel(channel) ? channel : 'email';
+  const found = VERIFICATION_CHANNEL_OPTIONS.find((opt) => opt.id === normalized);
+  const label = found ? found.badgeLabel : 'Verified via Email';
+  const cleanDetail = typeof maskedDestination === 'string' ? maskedDestination.trim() : '';
+  return {
+    label,
+    detail: cleanDetail ? cleanDetail.slice(0, 120) : null,
+  };
+}
+
+/**
+ * Formats a 6-digit security code for crystal-clear digit-by-digit Web Speech API voice playback.
+ */
+export function formatSpokenVerificationCode(code: string): string {
+  const digits = String(code || '')
+    .replace(/\D/g, '')
+    .slice(0, 6);
+  if (digits.length !== 6) return '';
+  const spoken = digits.split('').join(', ');
+  return `Wings Enterprises one-time security verification code: ${spoken}. Repeating your 6-digit code: ${spoken}.`;
+}
+
+/**
+ * Builds a strict, sanitized https://wa.me/<digits>?text=... verification handshake URL.
+ * Rejects non-digit phone schemes to prevent open-redirect or script injection.
+ */
+export function buildWhatsAppVerificationUrl(
+  phoneNumber: string,
+  code: string,
+  accountEmail?: string
+): string {
+  const digits = String(phoneNumber || '').replace(/\D/g, '');
+  if (digits.length < 8 || digits.length > 15) {
+    return '';
+  }
+  const cleanCode = String(code || '')
+    .replace(/\D/g, '')
+    .slice(0, 6);
+  if (cleanCode.length !== 6) {
+    return '';
+  }
+  const safeEmail = String(accountEmail || '').trim().slice(0, 120);
+  const messageLines = [
+    `Wings Quote Studio · 2-Step Verification`,
+    `Verification Code: ${cleanCode}`,
+    ...(safeEmail ? [`Account: ${safeEmail}`] : []),
+    `Valid for 10 minutes. Enter this 6-digit code in the Wings portal to complete Step 1 verification.`,
+  ];
+  return `https://wa.me/${digits}?text=${encodeURIComponent(messageLines.join('\n'))}`;
+}
+
 
 

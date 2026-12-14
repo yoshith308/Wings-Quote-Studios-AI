@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { NavTab, UserProfile } from '../types';
 import { classifyDockPointerGesture } from '../utils/tabDockEngine';
+import { useSafeAvatarUrl } from '../utils/safeAvatar';
 
 export interface DockNavItem {
   id: NavTab;
@@ -58,11 +59,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onToggleAi,
 }) => {
   const [scrolled, setScrolled] = useState(false);
-  const [avatarLoadError, setAvatarLoadError] = useState(false);
-
-  useEffect(() => {
-    setAvatarLoadError(false);
-  }, [profile?.photoUrl]);
+  const { safeSrc: safeAvatarSrc, imgRef: avatarImgRef, handleImageError } = useSafeAvatarUrl(
+    profile?.photoUrl
+  );
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 18);
@@ -198,12 +197,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             className="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full liquid-btn-ghost cursor-pointer"
             title="Account & Workspace Settings"
           >
-            {profile?.photoUrl && !avatarLoadError ? (
+            {safeAvatarSrc ? (
               <img
-                src={profile.photoUrl}
-                alt={profile.displayName}
+                ref={avatarImgRef}
+                src={safeAvatarSrc}
+                alt={profile?.displayName || 'Account'}
                 referrerPolicy="no-referrer"
-                onError={() => setAvatarLoadError(true)}
+                onError={handleImageError}
                 className="w-7 h-7 rounded-full object-cover border border-white/80"
               />
             ) : (

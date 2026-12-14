@@ -114,6 +114,7 @@ import {
   type BlockedUserRecord,
   type FirebaseAuthActionLinkState,
   type RequestSecurityDetails,
+  type VerificationChannel,
 } from './utils/accessApproval';
 import { LIQUID_BUTTON_SPRING } from './utils/liquidModalMotion';
 import { normalizeQrVerificationConfig } from './utils/publicQuoteNormalizer';
@@ -684,8 +685,12 @@ function WingsAppContent() {
   // Fetch live exchange rates from Express backend
   const refreshRates = useCallback(async () => {
     try {
-      const resp = await fetch('/api/rates');
+      const resp = await fetch('/api/rates', {
+        headers: { Accept: 'application/json' },
+      });
       if (!resp.ok) return;
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) return;
       const data = (await resp.json()) as {
         rates?: Record<CurrencyCode, number>;
         source?: string;
@@ -2622,9 +2627,17 @@ function WingsAppContent() {
                     approvalGate.blockedRecord?.blockedBy || approvalGate.request?.reviewedBy,
                   blockedAt:
                     approvalGate.blockedRecord?.blockedAt || approvalGate.request?.reviewedAt,
+                  verificationChannel: approvalGate.request?.verificationChannel,
+                  maskedDestination: approvalGate.request?.maskedDestination,
                   autoVerifyFromDeepLink: emailVerifyDeepLink,
-                  onOtpVerified: async (securityDetails?: RequestSecurityDetails) => {
-                    await submitAccessRequest(approvalGate.user, securityDetails);
+                  onOtpVerified: async (
+                    securityDetails?: RequestSecurityDetails,
+                    channelMeta?: {
+                      verificationChannel?: VerificationChannel;
+                      maskedDestination?: string;
+                    }
+                  ) => {
+                    await submitAccessRequest(approvalGate.user, securityDetails, channelMeta);
                     setEmailVerifyDeepLink(false);
                     try {
                       const url = new URL(window.location.href);
@@ -2637,7 +2650,36 @@ function WingsAppContent() {
                       // Ignore history API restrictions
                     }
                     setApprovalGate((prev) =>
-                      prev ? { ...prev, step: 'waiting_approval' } : null
+                      prev
+                        ? {
+                            ...prev,
+                            step: 'waiting_approval',
+                            request: prev.request
+                              ? {
+                                  ...prev.request,
+                                  status: 'pending',
+                                  emailOtpVerified: true,
+                                  verificationChannel:
+                                    channelMeta?.verificationChannel ||
+                                    prev.request.verificationChannel ||
+                                    'email',
+                                  maskedDestination:
+                                    channelMeta?.maskedDestination ||
+                                    prev.request.maskedDestination,
+                                }
+                              : {
+                                  uid: prev.user.uid,
+                                  email: prev.user.email || '',
+                                  displayName: prev.user.displayName || 'New User',
+                                  status: 'pending',
+                                  emailOtpVerified: true,
+                                  requestedAt: new Date().toISOString(),
+                                  verificationChannel: channelMeta?.verificationChannel || 'email',
+                                  maskedDestination: channelMeta?.maskedDestination,
+                                  securityDetails,
+                                },
+                          }
+                        : null
                     );
                   },
                   onSignOut: handleSignOut,
