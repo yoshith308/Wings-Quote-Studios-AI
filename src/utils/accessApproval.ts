@@ -2,9 +2,12 @@ export const INITIAL_OWNER_EMAIL = 'yoshithvihansa9@gmail.com';
 
 export type ApprovalRole = 'owner' | 'member';
 export type AccessRequestStatus = 'pending' | 'approved' | 'declined' | 'removed';
-export type VerificationChannel = 'email' | 'sms';
+export type VerificationChannel = 'email' | 'authenticator';
 
-export const VERIFICATION_CHANNELS: readonly VerificationChannel[] = ['email', 'sms'] as const;
+export const VERIFICATION_CHANNELS: readonly VerificationChannel[] = [
+  'email',
+  'authenticator',
+] as const;
 
 export interface VerificationChannelMeta {
   id: VerificationChannel;
@@ -20,14 +23,14 @@ export const VERIFICATION_CHANNEL_OPTIONS: readonly VerificationChannelMeta[] = 
     label: 'Email Verification',
     shortLabel: 'Email',
     badgeLabel: 'Verified via Email',
-    subtitle: 'Firebase built-in email link or configured SMTP 6-digit code',
+    subtitle: '6-digit email code (primary) + optional one-click verification link',
   },
   {
-    id: 'sms',
-    label: 'SMS 6-Digit Code',
-    shortLabel: 'SMS',
-    badgeLabel: 'Verified via SMS',
-    subtitle: 'Real 6-digit SMS delivered via Firebase Phone Auth',
+    id: 'authenticator',
+    label: 'Google Authenticator',
+    shortLabel: 'Authenticator',
+    badgeLabel: 'Verified via Google Authenticator',
+    subtitle: 'Free TOTP QR code & 6-digit code (Google Authenticator / Authy)',
   },
 ] as const;
 
@@ -35,16 +38,18 @@ export interface VerificationChannelsStatus {
   email: {
     available: true;
     mode: 'smtp_otp' | 'firebase_email_link';
+    supportsDualLink: boolean;
   };
-  sms: {
+  authenticator: {
     available: true;
-    provider: 'firebase_phone';
+    provider: 'rfc6238_totp';
+    zeroSetup: true;
   };
 }
 
 export const DEFAULT_VERIFICATION_CHANNELS_STATUS: VerificationChannelsStatus = {
-  email: { available: true, mode: 'firebase_email_link' },
-  sms: { available: true, provider: 'firebase_phone' },
+  email: { available: true, mode: 'firebase_email_link', supportsDualLink: false },
+  authenticator: { available: true, provider: 'rfc6238_totp', zeroSetup: true },
 };
 
 export interface RequestSecurityDetails {
@@ -95,26 +100,6 @@ export interface BlockedUserRecord {
   blockedAt: string;
   reason: string;
   securityDetails?: RequestSecurityDetails;
-}
-
-export type DetectedPhoneNumberSource =
-  | 'firebase_auth'
-  | 'user_profile'
-  | 'team_directory';
-
-export interface DetectedPhoneNumber {
-  id: string;
-  e164: string;
-  maskedNumber: string;
-  source: DetectedPhoneNumberSource;
-  sourceLabel: string;
-}
-
-export interface PhoneDirectoryRecord {
-  email: string;
-  phoneNumbers: string[];
-  updatedBy: string;
-  updatedAt: string;
 }
 
 export type ApprovalGateStep =
@@ -327,12 +312,18 @@ export function parseUserAgentSummary(rawUserAgent: string): {
   return { browser, os, device };
 }
 
-export type FirebaseAuthActionMode = 'verifyEmail' | 'resetPassword' | 'recoverEmail' | 'unknown';
+export type FirebaseAuthActionMode =
+  | 'verifyEmail'
+  | 'emailToken'
+  | 'resetPassword'
+  | 'recoverEmail'
+  | 'unknown';
 
 export interface FirebaseAuthActionLinkState {
   isAuthActionPage: boolean;
   mode: FirebaseAuthActionMode;
   oobCode: string;
+  emailToken: string;
   continueUrl: string | null;
   lang: string;
   isPreview: boolean;
@@ -381,10 +372,12 @@ export function sanitizeAuthContinueUrl(
 }
 
 /**
- * Detects Firebase Auth email action URLs served directly by our Liquid Glass verification page:
+ * Detects Firebase Auth and signed dual-email verification action URLs served directly by our
+ * Liquid Glass verification page:
  * - `/__/auth/action?mode=verifyEmail&oobCode=...&continueUrl=...&lang=en`
  * - `/verify-email?mode=verifyEmail&oobCode=...&continueUrl=...`
- * - `/?mode=verifyEmail&oobCode=...`
+ * - `/verify-email?mode=emailToken&token=...`
+ * - `/?mode=verifyEmail&oobCode=...` or `/?mode=emailToken&token=...`
  */
 export function parseFirebaseAuthActionLink(
   search: string,
@@ -394,26 +387,31 @@ export function parseFirebaseAuthActionLink(
   const params = new URLSearchParams(search || '');
   const rawMode = (params.get('mode') || '').trim();
   const oobCode = (params.get('oobCode') || '').trim();
+  const emailToken = (params.get('token') || '').trim();
   const continueUrl = params.get('continueUrl');
   const lang = (params.get('lang') || 'en').trim() || 'en';
   const isPreview = params.get('preview') === '1' || params.get('preview') === 'true';
 
   const isDedicatedRoute = cleanPath === '/verify-email' || cleanPath === '/__/auth/action';
-  const hasActionParams =
+  const hasFirebaseActionParams =
     Boolean(oobCode) &&
     (rawMode === 'verifyEmail' || rawMode === 'resetPassword' || rawMode === 'recoverEmail');
+  const hasSignedEmailTokenParams = rawMode === 'emailToken' && Boolean(emailToken);
 
   const mode: FirebaseAuthActionMode =
-    rawMode === 'verifyEmail' || rawMode === 'resetPassword' || rawMode === 'recoverEmail'
-      ? rawMode
-      : isDedicatedRoute
-        ? 'verifyEmail'
-        : 'unknown';
+    rawMode === 'emailToken'
+      ? 'emailToken'
+      : rawMode === 'verifyEmail' || rawMode === 'resetPassword' || rawMode === 'recoverEmail'
+        ? rawMode
+        : isDedicatedRoute
+          ? 'verifyEmail'
+          : 'unknown';
 
   return {
-    isAuthActionPage: isDedicatedRoute || hasActionParams,
+    isAuthActionPage: isDedicatedRoute || hasFirebaseActionParams || hasSignedEmailTokenParams,
     mode,
     oobCode,
+    emailToken,
     continueUrl,
     lang,
     isPreview,
@@ -460,7 +458,7 @@ export function createInitialChannelCooldowns(initialValue = 0): ChannelCooldown
   const safe = Math.max(0, Math.floor(Number.isFinite(initialValue) ? initialValue : 0));
   return {
     email: safe,
-    sms: safe,
+    authenticator: safe,
   };
 }
 
@@ -478,18 +476,18 @@ export function setChannelCooldownValue(
 
 export function tickChannelCooldowns(prev: ChannelCooldownMap): ChannelCooldownMap {
   const nextEmail = prev.email <= 1 ? 0 : prev.email - 1;
-  const nextSms = prev.sms <= 1 ? 0 : prev.sms - 1;
-  if (nextEmail === prev.email && nextSms === prev.sms) {
+  const nextAuth = prev.authenticator <= 1 ? 0 : prev.authenticator - 1;
+  if (nextEmail === prev.email && nextAuth === prev.authenticator) {
     return prev;
   }
   return {
     email: nextEmail,
-    sms: nextSms,
+    authenticator: nextAuth,
   };
 }
 
 export function isValidVerificationChannel(val: unknown): val is VerificationChannel {
-  return val === 'email' || val === 'sms';
+  return val === 'email' || val === 'authenticator';
 }
 
 export function formatVerificationChannelBadge(

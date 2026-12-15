@@ -9,22 +9,25 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { sanitizeSvgMarkup } from '../src/utils/svgSanitizer.js';
 import { type VerificationChannel } from '../src/utils/accessApproval.js';
 import {
-  maskPhoneNumber,
-  normalizeInternationalPhone,
-  validateInternationalPhone,
-} from '../src/utils/mfaPhoneUtils.js';
-import {
   EmailOtpStore,
   buildEmailOtpMessage,
   buildOwnerApprovalAlertMessage,
   classifySmtpError,
+  createEmailLinkToken,
   createOtpChallengeToken,
   extractRequestSecurityContext,
   normalizeSmtpConfig,
   resolveDesignatedOwnerEmails,
   type NormalizedSmtpConfig,
 } from './emailOtpStore.js';
-import { collectAndNormalizePhoneNumbers } from './phoneDirectory.js';
+import {
+  TOTP_ISSUER,
+  TotpVerificationGuard,
+  buildTotpOtpauthUri,
+  formatManualTotpKey,
+  generateTotpSecret,
+  sealTotpSetupToken,
+} from './totpAuth.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -576,42 +579,6 @@ async function fetchPublicSnapshotFromFirestoreRest(
   }
 }
 
-async function fetchAuthenticatedFirestoreDoc(
-  collectionPath: string,
-  docId: string,
-  callerBearerToken: string
-): Promise<Record<string, unknown> | null> {
-  const { projectId, firestoreDatabaseId } = getFirebaseRuntimeConfig();
-  if (!projectId || !callerBearerToken || !docId) return null;
-  const dbId = firestoreDatabaseId || '(default)';
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    projectId
-  )}/databases/${encodeURIComponent(dbId)}/documents/${collectionPath}/${encodeURIComponent(
-    docId
-  )}`;
-  try {
-    const resp = await fetch(url, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${callerBearerToken}`,
-      },
-      signal: AbortSignal.timeout(4500),
-    });
-    if (!resp.ok) return null;
-    const json = (await resp.json()) as { fields?: Record<string, Record<string, unknown>> };
-    if (!isPlainObject(json.fields)) return null;
-    const decoded: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(json.fields)) {
-      if (isPlainObject(v)) {
-        decoded[k] = decodeFirestoreRestValue(v);
-      }
-    }
-    return decoded;
-  } catch {
-    return null;
-  }
-}
-
 function createNodemailerTransport(cfg: NormalizedSmtpConfig, overridePort?: number) {
   const port = overridePort ?? cfg.port;
   return nodemailer.createTransport({
@@ -681,6 +648,7 @@ function canMutateSnapshot(
 }
 
 const emailOtpStore = new EmailOtpStore();
+const totpGuard = new TotpVerificationGuard();
 
 export function createApiApp(): express.Express {
   const app = express();
@@ -776,7 +744,7 @@ export function createApiApp(): express.Express {
     return candidate || bootFallbackOtpSecret;
   };
 
-  // Live Step 1 channel capabilities (strictly Email + Firebase Phone Auth SMS; zero new secrets)
+  // Live Step 1 channel capabilities (strictly 2 free channels: Email + Google Authenticator TOTP; zero new secrets)
   app.get('/api/auth/verification-channels', requireAuth, (_req, res) => {
     const smtp = getSmtpTransporter();
     return res.json({
@@ -785,55 +753,15 @@ export function createApiApp(): express.Express {
         email: {
           available: true,
           mode: smtp ? 'smtp_otp' : 'firebase_email_link',
+          supportsDualLink: Boolean(smtp),
         },
-        sms: {
+        authenticator: {
           available: true,
-          provider: 'firebase_phone',
+          provider: 'rfc6238_totp',
+          zeroSetup: true,
         },
       },
     });
-  });
-
-  // Auto-detect mobile numbers associated with the signed-in user's email/UID across
-  // Firebase Auth, `/users/{uid}`, and owner-managed `/phone_directory/{normalizedEmail}`.
-  // Caller's Firebase Bearer token is forwarded to Firestore REST so Firestore rules strictly enforce
-  // self-only or approved-owner read access.
-  app.get('/api/auth/phone-numbers', requireAuth, async (req, res) => {
-    try {
-      const authUser = (req as AuthenticatedRequest).authUser!;
-      const authHeader = String(req.headers.authorization || '').trim();
-      const callerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      const normalizedEmail = String(authUser.email || '').trim().toLowerCase();
-
-      const [userProfileDoc, directoryDoc] = await Promise.all([
-        fetchAuthenticatedFirestoreDoc('users', authUser.uid, callerToken),
-        normalizedEmail
-          ? fetchAuthenticatedFirestoreDoc('phone_directory', normalizedEmail, callerToken)
-          : Promise.resolve(null),
-      ]);
-
-      const numbers = collectAndNormalizePhoneNumbers({
-        firebaseAuthPhone: authUser.phoneNumber || null,
-        profileCompanyPhone:
-          typeof userProfileDoc?.companyPhone === 'string' ? userProfileDoc.companyPhone : null,
-        profileVerifiedPhones: Array.isArray(userProfileDoc?.verifiedPhones)
-          ? userProfileDoc.verifiedPhones
-          : [],
-        directoryPhones: Array.isArray(directoryDoc?.phoneNumbers)
-          ? directoryDoc.phoneNumbers
-          : [],
-      });
-
-      return res.json({
-        ok: true,
-        email: normalizedEmail,
-        numbers,
-      });
-    } catch (error) {
-      const msg =
-        error instanceof Error ? error.message : 'Unable to detect registered mobile numbers.';
-      return res.status(500).json({ ok: false, error: msg });
-    }
   });
 
   const dispatchMultiOwnerApprovalAlert = (params: {
@@ -917,9 +845,37 @@ export function createApiApp(): express.Express {
         });
       }
 
+      const originHeader =
+        typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+      const safeOrigin =
+        originHeader && isAllowedOrigin(originHeader, req.headers.host) ? originHeader : '';
+      const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+      const fallbackHostOrigin = hostHeader
+        ? `${hostHeader.startsWith('localhost') || hostHeader.startsWith('127.0.0.1') ? 'http' : 'https'}://${hostHeader}`
+        : '';
+      const appOrigin = (
+        safeOrigin ||
+        process.env.SHARED_APP_URL ||
+        process.env.APP_URL ||
+        fallbackHostOrigin
+      )
+        .trim()
+        .replace(/\/+$/, '');
+
+      const emailLinkToken = createEmailLinkToken({
+        uid: authUser.uid,
+        email: authUser.email,
+        expiresAt: issued.expiresAt,
+        secret: getOtpSigningSecret(),
+      });
+      const verificationLinkUrl = appOrigin
+        ? `${appOrigin}/verify-email?mode=emailToken&token=${encodeURIComponent(emailLinkToken)}`
+        : undefined;
+
       const emailMsg = buildEmailOtpMessage({
         code: issued.code,
         recipientName: authUser.displayName || authUser.email.split('@')[0],
+        verificationLinkUrl,
       });
 
       try {
@@ -941,6 +897,10 @@ export function createApiApp(): express.Express {
         });
       }
 
+      if (verificationLinkUrl) {
+        emailOtpStore.attachPairedLinkToken(authUser.uid, emailLinkToken);
+      }
+
       const challengeToken = createOtpChallengeToken({
         uid: authUser.uid,
         email: authUser.email,
@@ -957,6 +917,7 @@ export function createApiApp(): express.Express {
         deliveryMode: 'smtp_otp',
         verificationChannel: 'email' as VerificationChannel,
         maskedDestination: authUser.email,
+        supportsDualLink: Boolean(verificationLinkUrl),
         expiresInSec: 600,
         cooldownSec: issued.cooldownSec,
         challengeToken,
@@ -1094,52 +1055,48 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // Authoritative server check for Firebase Phone Auth SMS verification (`accounts:lookup` phoneNumber).
-  app.post('/api/auth/confirm-firebase-sms-verification', requireAuth, async (req, res) => {
+  // Optional one-click verification link verifier for the dual SMTP email (`?mode=emailToken&token=...`).
+  app.post('/api/auth/verify-email-link-token', requireAuth, async (req, res) => {
     try {
-      const authHeader = String(req.headers.authorization || '').trim();
-      const callerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      const freshUser =
-        (callerToken
-          ? await verifyFirebaseIdTokenString(callerToken, { bypassCache: true })
-          : null) || (req as AuthenticatedRequest).authUser!;
-
-      const verifiedPhone = normalizeInternationalPhone(freshUser.phoneNumber || '');
-      if (!verifiedPhone || validateInternationalPhone(verifiedPhone) !== null) {
+      const authUser = (req as AuthenticatedRequest).authUser!;
+      const body = req.body as
+        | { token?: string; displayName?: string; timezone?: string }
+        | undefined;
+      const token = typeof body?.token === 'string' ? body.token.trim() : '';
+      if (!token) {
         return res.status(400).json({
           ok: false,
-          error:
-            'No verified mobile number was detected on your Firebase account yet. Complete the 6-digit SMS code verification first.',
+          error: 'Verification link token is missing. Please enter your 6-digit code or request a new email.',
         });
       }
 
-      const body = req.body as
-        | { expectedPhoneNumber?: string; displayName?: string; timezone?: string }
-        | undefined;
-      if (typeof body?.expectedPhoneNumber === 'string' && body.expectedPhoneNumber.trim()) {
-        const expected = normalizeInternationalPhone(body.expectedPhoneNumber);
-        if (expected && expected !== verifiedPhone) {
-          return res.status(400).json({
-            ok: false,
-            error: 'Verified Firebase SMS mobile number did not match the selected number.',
-          });
-        }
+      const result = emailOtpStore.verifyEmailLinkTokenOnce({
+        token,
+        uid: authUser.uid,
+        email: authUser.email,
+        secret: getOtpSigningSecret(),
+      });
+
+      if (!result.ok) {
+        return res.status(result.status).json({
+          ok: false,
+          error: result.error,
+        });
       }
 
-      const maskedDestination = maskPhoneNumber(verifiedPhone);
-      const verifiedAt = new Date().toISOString();
+      const maskedDestination = result.maskedDestination || authUser.email;
       const securityDetails = extractRequestSecurityContext({
         ip: req.ip,
         headers: req.headers,
         clientTimezone: typeof body?.timezone === 'string' ? body.timezone : undefined,
-        nowIso: verifiedAt,
+        nowIso: result.verifiedAt,
       });
 
       dispatchMultiOwnerApprovalAlert({
         req,
-        authUser: freshUser,
+        authUser,
         displayName: body?.displayName,
-        verificationChannel: 'sms',
+        verificationChannel: 'email',
         maskedDestination,
         securityDetails,
       });
@@ -1147,14 +1104,120 @@ export function createApiApp(): express.Express {
       return res.json({
         ok: true,
         emailOtpVerified: true,
-        verificationChannel: 'sms' as VerificationChannel,
+        verificationChannel: 'email' as VerificationChannel,
         maskedDestination,
-        verifiedAt,
+        verifiedAt: result.verifiedAt,
         securityDetails,
       });
     } catch (error) {
       const msg =
-        error instanceof Error ? error.message : 'Unable to confirm SMS verification status.';
+        error instanceof Error ? error.message : 'Unable to verify email verification link.';
+      return res.status(500).json({ ok: false, error: msg });
+    }
+  });
+
+  // Free, zero-setup RFC 6238 Google Authenticator / Authy TOTP setup.
+  // Generates a 20-byte CSPRNG Base32 secret, returns otpauth:// URI + formatted manual key +
+  // AES-256-GCM authenticated stateless setup token (works across Vercel cold starts).
+  app.post('/api/auth/totp/setup', requireAuth, async (req, res) => {
+    try {
+      const authUser = (req as AuthenticatedRequest).authUser!;
+      const accountLabel = authUser.email || authUser.uid;
+      const secret = generateTotpSecret();
+      const manualKey = formatManualTotpKey(secret);
+      const otpauthUri = buildTotpOtpauthUri({
+        secret,
+        accountEmail: accountLabel,
+        issuer: TOTP_ISSUER,
+      });
+      const sealed = sealTotpSetupToken({
+        uid: authUser.uid,
+        email: authUser.email,
+        secret,
+        signingSecret: getOtpSigningSecret(),
+      });
+
+      return res.json({
+        ok: true,
+        totpSetupToken: sealed.token,
+        manualKey,
+        otpauthUri,
+        issuer: TOTP_ISSUER,
+        expiresInSec: sealed.expiresInSec,
+      });
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message : 'Unable to initialize Authenticator QR setup.';
+      return res.status(500).json({ ok: false, error: msg });
+    }
+  });
+
+  // Free, zero-setup RFC 6238 Google Authenticator / Authy 6-digit TOTP verifier.
+  // Validates ±1 30s time-step drift, blocks replay within the same 30s step & setup nonce,
+  // enforces 5-attempt lockout, and advances Step 1 cleanly into Step 2 (Owner Approval).
+  app.post('/api/auth/totp/verify', requireAuth, async (req, res) => {
+    try {
+      const authUser = (req as AuthenticatedRequest).authUser!;
+      const body = req.body as
+        | { code?: string; totpSetupToken?: string; displayName?: string; timezone?: string }
+        | undefined;
+      const code = typeof body?.code === 'string' ? body.code.trim() : '';
+      const totpSetupToken =
+        typeof body?.totpSetupToken === 'string' ? body.totpSetupToken.trim() : '';
+
+      if (!/^\d{6}$/.test(code)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Please enter the exact 6-digit code from Google Authenticator or Authy.',
+        });
+      }
+
+      const result = totpGuard.verifyAndRecord({
+        uid: authUser.uid,
+        email: authUser.email,
+        code,
+        setupToken: totpSetupToken,
+        signingSecret: getOtpSigningSecret(),
+      });
+
+      if (!result.ok) {
+        return res.status(result.status).json({
+          ok: false,
+          error: result.error,
+          ...(typeof result.remainingAttempts === 'number'
+            ? { remainingAttempts: result.remainingAttempts }
+            : {}),
+        });
+      }
+
+      const maskedDestination = 'Google Authenticator';
+      const securityDetails = extractRequestSecurityContext({
+        ip: req.ip,
+        headers: req.headers,
+        clientTimezone: typeof body?.timezone === 'string' ? body.timezone : undefined,
+        nowIso: result.verifiedAt,
+      });
+
+      dispatchMultiOwnerApprovalAlert({
+        req,
+        authUser,
+        displayName: body?.displayName,
+        verificationChannel: 'authenticator',
+        maskedDestination,
+        securityDetails,
+      });
+
+      return res.json({
+        ok: true,
+        emailOtpVerified: true,
+        verificationChannel: 'authenticator' as VerificationChannel,
+        maskedDestination,
+        verifiedAt: result.verifiedAt,
+        securityDetails,
+      });
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message : 'Unable to verify Authenticator code.';
       return res.status(500).json({ ok: false, error: msg });
     }
   });
@@ -1222,6 +1285,7 @@ export function createApiApp(): express.Express {
         }
       }
       emailOtpStore.revokeAllForUid(targetUid);
+      totpGuard.revokeForUid(targetUid);
       return res.json({ ok: true, revokedUid: targetUid });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Unable to revoke pending OTP.';
@@ -2698,6 +2762,11 @@ Return JSON with:
       const msg = error instanceof Error ? error.message : 'Audio transcription failed';
       res.status(500).json({ error: msg });
     }
+  });
+
+  // Catch-all JSON 404 for unmatched /api/* routes (prevents SPA HTML fallback on removed endpoints)
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   return app;

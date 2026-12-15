@@ -19,7 +19,7 @@ import {
   UserMinus,
   Trash2,
   Mail,
-  Smartphone,
+  QrCode,
 } from 'lucide-react';
 import {
   canDemoteOwnerRole,
@@ -257,7 +257,7 @@ export const AccessApprovalModal: React.FC<AccessApprovalModalProps> = ({
                                     req.maskedDestination
                                   );
                                   const ChannelIcon =
-                                    req.verificationChannel === 'sms' ? Smartphone : Mail;
+                                    req.verificationChannel === 'authenticator' ? QrCode : Mail;
                                   return (
                                     <span
                                       title={badge.detail ? `Verified destination: ${badge.detail}` : undefined}

@@ -19,6 +19,7 @@ export interface StoredEmailOtpRecord {
   expiresAt: number;
   attempts: number;
   maxAttempts: number;
+  pairedLinkDigest?: string;
 }
 
 export type IssueOtpResult =
@@ -134,11 +135,25 @@ export class EmailOtpStore {
   public revokeAllForUid(uid: string): void {
     const cleanUid = String(uid || '').trim();
     if (!cleanUid) return;
-    const keys = [cleanUid, `${cleanUid}:email`, `${cleanUid}:sms`];
+    const keys = [cleanUid, `${cleanUid}:email`, `${cleanUid}:authenticator`];
     for (const k of keys) {
+      const rec = this.records.get(k);
+      if (rec?.pairedLinkDigest) {
+        this.consumedTokenDigests.set(
+          rec.pairedLinkDigest,
+          Math.max(Date.now() + 60_000, rec.expiresAt)
+        );
+      }
       this.records.delete(k);
       this.statelessFailureWindows.delete(k);
     }
+  }
+
+  public attachPairedLinkToken(uid: string, rawLinkToken: string): void {
+    const rec = this.records.get(uid);
+    const trimmed = String(rawLinkToken || '').trim();
+    if (!rec || !trimmed) return;
+    rec.pairedLinkDigest = crypto.createHash('sha256').update(trimmed).digest('hex');
   }
 
   public verify(uid: string, candidateCode: string, nowMs = Date.now()): VerifyOtpResult {
@@ -200,6 +215,12 @@ export class EmailOtpStore {
       };
     }
 
+    if (record.pairedLinkDigest) {
+      this.consumedTokenDigests.set(
+        record.pairedLinkDigest,
+        Math.max(nowMs + 60_000, record.expiresAt)
+      );
+    }
     this.records.delete(uid);
     return {
       ok: true,
@@ -315,6 +336,60 @@ export class EmailOtpStore {
       // Fallback to default TTL window
     }
     this.consumedTokenDigests.set(tokenDigest, tokenExp);
+  }
+
+  public verifyEmailLinkTokenOnce(params: {
+    token: string;
+    uid: string;
+    email: string;
+    secret: string;
+    nowMs?: number;
+  }): VerifyOtpResult {
+    const nowMs = params.nowMs ?? Date.now();
+    this.pruneStatelessGuards(nowMs);
+    const rawToken = String(params.token || '').trim();
+    if (!rawToken) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Verification link token is missing. Enter your 6-digit code or request a new email.',
+      };
+    }
+
+    const tokenDigest = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const consumedUntil = this.consumedTokenDigests.get(tokenDigest);
+    if (typeof consumedUntil === 'number' && consumedUntil > nowMs) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'This email verification link has already been used. Return to the approval portal or request a fresh email.',
+      };
+    }
+
+    const verified = verifyEmailLinkToken({
+      token: rawToken,
+      uid: params.uid,
+      email: params.email,
+      secret: params.secret,
+      nowMs,
+    });
+    if (!verified.ok) {
+      return verified;
+    }
+
+    const consumeUntil = Math.max(
+      nowMs + 60_000,
+      Math.min(verified.expiresAt, nowMs + EMAIL_OTP_TTL_MS * 2)
+    );
+    this.consumedTokenDigests.set(tokenDigest, consumeUntil);
+    // Invalidate any paired in-memory 6-digit code for this UID so neither can be replayed
+    this.revoke(params.uid);
+
+    return {
+      ok: true,
+      verifiedAt: verified.verifiedAt,
+      maskedDestination: verified.email,
+    };
   }
 
   public getRecordForDebug(uid: string): StoredEmailOtpRecord | undefined {
@@ -519,35 +594,192 @@ export function verifyOtpChallengeToken(params: {
   };
 }
 
+export interface EmailLinkTokenPayload {
+  v: 1;
+  purpose: 'email_link';
+  uid: string;
+  email: string;
+  nonce: string;
+  exp: number;
+}
+
+function signEmailLinkPayload(encodedPayload: string, secret: string): string {
+  return crypto
+    .createHmac('sha256', `wings_email_link_v1:${secret}`)
+    .update(encodedPayload)
+    .digest('base64url');
+}
+
+/**
+ * Creates a signed, single-use, 10-minute email verification link token bound strictly
+ * to the requesting UID and normalized email address (never contains the 6-digit OTP).
+ */
+export function createEmailLinkToken(params: {
+  uid: string;
+  email: string;
+  expiresAt: number;
+  secret: string;
+  nonce?: string;
+}): string {
+  const payload: EmailLinkTokenPayload = {
+    v: 1,
+    purpose: 'email_link',
+    uid: String(params.uid || '').trim(),
+    email: String(params.email || '').trim().toLowerCase(),
+    nonce: (params.nonce || crypto.randomBytes(16).toString('hex')).trim(),
+    exp: Number(params.expiresAt) || 0,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = signEmailLinkPayload(encoded, params.secret);
+  return `v1.${encoded}.${sig}`;
+}
+
+export type VerifyEmailLinkTokenResult =
+  | { ok: true; verifiedAt: string; email: string; nonce: string; expiresAt: number }
+  | { ok: false; status: number; error: string };
+
+export function verifyEmailLinkToken(params: {
+  token: string;
+  uid: string;
+  email: string;
+  secret: string;
+  nowMs?: number;
+}): VerifyEmailLinkTokenResult {
+  const nowMs = params.nowMs ?? Date.now();
+  const raw = String(params.token || '').trim();
+  if (!raw || raw.length > 2048) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Verification link is invalid. Please enter the 6-digit code or request a new email.',
+    };
+  }
+  const parts = raw.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1' || !parts[1] || !parts[2]) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Verification link format is invalid. Please request a fresh verification email.',
+    };
+  }
+
+  const [, encoded, receivedSig] = parts;
+  const expectedSig = signEmailLinkPayload(encoded, params.secret);
+  const sigA = Buffer.from(receivedSig, 'utf8');
+  const sigB = Buffer.from(expectedSig, 'utf8');
+  if (sigA.length !== sigB.length || !crypto.timingSafeEqual(sigA, sigB)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Verification link signature is invalid. Please request a fresh verification email.',
+    };
+  }
+
+  let payload: Partial<EmailLinkTokenPayload>;
+  try {
+    payload = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as Partial<EmailLinkTokenPayload>;
+  } catch {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Verification link payload could not be read. Please request a fresh email.',
+    };
+  }
+
+  if (payload.v !== 1 || payload.purpose !== 'email_link' || typeof payload.nonce !== 'string') {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Verification link is invalid. Please request a fresh verification email.',
+    };
+  }
+
+  const normalizedUid = String(params.uid || '').trim();
+  const normalizedEmail = String(params.email || '').trim().toLowerCase();
+  if (
+    payload.uid !== normalizedUid ||
+    String(payload.email || '').trim().toLowerCase() !== normalizedEmail
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error:
+        'This verification link belongs to a different account. Sign in with the matching email address or enter the 6-digit code.',
+    };
+  }
+
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp <= nowMs) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'This verification link has expired (10-minute limit). Please request a new email.',
+    };
+  }
+
+  return {
+    ok: true,
+    verifiedAt: new Date(nowMs).toISOString(),
+    email: normalizedEmail,
+    nonce: payload.nonce,
+    expiresAt: payload.exp,
+  };
+}
+
 export function buildEmailOtpMessage(params: {
   code: string;
   recipientName: string;
   appName?: string;
+  verificationLinkUrl?: string;
 }): { subject: string; text: string; html: string } {
   const appName = params.appName || 'Wings Quote Studio';
   const safeName = escapeHtml(params.recipientName || 'there');
   const safeCode = escapeHtml(params.code);
   const safeApp = escapeHtml(appName);
+  const rawLinkUrl = typeof params.verificationLinkUrl === 'string' ? params.verificationLinkUrl.trim() : '';
+  const hasValidLink = /^https?:\/\/[^\s"'<>]+$/i.test(rawLinkUrl);
+  const safeLinkUrl = hasValidLink ? escapeHtml(rawLinkUrl) : '';
 
   const subject = `${params.code} is your ${appName} verification code`;
-  const text = [
+  const textLines = [
     `Hello ${params.recipientName || 'there'},`,
     '',
     `Your 6-digit verification code for ${appName} is: ${params.code}`,
     '',
-    'This code expires in 10 minutes. Enter it to verify your email and request one-time workspace approval.',
-    'If you did not request this sign-in, you can safely ignore this email.',
-  ].join('\n');
+  ];
+  if (hasValidLink) {
+    textLines.push(
+      `Or verify with one click: ${rawLinkUrl}`,
+      ''
+    );
+  }
+  textLines.push(
+    'This code and link expire in 10 minutes and can only be used once. Complete either option to verify your email and request one-time workspace approval.',
+    'If you did not request this sign-in, you can safely ignore this email.'
+  );
+  const text = textLines.join('\n');
+
+  const optionalLinkHtml = hasValidLink
+    ? `
+      <div style="border-top:1px solid #e2e8f0;padding-top:18px;margin-top:18px;text-align:center;">
+        <p style="margin:0 0 12px;font-size:12px;color:#475569;">Prefer a single click instead of typing the code?</p>
+        <a href="${safeLinkUrl}" style="display:inline-block;padding:11px 24px;background:#0284c7;color:#ffffff;text-decoration:none;border-radius:999px;font-size:14px;font-weight:700;">Or Verify with One Click</a>
+        <p style="margin:10px 0 0;font-size:11px;color:#64748b;word-break:break-all;">Or open this link: ${safeLinkUrl}</p>
+      </div>
+    `
+    : '';
 
   const html = `
     <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:0 auto;padding:28px 24px;background:#f8fafc;color:#0f172a;border-radius:16px;border:1px solid #e2e8f0;">
       <p style="margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#0284c7;">${safeApp} Security</p>
       <h1 style="margin:0 0 12px;font-size:20px;font-weight:700;color:#0f172a;">Your 6-Digit Verification Code</h1>
       <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#334155;">Hello ${safeName}, enter the one-time code below to verify your email address:</p>
-      <div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;padding:18px;text-align:center;margin:0 0 20px;">
+      <div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;padding:18px;text-align:center;margin:0 0 16px;">
         <span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:32px;font-weight:800;letter-spacing:0.28em;color:#0f172a;">${safeCode}</span>
       </div>
-      <p style="margin:0 0 8px;font-size:12px;color:#475569;">This code is valid for <strong>10 minutes</strong> and can only be used once.</p>
+      ${optionalLinkHtml}
+      <p style="margin:18px 0 8px;font-size:12px;color:#475569;">This verification session is valid for <strong>10 minutes</strong> and can only be used once.</p>
       <p style="margin:0;font-size:12px;color:#64748b;">If you did not try to sign in to ${safeApp}, you can safely ignore this message.</p>
     </div>
   `.trim();

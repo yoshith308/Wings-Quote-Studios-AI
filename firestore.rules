@@ -69,14 +69,6 @@ service cloud.firestore {
       );
     }
 
-    function isValidEmailDocId(emailKey) {
-      return emailKey is string
-        && emailKey.size() >= 3
-        && emailKey.size() <= 200
-        && emailKey.matches('^[^/\\s@]+@[^/\\s@]+\\.[^/\\s@]+$')
-        && emailKey == emailKey.lower();
-    }
-
     function isValidPhoneItem(phones, idx) {
       return phones.size() <= idx || (
         phones[idx] is string
@@ -99,18 +91,6 @@ service cloud.firestore {
         && isValidPhoneItem(phones, 7)
         && isValidPhoneItem(phones, 8)
         && isValidPhoneItem(phones, 9);
-    }
-
-    function isValidPhoneDirectoryEntry(data, emailKey) {
-      return data.keys().hasAll(['email', 'phoneNumbers', 'updatedBy', 'updatedAt'])
-        && data.keys().hasOnly(['email', 'phoneNumbers', 'updatedBy', 'updatedAt'])
-        && data.email is string
-        && data.email == emailKey
-        && data.phoneNumbers is list
-        && data.phoneNumbers.size() >= 1
-        && isValidPhoneList(data.phoneNumbers)
-        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 200
-        && data.updatedAt is timestamp;
     }
 
     function isBlockedUser(userId) {
@@ -208,7 +188,7 @@ service cloud.firestore {
         && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
         && isOptionalBool(data, 'blocked')
         && isOptionalString(data, 'declineReason', 240)
-        && (!('verificationChannel' in data) || data.verificationChannel in ['email', 'sms'])
+        && (!('verificationChannel' in data) || data.verificationChannel in ['email', 'authenticator'])
         && isOptionalString(data, 'maskedDestination', 120)
         && isValidSecurityDetails(data);
     }
@@ -689,29 +669,6 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().blockedAt == request.time;
       allow delete: if isValidId(userId) && isApprovedOwner();
-    }
-
-    // Owner-managed email-to-mobile number directory for automatic Step 1 SMS detection
-    match /phone_directory/{emailKey} {
-      allow get: if isValidEmailDocId(emailKey)
-        && (
-          isApprovedOwner() ||
-          (isSignedIn() && request.auth.token.email != null && request.auth.token.email.lower() == emailKey)
-        );
-      allow list: if isApprovedOwner();
-      allow create: if isValidEmailDocId(emailKey)
-        && isApprovedOwner()
-        && isValidPhoneDirectoryEntry(incoming(), emailKey)
-        && incoming().updatedAt == request.time;
-      allow update: if isValidEmailDocId(emailKey)
-        && isApprovedOwner()
-        && isValidPhoneDirectoryEntry(incoming(), emailKey)
-        && incoming().email == existing().email
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'phoneNumbers', 'updatedBy', 'updatedAt'
-        ]);
-      allow delete: if isValidEmailDocId(emailKey) && isApprovedOwner();
     }
   }
 }

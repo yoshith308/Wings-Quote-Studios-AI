@@ -30,8 +30,7 @@ import {
   ExternalLink,
   UserMinus,
   Trash2,
-  Plus,
-  Smartphone,
+  QrCode,
   Mail,
 } from 'lucide-react';
 import type {
@@ -49,7 +48,6 @@ import {
   type ApprovalRole,
   type ApprovedUserRecord,
   type BlockedUserRecord,
-  type PhoneDirectoryRecord,
   type VerificationChannelsStatus,
 } from '../utils/accessApproval';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
@@ -116,9 +114,6 @@ interface SettingsViewProps {
   onRemoveApprovedUser?: (member: ApprovedUserRecord) => Promise<void>;
   onBlockApprovedUser?: (member: ApprovedUserRecord, reason?: string) => Promise<void>;
   onUnblockUser?: (blocked: BlockedUserRecord) => Promise<void>;
-  phoneDirectory?: PhoneDirectoryRecord[];
-  onSavePhoneDirectoryEntry?: (email: string, phoneNumbers: string[]) => Promise<void>;
-  onDeletePhoneDirectoryEntry?: (email: string) => Promise<void>;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -154,22 +149,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onRemoveApprovedUser,
   onBlockApprovedUser,
   onUnblockUser,
-  phoneDirectory = [],
-  onSavePhoneDirectoryEntry,
-  onDeletePhoneDirectoryEntry,
 }) => {
   const [reviewingUid, setReviewingUid] = useState<string | null>(null);
   const [channelsStatus, setChannelsStatus] = useState<VerificationChannelsStatus>(
     DEFAULT_VERIFICATION_CHANNELS_STATUS
   );
   const [channelsChecked, setChannelsChecked] = useState(false);
-  const [phoneDirEmail, setPhoneDirEmail] = useState('');
-  const [phoneDirPhonesInput, setPhoneDirPhonesInput] = useState('');
-  const [phoneDirSaving, setPhoneDirSaving] = useState(false);
-  const [phoneDirNotice, setPhoneDirNotice] = useState<{
-    type: 'ok' | 'err';
-    text: string;
-  } | null>(null);
   const [draft, setDraft] = useState<UserProfile>(profile);
   const { safeSrc: safeAvatarSrc, imgRef: avatarImgRef, handleImageError } = useSafeAvatarUrl(
     draft.photoUrl
@@ -193,7 +178,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         if (!cancelled && data.channels) {
           setChannelsStatus({
             email: data.channels.email || DEFAULT_VERIFICATION_CHANNELS_STATUS.email,
-            sms: data.channels.sms || DEFAULT_VERIFICATION_CHANNELS_STATUS.sms,
+            authenticator:
+              data.channels.authenticator || DEFAULT_VERIFICATION_CHANNELS_STATUS.authenticator,
           });
           setChannelsChecked(true);
         }
@@ -1306,7 +1292,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               req.maskedDestination
                             );
                             const ChannelIcon =
-                              req.verificationChannel === 'sms' ? Smartphone : Mail;
+                              req.verificationChannel === 'authenticator' ? QrCode : Mail;
                             return (
                               <span
                                 title={badge.detail ? `Verified destination: ${badge.detail}` : undefined}
@@ -1593,7 +1579,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
-      {/* Security & Verification Channels — Email (Default) & Optional Firebase SMS */}
+      {/* Security & Verification Channels — Email (6-Digit Code + Link) & Google Authenticator */}
       <div
         data-testid="security-verification-channels-card"
         className="liquid-glass rounded-[28px] p-6 space-y-5"
@@ -1609,19 +1595,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             data-testid="settings-verification-channels-badge"
             className="px-3 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25"
           >
-            2 Active Firebase-Native Channels
+            2 Free Channels · Zero Extra Secrets
           </span>
         </div>
 
         <p className="text-xs text-slate-600 dark:text-slate-300 max-w-2xl leading-relaxed">
           New accounts complete one-time Step 1 verification using either Email Verification
-          (default) or optional SMS 6-digit codes via Firebase Phone Auth before entering Step 2
-          (Owner Approval). Both channels run natively with zero extra third-party secrets, and
-          approved members enter directly on every future sign-in.
+          (6-digit code primary + optional clickable link) or Google Authenticator / Authy TOTP
+          before entering Step 2 (Owner Approval). Both channels are 100% free with zero extra
+          secrets, and approved members enter directly on every future sign-in.
         </p>
 
         <div className="grid md:grid-cols-2 gap-3.5">
-          {/* Channel 1: Email Verification (Default) */}
+          {/* Channel 1: Email Verification (Primary) */}
           <div
             data-testid="settings-channel-email"
             className="rounded-2xl p-4 bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 flex items-start gap-3"
@@ -1632,224 +1618,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="min-w-0 flex-1 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Email Verification (Default)
+                  Email: 6-Digit Code + Link
                 </p>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
                   {channelsChecked && channelsStatus.email.mode === 'smtp_otp'
-                    ? 'Active · SMTP 6-Digit OTP'
-                    : 'Active · Firebase Email Link'}
+                    ? 'Active · SMTP 6-Digit Code + Link'
+                    : 'Active · Firebase Email Link Fallback'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                Uses your existing SMTP 6-digit code delivery when configured, or automatically
-                sends a Firebase verification link opening the Liquid Glass verification portal
-                with tab-return detection.
+                Sends a 6-digit verification code as the primary method with an optional one-click
+                verification link inside the same email when SMTP is configured, or falls back
+                automatically to Firebase&apos;s built-in email link portal.
               </p>
             </div>
           </div>
 
-          {/* Channel 2: Optional Firebase SMS Verification */}
+          {/* Channel 2: Optional Google Authenticator / Authy (TOTP) */}
           <div
-            data-testid="settings-channel-sms"
+            data-testid="settings-channel-authenticator"
             className="rounded-2xl p-4 bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 flex items-start gap-3"
           >
             <div className="w-9 h-9 rounded-xl bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 flex items-center justify-center shrink-0">
-              <Smartphone className="w-4 h-4" />
+              <QrCode className="w-4 h-4" />
             </div>
             <div className="min-w-0 flex-1 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                  SMS 6-Digit Verification (Optional)
+                  Google Authenticator / Authy
                 </p>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
-                  Active · Firebase Phone Auth
+                  Active · Zero Setup
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                Delivers real 6-digit SMS security codes directly through Firebase Phone Auth with
-                automatic email-to-mobile detection and zero extra API keys required.
+                Standard RFC 6238 TOTP QR code and copyable Base32 manual setup key. Works offline
+                with Google Authenticator or Authy with replay protection and zero third-party
+                configuration.
               </p>
             </div>
           </div>
         </div>
-
-        {/* Owner-Only Team Mobile Number Directory for Automatic Email -> SMS Detection */}
-        {isAuthenticated && isCurrentUserOwner && onSavePhoneDirectoryEntry && (
-          <div
-            data-testid="owner-phone-directory-panel"
-            className="rounded-2xl p-4 sm:p-5 bg-white/50 dark:bg-slate-900/40 border border-sky-300/35 dark:border-sky-400/20 space-y-4"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-slate-900 dark:text-white">
-                <Smartphone className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                <h3 className="text-sm font-display font-bold">
-                  Pre-Register Team Mobile Numbers
-                </h3>
-              </div>
-              <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/20">
-                {phoneDirectory.length} {phoneDirectory.length === 1 ? 'Email' : 'Emails'}{' '}
-                Registered
-              </span>
-            </div>
-
-            <p className="text-[11.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
-              Map team email addresses to one or more mobile numbers (E.164 format, e.g.{' '}
-              <span className="font-mono-num">+94 77 123 4567</span>). When a team member chooses
-              optional SMS verification, their numbers are detected automatically — showing a
-              Liquid Glass dropdown when multiple numbers are registered.
-            </p>
-
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (phoneDirSaving) return;
-                setPhoneDirNotice(null);
-                const parsedPhones = phoneDirPhonesInput
-                  .split(/[\n,;]+/)
-                  .map((p) => p.trim())
-                  .filter(Boolean);
-                setPhoneDirSaving(true);
-                try {
-                  await onSavePhoneDirectoryEntry(phoneDirEmail, parsedPhones);
-                  setPhoneDirEmail('');
-                  setPhoneDirPhonesInput('');
-                  setPhoneDirNotice({
-                    type: 'ok',
-                    text: 'Team mobile number directory entry saved cleanly.',
-                  });
-                } catch (err) {
-                  setPhoneDirNotice({
-                    type: 'err',
-                    text:
-                      err instanceof Error
-                        ? err.message
-                        : 'Unable to save team mobile numbers.',
-                  });
-                } finally {
-                  setPhoneDirSaving(false);
-                }
-              }}
-              className="grid sm:grid-cols-12 gap-2.5 items-end"
-            >
-              <div className="sm:col-span-5 space-y-1">
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-                  Team Member Email
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={phoneDirEmail}
-                  onChange={(e) => setPhoneDirEmail(e.target.value)}
-                  placeholder="sales.rep@wingsenterprises.lk"
-                  className="liquid-input w-full px-3.5 py-2 rounded-2xl text-xs"
-                />
-              </div>
-              <div className="sm:col-span-5 space-y-1">
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-                  Mobile Numbers (comma-separated, up to 10)
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={phoneDirPhonesInput}
-                  onChange={(e) => setPhoneDirPhonesInput(e.target.value)}
-                  placeholder="+94 77 123 4567, +94 71 987 6543"
-                  className="liquid-input w-full px-3.5 py-2 rounded-2xl text-xs font-mono-num"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <button
-                  type="submit"
-                  disabled={phoneDirSaving || !phoneDirEmail.trim() || !phoneDirPhonesInput.trim()}
-                  className="liquid-btn-primary w-full h-[38px] px-3 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{phoneDirSaving ? 'Saving…' : 'Save'}</span>
-                </button>
-              </div>
-            </form>
-
-            {phoneDirNotice && (
-              <p
-                className={`text-xs font-medium ${
-                  phoneDirNotice.type === 'ok'
-                    ? 'text-emerald-700 dark:text-emerald-300'
-                    : 'text-red-600 dark:text-red-300'
-                }`}
-              >
-                {phoneDirNotice.text}
-              </p>
-            )}
-
-            {phoneDirectory.length > 0 && (
-              <div className="space-y-2 pt-1">
-                {phoneDirectory.map((entry) => (
-                  <div
-                    key={entry.email}
-                    className="rounded-2xl p-3 bg-white/55 dark:bg-slate-900/50 border border-white/75 dark:border-sky-200/15 flex flex-wrap items-center justify-between gap-2.5"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                        {entry.email}
-                      </p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {entry.phoneNumbers.map((num) => (
-                          <span
-                            key={num}
-                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-medium bg-sky-500/10 text-sky-800 dark:text-sky-200 border border-sky-500/20"
-                          >
-                            <Smartphone className="w-2.5 h-2.5" />
-                            {num}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPhoneDirEmail(entry.email);
-                          setPhoneDirPhonesInput(entry.phoneNumbers.join(', '));
-                          setPhoneDirNotice(null);
-                        }}
-                        className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
-                      >
-                        Edit
-                      </button>
-                      {onDeletePhoneDirectoryEntry && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await onDeletePhoneDirectoryEntry(entry.email);
-                              setPhoneDirNotice({
-                                type: 'ok',
-                                text: `Removed directory entry for ${entry.email}.`,
-                              });
-                            } catch (err) {
-                              setPhoneDirNotice({
-                                type: 'err',
-                                text:
-                                  err instanceof Error
-                                    ? err.message
-                                    : 'Unable to delete directory entry.',
-                              });
-                            }
-                          }}
-                          title={`Delete mobile numbers for ${entry.email}`}
-                          className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-semibold text-red-600 dark:text-red-300 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Remove</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Automated Encrypted Database Backup Utility */}

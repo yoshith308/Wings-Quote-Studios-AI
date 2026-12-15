@@ -263,6 +263,14 @@ test('parseFirebaseAuthActionLink detects Firebase verifyEmail action URLs and d
   assert.equal(rootWithCode.isAuthActionPage, true);
   assert.equal(rootWithCode.oobCode, 'sample_code_123');
 
+  const dualEmailToken = parseFirebaseAuthActionLink(
+    '?mode=emailToken&token=v1.abc.def',
+    '/verify-email'
+  );
+  assert.equal(dualEmailToken.isAuthActionPage, true);
+  assert.equal(dualEmailToken.mode, 'emailToken');
+  assert.equal(dualEmailToken.emailToken, 'v1.abc.def');
+
   const normalAppRoute = parseFirebaseAuthActionLink('?approval_portal=1', '/');
   assert.equal(normalAppRoute.isAuthActionPage, false);
 });
@@ -323,17 +331,18 @@ test('computeCooldownRemainingSec and formatCountdownTimer enforce default 60s v
   assert.equal(formatCountdownTimer(0), '0:00');
 });
 
-test('2-channel verification badges and default channel status support only Email and Firebase SMS', () => {
-  assert.deepEqual([...VERIFICATION_CHANNELS], ['email', 'sms']);
+test('2-channel verification badges and default channel status support only Email and Google Authenticator', () => {
+  assert.deepEqual([...VERIFICATION_CHANNELS], ['email', 'authenticator']);
   assert.equal(isValidVerificationChannel('email'), true);
-  assert.equal(isValidVerificationChannel('sms'), true);
+  assert.equal(isValidVerificationChannel('authenticator'), true);
+  assert.equal(isValidVerificationChannel('sms'), false);
   assert.equal(isValidVerificationChannel('phone_call'), false);
   assert.equal(isValidVerificationChannel('whatsapp'), false);
   assert.equal(isValidVerificationChannel('telegram'), false);
 
-  assert.deepEqual(formatVerificationChannelBadge('sms', '+94 •••• 4567'), {
-    label: 'Verified via SMS',
-    detail: '+94 •••• 4567',
+  assert.deepEqual(formatVerificationChannelBadge('authenticator', 'Google Authenticator'), {
+    label: 'Verified via Google Authenticator',
+    detail: 'Google Authenticator',
   });
   assert.deepEqual(formatVerificationChannelBadge('email', 'user@wings.lk'), {
     label: 'Verified via Email',
@@ -344,31 +353,32 @@ test('2-channel verification badges and default channel status support only Emai
     detail: null,
   });
 
-  // Both Firebase-native channels are active by default with zero extra secrets
+  // Both free channels are active by default with zero extra secrets
   assert.equal(DEFAULT_VERIFICATION_CHANNELS_STATUS.email.available, true);
-  assert.equal(DEFAULT_VERIFICATION_CHANNELS_STATUS.sms.available, true);
-  assert.equal(DEFAULT_VERIFICATION_CHANNELS_STATUS.sms.provider, 'firebase_phone');
+  assert.equal(DEFAULT_VERIFICATION_CHANNELS_STATUS.authenticator.available, true);
+  assert.equal(DEFAULT_VERIFICATION_CHANNELS_STATUS.authenticator.provider, 'rfc6238_totp');
+  assert.equal(DEFAULT_VERIFICATION_CHANNELS_STATUS.authenticator.zeroSetup, true);
 });
 
-test('per-channel cooldown state isolates Email and SMS timers independently', () => {
+test('per-channel cooldown state isolates Email and Authenticator timers independently', () => {
   const initial = createInitialChannelCooldowns(0);
-  assert.deepEqual(initial, { email: 0, sms: 0 });
+  assert.deepEqual(initial, { email: 0, authenticator: 0 });
 
-  // Starting a 60s cooldown on SMS must NOT disable Email
-  const afterSms = setChannelCooldownValue(initial, 'sms', 60);
-  assert.equal(afterSms.sms, 60);
-  assert.equal(afterSms.email, 0);
+  // Starting a 60s cooldown on Email must NOT disable Authenticator
+  const afterEmail = setChannelCooldownValue(initial, 'email', 60);
+  assert.equal(afterEmail.email, 60);
+  assert.equal(afterEmail.authenticator, 0);
 
-  // Starting a 30s cooldown on Email keeps SMS at 60
-  const afterEmail = setChannelCooldownValue(afterSms, 'email', 30);
-  assert.deepEqual(afterEmail, { email: 30, sms: 60 });
+  // Starting a 30s cooldown on Authenticator keeps Email at 60
+  const afterBoth = setChannelCooldownValue(afterEmail, 'authenticator', 30);
+  assert.deepEqual(afterBoth, { email: 60, authenticator: 30 });
 
   // Ticking decrements only active channels and clamps cleanly at 0
-  const afterTick = tickChannelCooldowns(afterEmail);
-  assert.deepEqual(afterTick, { email: 29, sms: 59 });
+  const afterTick = tickChannelCooldowns(afterBoth);
+  assert.deepEqual(afterTick, { email: 59, authenticator: 29 });
 
-  const oneSecLeft = { email: 2, sms: 1 };
-  assert.deepEqual(tickChannelCooldowns(oneSecLeft), { email: 1, sms: 0 });
+  const oneSecLeft = { email: 2, authenticator: 1 };
+  assert.deepEqual(tickChannelCooldowns(oneSecLeft), { email: 1, authenticator: 0 });
 
   // No-op tick when all channels are 0 returns identical reference
   assert.strictEqual(tickChannelCooldowns(initial), initial);

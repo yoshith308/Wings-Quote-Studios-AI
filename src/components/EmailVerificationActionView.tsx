@@ -12,10 +12,12 @@ import {
   Sun,
 } from 'lucide-react';
 import { OFFICIAL_WINGS_LOGO_PATH } from '../utils/defaultPresets';
-import { verifyFirebaseEmailActionCode } from '../services/firebase';
+import { auth, verifyFirebaseEmailActionCode } from '../services/firebase';
+import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import {
   sanitizeAuthContinueUrl,
   type FirebaseAuthActionLinkState,
+  type RequestSecurityDetails,
 } from '../utils/accessApproval';
 import { LIQUID_BUTTON_SPRING, LIQUID_MODAL_SPRING } from '../utils/liquidModalMotion';
 
@@ -24,6 +26,10 @@ interface EmailVerificationActionViewProps {
   isDark: boolean;
   onToggleTheme: () => void;
   onNavigateToApp: (targetUrl: string) => void;
+  onEmailLinkTokenVerified?: (payload: {
+    securityDetails?: RequestSecurityDetails;
+    maskedDestination?: string;
+  }) => Promise<void>;
 }
 
 type VerificationStatus = 'verifying' | 'success' | 'error' | 'preview';
@@ -33,6 +39,7 @@ export const EmailVerificationActionView: React.FC<EmailVerificationActionViewPr
   isDark,
   onToggleTheme,
   onNavigateToApp,
+  onEmailLinkTokenVerified,
 }) => {
   const safeContinueUrl = useMemo(
     () =>
@@ -43,7 +50,15 @@ export const EmailVerificationActionView: React.FC<EmailVerificationActionViewPr
     [actionLink.continueUrl]
   );
 
-  const hasVerifiableCode = actionLink.mode === 'verifyEmail' && Boolean(actionLink.oobCode);
+  const isFirebaseEmailLink = actionLink.mode === 'verifyEmail' && Boolean(actionLink.oobCode);
+  const isSignedEmailTokenLink =
+    actionLink.mode === 'emailToken' && Boolean(actionLink.emailToken);
+  const hasVerifiableCode = isFirebaseEmailLink || isSignedEmailTokenLink;
+  const actionExecutionKey = isSignedEmailTokenLink
+    ? `emailToken:${actionLink.emailToken}`
+    : isFirebaseEmailLink
+      ? `oob:${actionLink.oobCode}`
+      : '';
 
   const [status, setStatus] = useState<VerificationStatus>(() =>
     hasVerifiableCode && !actionLink.isPreview ? 'verifying' : 'preview'
@@ -57,7 +72,7 @@ export const EmailVerificationActionView: React.FC<EmailVerificationActionViewPr
   const attemptedCodeRef = useRef<string | null>(null);
 
   const runVerification = useCallback(async () => {
-    if (!actionLink.oobCode) {
+    if (!hasVerifiableCode) {
       setStatus('preview');
       return;
     }
@@ -65,6 +80,52 @@ export const EmailVerificationActionView: React.FC<EmailVerificationActionViewPr
     setErrorMessage(null);
     setErrorCode(null);
     try {
+      if (isSignedEmailTokenLink) {
+        if (typeof auth.authStateReady === 'function') {
+          await auth.authStateReady();
+        }
+        const currentUser = auth.currentUser;
+        if (!currentUser) {
+          setStatus('error');
+          setErrorCode('auth/sign-in-required');
+          setErrorMessage(
+            'Please open this link in the same browser where you are signed in to Wings Enterprises — or return to your sign-in tab and enter the 6-digit code from this email.'
+          );
+          return;
+        }
+        const clientTimezone =
+          typeof Intl !== 'undefined'
+            ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+            : '';
+        const resp = await authFetch('/api/auth/verify-email-link-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            token: actionLink.emailToken,
+            displayName: currentUser.displayName || '',
+            timezone: clientTimezone,
+          }),
+        });
+        const data = await readJsonResponse<{
+          ok?: boolean;
+          maskedDestination?: string;
+          securityDetails?: RequestSecurityDetails;
+        }>(resp, 'Unable to confirm email verification link');
+
+        if (onEmailLinkTokenVerified) {
+          await onEmailLinkTokenVerified({
+            securityDetails: data.securityDetails,
+            maskedDestination: data.maskedDestination || currentUser.email || undefined,
+          });
+        }
+
+        setVerifiedEmail(data.maskedDestination || currentUser.email || null);
+        setStatus('success');
+        setCountdown(5);
+        setAutoRedirectPaused(false);
+        return;
+      }
+
       const result = await verifyFirebaseEmailActionCode(actionLink.oobCode);
       setVerifiedEmail(result.email);
       setStatus('success');
@@ -83,14 +144,20 @@ export const EmailVerificationActionView: React.FC<EmailVerificationActionViewPr
           : 'This email verification link could not be confirmed. It may have expired or already been used.'
       );
     }
-  }, [actionLink.oobCode]);
+  }, [
+    actionLink.emailToken,
+    actionLink.oobCode,
+    hasVerifiableCode,
+    isSignedEmailTokenLink,
+    onEmailLinkTokenVerified,
+  ]);
 
   useEffect(() => {
-    if (!hasVerifiableCode || actionLink.isPreview) return;
-    if (attemptedCodeRef.current === actionLink.oobCode) return;
-    attemptedCodeRef.current = actionLink.oobCode;
+    if (!hasVerifiableCode || actionLink.isPreview || !actionExecutionKey) return;
+    if (attemptedCodeRef.current === actionExecutionKey) return;
+    attemptedCodeRef.current = actionExecutionKey;
     void runVerification();
-  }, [actionLink.isPreview, actionLink.oobCode, hasVerifiableCode, runVerification]);
+  }, [actionExecutionKey, actionLink.isPreview, hasVerifiableCode, runVerification]);
 
   useEffect(() => {
     if (status !== 'success' || autoRedirectPaused) return;
@@ -109,7 +176,10 @@ export const EmailVerificationActionView: React.FC<EmailVerificationActionViewPr
   };
 
   const isUnsupportedMode =
-    actionLink.mode !== 'verifyEmail' && actionLink.mode !== 'unknown' && Boolean(actionLink.oobCode);
+    actionLink.mode !== 'verifyEmail' &&
+    actionLink.mode !== 'emailToken' &&
+    actionLink.mode !== 'unknown' &&
+    Boolean(actionLink.oobCode);
 
   return (
     <div className="min-h-screen liquid-canvas text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center px-4 py-8 relative overflow-hidden">
@@ -322,7 +392,9 @@ export const EmailVerificationActionView: React.FC<EmailVerificationActionViewPr
                   <h1 className="text-xl sm:text-2xl font-display font-bold text-slate-900 dark:text-white tracking-tight">
                     {errorCode === 'auth/expired-action-code'
                       ? 'Verification Link Expired'
-                      : 'Verification Link Already Used or Invalid'}
+                      : errorCode === 'auth/sign-in-required'
+                        ? 'Sign In Required to Confirm'
+                        : 'Verification Link Already Used or Invalid'}
                   </h1>
                   <div className="rounded-2xl p-3.5 bg-amber-500/[0.08] dark:bg-amber-950/30 border border-amber-500/25 text-xs text-amber-900 dark:text-amber-200 leading-relaxed text-left">
                     {errorMessage}
@@ -342,7 +414,7 @@ export const EmailVerificationActionView: React.FC<EmailVerificationActionViewPr
                     <ArrowRight className="w-4 h-4" />
                   </motion.button>
 
-                  {actionLink.oobCode && (
+                  {hasVerifiableCode && (
                     <motion.button
                       type="button"
                       whileHover={{ scale: 1.015 }}

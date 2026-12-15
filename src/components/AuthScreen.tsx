@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import QRCode from 'qrcode';
 import {
   ShieldCheck,
   Sun,
@@ -15,12 +16,13 @@ import {
   LogOut,
   RefreshCw,
   Ban,
-  Smartphone,
+  QrCode,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { OFFICIAL_WINGS_LOGO_PATH } from '../utils/defaultPresets';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import { LiquidOtpInput } from './LiquidOtpInput';
-import { LiquidSelect, type LiquidSelectOption } from './LiquidSelect';
 import {
   DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
   createInitialChannelCooldowns,
@@ -29,22 +31,15 @@ import {
   setChannelCooldownValue,
   tickChannelCooldowns,
   type ChannelCooldownMap,
-  type DetectedPhoneNumber,
   type EmailVerificationDeliveryMode,
   type RequestSecurityDetails,
   type VerificationChannel,
 } from '../utils/accessApproval';
 import {
-  clearMfaRecaptcha,
-  confirmStandaloneSmsVerification,
-  getFirebaseErrorCode,
   getVerificationLinkCooldownRemaining,
   reloadCurrentUserEmailVerified,
   sendFirebaseVerificationEmail,
-  startStandaloneSmsVerification,
-  type StandaloneSmsSession,
 } from '../services/firebase';
-import { normalizeInternationalPhone, validateInternationalPhone } from '../utils/mfaPhoneUtils';
 import { LIQUID_MODAL_SPRING } from '../utils/liquidModalMotion';
 
 export interface ApprovalGateProps {
@@ -80,8 +75,6 @@ interface AuthScreenProps {
 
 type UiEmailDeliveryMode = 'checking' | EmailVerificationDeliveryMode;
 
-const SMS_RECAPTCHA_CONTAINER_ID = 'auth-sms-recaptcha-container';
-
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   onGoogleSignIn,
   onEmailSignIn,
@@ -100,7 +93,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
 
-  // Step 1: 2-Channel Firebase-Native Verification (Email default | Optional SMS via Firebase Phone Auth)
+  // Step 1: 2 Free Verification Methods (Email default | Optional Google Authenticator TOTP)
   const [activeChannel, setActiveChannel] = useState<VerificationChannel>('email');
   const [channelCooldowns, setChannelCooldowns] = useState<ChannelCooldownMap>(() =>
     createInitialChannelCooldowns(0)
@@ -109,8 +102,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     createInitialChannelCooldowns(DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC)
   );
 
-  // Email Channel State
+  // Channel 1: Email Verification State
   const [emailDeliveryMode, setEmailDeliveryMode] = useState<UiEmailDeliveryMode>('checking');
+  const [emailSupportsDualLink, setEmailSupportsDualLink] = useState(false);
   const [emailOtpCode, setEmailOtpCode] = useState('');
   const [emailChallengeToken, setEmailChallengeToken] = useState<string | null>(null);
   const [emailSending, setEmailSending] = useState(false);
@@ -118,25 +112,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [emailError, setEmailError] = useState<string | null>(null);
   const [emailInfo, setEmailInfo] = useState<string | null>(null);
 
-  // SMS Channel State (Firebase Phone Auth + Email-to-Mobile Auto-Detection)
-  const [detectingNumbers, setDetectingNumbers] = useState(false);
-  const [detectedNumbers, setDetectedNumbers] = useState<DetectedPhoneNumber[]>([]);
-  const [selectedNumberId, setSelectedNumberId] = useState<string>('');
-  const [useManualPhone, setUseManualPhone] = useState(false);
-  const [manualPhoneInput, setManualPhoneInput] = useState('');
-  const [smsSession, setSmsSession] = useState<StandaloneSmsSession | null>(null);
-  const [smsOtpCode, setSmsOtpCode] = useState('');
-  const [smsSending, setSmsSending] = useState(false);
-  const [smsVerifying, setSmsVerifying] = useState(false);
-  const [smsError, setSmsError] = useState<string | null>(null);
-  const [smsErrorCode, setSmsErrorCode] = useState<string | null>(null);
-  const [smsInfo, setSmsInfo] = useState<string | null>(null);
+  // Channel 2: Google Authenticator / Authy (RFC 6238 TOTP) State
+  const [totpLoading, setTotpLoading] = useState(false);
+  const [totpSetupToken, setTotpSetupToken] = useState<string | null>(null);
+  const [totpManualKey, setTotpManualKey] = useState<string>('');
+  const [totpQrDataUrl, setTotpQrDataUrl] = useState<string>('');
+  const [totpCopied, setTotpCopied] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
+  const [totpVerifying, setTotpVerifying] = useState(false);
+  const [totpError, setTotpError] = useState<string | null>(null);
 
   const autoSentEmailRef = useRef<string | null>(null);
   const confirmingVerificationRef = useRef(false);
+  const totpInitInFlightRef = useRef(false);
 
   // Independent per-channel 1-second cooldown ticker
-  const hasActiveCooldown = channelCooldowns.email > 0 || channelCooldowns.sms > 0;
+  const hasActiveCooldown = channelCooldowns.email > 0 || channelCooldowns.authenticator > 0;
   useEffect(() => {
     if (!hasActiveCooldown) return;
     const timer = window.setInterval(() => {
@@ -155,40 +146,54 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setChannelCooldowns((prev) => setChannelCooldownValue(prev, channel, safeSec));
   }, []);
 
-  const loadDetectedPhoneNumbers = useCallback(async () => {
-    setDetectingNumbers(true);
+  const initializeTotpSetup = useCallback(async () => {
+    if (!approvalGate || approvalGate.step !== 'email_otp') return;
+    if (totpInitInFlightRef.current) return;
+    totpInitInFlightRef.current = true;
+    setTotpLoading(true);
+    setTotpError(null);
+    setTotpCopied(false);
     try {
-      const resp = await authFetch('/api/auth/phone-numbers', { method: 'GET' });
-      if (!resp.ok) {
-        setDetectedNumbers([]);
-        setSelectedNumberId('');
-        setUseManualPhone(true);
-        return;
-      }
+      const resp = await authFetch('/api/auth/totp/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
       const data = await readJsonResponse<{
         ok?: boolean;
-        numbers?: DetectedPhoneNumber[];
-      }>(resp, 'Unable to detect linked mobile numbers');
+        totpSetupToken?: string;
+        manualKey?: string;
+        otpauthUri?: string;
+      }>(resp, 'Unable to initialize Authenticator QR code');
 
-      const list = Array.isArray(data.numbers) ? data.numbers : [];
-      setDetectedNumbers(list);
-      if (list.length > 0) {
-        setSelectedNumberId((prev) =>
-          list.some((item) => item.id === prev) ? prev : list[0].id
-        );
-        setUseManualPhone(false);
-      } else {
-        setSelectedNumberId('');
-        setUseManualPhone(true);
+      if (!data.totpSetupToken || !data.otpauthUri) {
+        throw new Error('Authenticator setup response was incomplete. Please try refreshing.');
       }
-    } catch {
-      setDetectedNumbers([]);
-      setSelectedNumberId('');
-      setUseManualPhone(true);
+
+      const qrUrl = await QRCode.toDataURL(data.otpauthUri, {
+        width: 220,
+        margin: 1,
+        errorCorrectionLevel: 'M',
+        color: {
+          dark: '#0f172a',
+          light: '#ffffff',
+        },
+      });
+      setTotpSetupToken(data.totpSetupToken);
+      setTotpManualKey(data.manualKey || '');
+      setTotpQrDataUrl(qrUrl);
+      setTotpCode('');
+    } catch (err) {
+      setTotpError(
+        err instanceof Error
+          ? err.message
+          : 'Could not generate Authenticator QR code. Please retry or use Email Verification.'
+      );
     } finally {
-      setDetectingNumbers(false);
+      totpInitInFlightRef.current = false;
+      setTotpLoading(false);
     }
-  }, []);
+  }, [approvalGate]);
 
   const handleConfirmFirebaseEmailVerification = useCallback(
     async (opts?: { silentIfUnverified?: boolean }) => {
@@ -303,12 +308,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           ok?: boolean;
           deliveryMode?: EmailVerificationDeliveryMode;
           emailVerified?: boolean;
+          supportsDualLink?: boolean;
           cooldownSec?: number;
           challengeToken?: string;
         }>(resp, 'Unable to dispatch email verification');
 
         if (data.deliveryMode === 'smtp_otp' && data.challengeToken) {
           setEmailDeliveryMode('smtp_otp');
+          setEmailSupportsDualLink(Boolean(data.supportsDualLink));
           setEmailChallengeToken(data.challengeToken);
           setEmailOtpCode('');
           startChannelCooldown(
@@ -316,7 +323,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             Number(data.cooldownSec) || DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC
           );
           setEmailInfo(
-            `A 6-digit verification code was sent to ${approvalGate.email}. Enter it below within 10 minutes.`
+            data.supportsDualLink
+              ? `A 6-digit verification code and one-click verification link were sent to ${approvalGate.email}.`
+              : `A 6-digit verification code was sent to ${approvalGate.email}. Enter it below within 10 minutes.`
           );
           return;
         }
@@ -367,20 +376,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         autoSentEmailRef.current = approvalGate.email;
         setActiveChannel('email');
         setEmailDeliveryMode('checking');
+        setEmailSupportsDualLink(false);
         setEmailError(null);
         setEmailInfo(null);
-        setSmsError(null);
-        setSmsErrorCode(null);
-        setSmsInfo(null);
-        setSmsSession(null);
-        setSmsOtpCode('');
+        setTotpSetupToken(null);
+        setTotpManualKey('');
+        setTotpQrDataUrl('');
+        setTotpCode('');
+        setTotpError(null);
+        setTotpCopied(false);
 
         const existingRem = getVerificationLinkCooldownRemaining(approvalGate.email);
         if (existingRem > 0) {
           startChannelCooldown('email', existingRem);
         }
-
-        void loadDetectedPhoneNumbers();
 
         if (approvalGate.autoVerifyFromDeepLink) {
           void handleConfirmFirebaseEmailVerification({ silentIfUnverified: false });
@@ -391,23 +400,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     } else {
       autoSentEmailRef.current = null;
       confirmingVerificationRef.current = false;
-      clearMfaRecaptcha(SMS_RECAPTCHA_CONTAINER_ID);
+      totpInitInFlightRef.current = false;
       setActiveChannel('email');
       setEmailDeliveryMode('checking');
+      setEmailSupportsDualLink(false);
       setEmailOtpCode('');
       setEmailChallengeToken(null);
       setEmailError(null);
       setEmailInfo(null);
-      setDetectingNumbers(false);
-      setDetectedNumbers([]);
-      setSelectedNumberId('');
-      setUseManualPhone(false);
-      setManualPhoneInput('');
-      setSmsSession(null);
-      setSmsOtpCode('');
-      setSmsError(null);
-      setSmsErrorCode(null);
-      setSmsInfo(null);
+      setTotpLoading(false);
+      setTotpSetupToken(null);
+      setTotpManualKey('');
+      setTotpQrDataUrl('');
+      setTotpCode('');
+      setTotpVerifying(false);
+      setTotpError(null);
+      setTotpCopied(false);
       setChannelCooldowns(createInitialChannelCooldowns(0));
     }
   }, [
@@ -415,9 +423,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     approvalGate?.email,
     approvalGate?.autoVerifyFromDeepLink,
     handleConfirmFirebaseEmailVerification,
-    loadDetectedPhoneNumbers,
     startChannelCooldown,
     triggerEmailVerificationDispatch,
+  ]);
+
+  // Lazy-initialize TOTP QR code when user opens the optional Google Authenticator tab
+  useEffect(() => {
+    if (
+      approvalGate?.step === 'email_otp' &&
+      activeChannel === 'authenticator' &&
+      !totpSetupToken &&
+      !totpLoading &&
+      !totpError
+    ) {
+      void initializeTotpSetup();
+    }
+  }, [
+    activeChannel,
+    approvalGate?.step,
+    initializeTotpSetup,
+    totpError,
+    totpLoading,
+    totpSetupToken,
   ]);
 
   // Automatic tab-return & 5-second background detection when waiting for Firebase email link click
@@ -500,97 +527,40 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   };
 
-  // SMS Channel helpers
-  const selectedDetectedNumber = useMemo(
-    () => detectedNumbers.find((n) => n.id === selectedNumberId) || detectedNumbers[0] || null,
-    [detectedNumbers, selectedNumberId]
-  );
-
-  const dropdownOptions = useMemo<LiquidSelectOption[]>(
-    () =>
-      detectedNumbers.map((num) => ({
-        value: num.id,
-        label: num.maskedNumber,
-        description: num.sourceLabel,
-      })),
-    [detectedNumbers]
-  );
-
-  const isShowingManualPhone = useManualPhone || detectedNumbers.length === 0;
-
-  const handleSendSmsCode = async () => {
-    if (smsSending || channelCooldowns.sms > 0) return;
-
-    let targetPhone = '';
-    if (!isShowingManualPhone && selectedDetectedNumber) {
-      targetPhone = selectedDetectedNumber.e164;
-    } else {
-      const trimmed = manualPhoneInput.trim();
-      const candidate = trimmed.startsWith('+') ? trimmed : `+${trimmed.replace(/\D/g, '')}`;
-      const normalized = normalizeInternationalPhone(candidate);
-      const phoneError = validateInternationalPhone(normalized);
-      if (phoneError) {
-        setSmsError(phoneError);
-        setSmsErrorCode('auth/invalid-phone-number');
-        return;
-      }
-      targetPhone = normalized;
-    }
-
-    setSmsSending(true);
-    setSmsError(null);
-    setSmsErrorCode(null);
-    setSmsInfo(null);
+  // Channel 2: Google Authenticator / Authy TOTP Verification
+  const handleCopyManualTotpKey = async () => {
+    if (!totpManualKey) return;
     try {
-      const session = await startStandaloneSmsVerification(
-        targetPhone,
-        SMS_RECAPTCHA_CONTAINER_ID
-      );
-      setSmsSession(session);
-      setSmsOtpCode('');
-      startChannelCooldown('sms', DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC);
-      setSmsInfo(
-        `A 6-digit SMS code was sent to ${session.maskedPhoneNumber}. Enter it below to verify once.`
-      );
-    } catch (err) {
-      const code = getFirebaseErrorCode(err);
-      setSmsErrorCode(code || null);
-      setSmsError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to send the SMS verification code right now. You can switch to Email Verification below.'
-      );
-    } finally {
-      setSmsSending(false);
+      await navigator.clipboard.writeText(totpManualKey.replace(/\s+/g, ''));
+      setTotpCopied(true);
+      window.setTimeout(() => setTotpCopied(false), 2000);
+    } catch {
+      // Clipboard may be restricted in some iframes; manual key remains selectable
     }
   };
 
-  const handleVerifySmsCode = async (e: React.FormEvent) => {
+  const handleVerifyTotpCode = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!approvalGate || !smsSession || smsVerifying) return;
-    const cleanCode = smsOtpCode.replace(/\D/g, '').slice(0, 6);
+    if (!approvalGate || !totpSetupToken || totpVerifying) return;
+    const cleanCode = totpCode.replace(/\D/g, '').slice(0, 6);
     if (cleanCode.length !== 6) {
-      setSmsError('Please enter all 6 digits of your SMS verification code.');
+      setTotpError('Please enter all 6 digits shown in Google Authenticator or Authy.');
       return;
     }
 
-    setSmsVerifying(true);
-    setSmsError(null);
-    setSmsErrorCode(null);
+    setTotpVerifying(true);
+    setTotpError(null);
     try {
-      const confirmed = await confirmStandaloneSmsVerification(
-        smsSession.verificationId,
-        cleanCode
-      );
       const clientTimezone =
         typeof Intl !== 'undefined'
           ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
           : '';
-      const resp = await authFetch('/api/auth/confirm-firebase-sms-verification', {
+      const resp = await authFetch('/api/auth/totp/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          expectedPhoneNumber: confirmed.phoneNumber || smsSession.phoneNumber,
+          code: cleanCode,
+          totpSetupToken,
           displayName: approvalGate.displayName,
           timezone: clientTimezone,
         }),
@@ -600,26 +570,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         verificationChannel?: VerificationChannel;
         maskedDestination?: string;
         securityDetails?: RequestSecurityDetails;
-      }>(resp, 'Unable to confirm SMS verification');
+      }>(resp, 'Authenticator verification failed');
 
       await approvalGate.onOtpVerified(data.securityDetails, {
-        verificationChannel: 'sms',
-        maskedDestination:
-          data.maskedDestination || confirmed.maskedPhoneNumber || smsSession.maskedPhoneNumber,
+        verificationChannel: 'authenticator',
+        maskedDestination: data.maskedDestination || 'Google Authenticator',
       });
     } catch (err) {
-      const code = getFirebaseErrorCode(err);
-      setSmsErrorCode(code || null);
-      setSmsError(err instanceof Error ? err.message : 'Invalid SMS verification code.');
+      setTotpError(
+        err instanceof Error
+          ? err.message
+          : 'Invalid Authenticator code. Check the current 6-digit code and try again.'
+      );
     } finally {
-      setSmsVerifying(false);
+      setTotpVerifying(false);
     }
-  };
-
-  const handleSwitchToEmailChannel = () => {
-    setActiveChannel('email');
-    setSmsError(null);
-    setSmsErrorCode(null);
   };
 
   const handleGoogle = async () => {
@@ -658,7 +623,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       } else {
         await onEmailSignUp(email.trim(), password, displayName.trim());
         setInfoNotice(
-          'Account created! Complete the one-time Email or SMS verification to request workspace access.'
+          'Account created! Complete the one-time Email or Google Authenticator verification to request workspace access.'
         );
       }
     } catch (err) {
@@ -667,34 +632,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setLoading(false);
     }
   };
-
-  const smsSendButtonLabel = useMemo(() => {
-    if (smsSending) return 'Sending SMS Code…';
-    if (channelCooldowns.sms > 0) return `Resend SMS in ${formatCountdownTimer(channelCooldowns.sms)}`;
-    if (smsSession) return 'Resend 6-Digit SMS Code';
-    if (!isShowingManualPhone && detectedNumbers.length === 1 && selectedDetectedNumber) {
-      return `Send SMS Code to ${selectedDetectedNumber.maskedNumber}`;
-    }
-    return 'Send 6-Digit SMS Code';
-  }, [
-    smsSending,
-    channelCooldowns.sms,
-    smsSession,
-    isShowingManualPhone,
-    detectedNumbers.length,
-    selectedDetectedNumber,
-  ]);
-
-  const showSwitchToEmailCta = Boolean(
-    smsError &&
-      (smsErrorCode === 'auth/operation-not-allowed' ||
-        smsErrorCode === 'auth/requires-recent-login' ||
-        smsErrorCode === 'auth/too-many-requests' ||
-        smsErrorCode === 'auth/captcha-check-failed' ||
-        smsErrorCode === 'auth/credential-already-in-use' ||
-        smsErrorCode === 'auth/quota-exceeded' ||
-        /email verification|not enabled|recent|captcha|too many/i.test(smsError))
-  );
 
   return (
     <div className="min-h-screen liquid-canvas flex items-center justify-center px-4 py-10 relative overflow-hidden">
@@ -779,8 +716,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   {approvalGate.step === 'blocked' || approvalGate.step === 'declined' ? (
                     <Ban className="w-3.5 h-3.5" />
                   ) : approvalGate.step === 'email_otp' ? (
-                    activeChannel === 'sms' ? (
-                      <Smartphone className="w-3.5 h-3.5" />
+                    activeChannel === 'authenticator' ? (
+                      <QrCode className="w-3.5 h-3.5" />
                     ) : (
                       <Mail className="w-3.5 h-3.5" />
                     )
@@ -798,8 +735,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
                 <h1 className="mt-4 text-2xl sm:text-3xl font-display font-bold text-slate-900 dark:text-white tracking-tight">
                   {approvalGate.step === 'email_otp'
-                    ? activeChannel === 'sms'
-                      ? 'SMS 2-Step Verification'
+                    ? activeChannel === 'authenticator'
+                      ? 'Authenticator Verification'
                       : 'Email 2-Step Verification'
                     : approvalGate.step === 'waiting_approval'
                       ? 'Waiting for Approval'
@@ -807,8 +744,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </h1>
                 <p className="mt-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                   {approvalGate.step === 'email_otp'
-                    ? activeChannel === 'sms'
-                      ? 'Verify your mobile number with a real 6-digit Firebase SMS code before requesting one-time workspace approval.'
+                    ? activeChannel === 'authenticator'
+                      ? 'Scan the QR code with Google Authenticator or Authy and enter the 6-digit code — 100% free and works offline.'
                       : 'Confirm your email address once before requesting one-time workspace owner approval.'
                     : approvalGate.step === 'waiting_approval'
                       ? 'Your identity is verified and security details (device, IP, browser, location, and timestamp) have been sent to the workspace owners.'
@@ -863,7 +800,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             )}
           </div>
 
-          {/* Step 1: 2-Channel Verification (Email Default | Optional Firebase Phone Auth SMS) */}
+          {/* Step 1: 2 Free Verification Methods (Email Default | Optional Google Authenticator TOTP) */}
           {approvalGate?.step === 'email_otp' && (
             <div data-testid="step1-verification-card" className="mt-6 space-y-4">
               {/* 2-Option Liquid Glass Channel Switcher */}
@@ -879,7 +816,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   data-testid="channel-tab-email"
                   onClick={() => {
                     setActiveChannel('email');
-                    setSmsError(null);
+                    setTotpError(null);
                   }}
                   className={`py-2 px-3 rounded-full text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                     activeChannel === 'email'
@@ -893,20 +830,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={activeChannel === 'sms'}
-                  data-testid="channel-tab-sms"
+                  aria-selected={activeChannel === 'authenticator'}
+                  data-testid="channel-tab-authenticator"
                   onClick={() => {
-                    setActiveChannel('sms');
+                    setActiveChannel('authenticator');
                     setEmailError(null);
                   }}
                   className={`py-2 px-3 rounded-full text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                    activeChannel === 'sms'
+                    activeChannel === 'authenticator'
                       ? 'liquid-jelly-pill text-slate-950 dark:text-white'
                       : 'text-slate-600 dark:text-slate-300'
                   }`}
                 >
-                  <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                  <span>SMS 6-Digit</span>
+                  <QrCode className="w-3.5 h-3.5 shrink-0" />
+                  <span>Authenticator</span>
                 </button>
               </div>
 
@@ -918,16 +855,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     {approvalGate.email}
                   </span>
                 </div>
-                {activeChannel === 'sms' && (
+                {activeChannel === 'authenticator' && (
                   <button
                     type="button"
-                    disabled={detectingNumbers}
-                    onClick={() => void loadDetectedPhoneNumbers()}
-                    title="Refresh detected mobile numbers"
-                    className="liquid-btn-ghost px-2 py-1 rounded-full text-[10.5px] font-semibold text-sky-700 dark:text-sky-300 inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                    disabled={totpLoading}
+                    onClick={() => void initializeTotpSetup()}
+                    title="Generate a fresh Authenticator QR code"
+                    className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[10.5px] font-semibold text-sky-700 dark:text-sky-300 inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
                   >
-                    <RefreshCw className={`w-3 h-3 ${detectingNumbers ? 'animate-spin' : ''}`} />
-                    <span>Detect</span>
+                    <RefreshCw className={`w-3 h-3 ${totpLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh QR</span>
                   </button>
                 )}
               </div>
@@ -961,6 +898,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           </span>
                         )}
                       </div>
+
+                      <p className="text-[11.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {emailSupportsDualLink
+                          ? 'Enter the 6-digit code from your email, or click the verification link inside the same email.'
+                          : 'Enter the 6-digit verification code sent to your inbox.'}
+                      </p>
 
                       <form onSubmit={handleVerifySmtpEmailOtp} className="space-y-3">
                         <LiquidOtpInput
@@ -1157,218 +1100,132 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </div>
               )}
 
-              {/* CHANNEL 2: OPTIONAL FIREBASE PHONE AUTH SMS 6-DIGIT CODE */}
-              {activeChannel === 'sms' && (
-                <div data-testid="sms-verification-panel" className="space-y-3.5">
-                  {detectingNumbers ? (
-                    <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-5 flex flex-col items-center gap-2.5 text-center">
-                      <RefreshCw className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin" />
-                      <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
-                        Detecting mobile numbers linked to {approvalGate.email}…
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-4 text-left space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
-                          <Smartphone className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                          <span>
-                            {!isShowingManualPhone && detectedNumbers.length >= 2
-                              ? `Select Registered Mobile (${detectedNumbers.length})`
-                              : !isShowingManualPhone && detectedNumbers.length === 1
-                                ? 'Detected Mobile Number'
-                                : 'Enter Mobile Number for SMS'}
-                          </span>
-                        </div>
-                        {channelCooldowns.sms > 0 && (
-                          <span
-                            data-testid="sms-cooldown-badge"
-                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-mono-num font-semibold bg-white/65 dark:bg-slate-900/55 text-slate-700 dark:text-slate-200 border border-sky-500/25"
-                          >
-                            <Clock className="w-3 h-3" />
-                            {formatCountdownTimer(channelCooldowns.sms)}
-                          </span>
-                        )}
+              {/* CHANNEL 2: OPTIONAL GOOGLE AUTHENTICATOR / AUTHY (RFC 6238 TOTP) */}
+              {activeChannel === 'authenticator' && (
+                <div data-testid="authenticator-verification-panel" className="space-y-3.5">
+                  <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 p-4 text-left space-y-3.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+                        <QrCode className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                        <span>Google Authenticator / Authy</span>
                       </div>
+                      <span
+                        data-testid="authenticator-zero-setup-badge"
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/12 text-sky-800 dark:text-sky-200 border border-sky-500/20"
+                      >
+                        <ShieldCheck className="w-3 h-3" />
+                        No Setup Needed · Works Offline
+                      </span>
+                    </div>
 
-                      {/* Case A: 2+ detected numbers -> Liquid Glass Dropdown */}
-                      {!isShowingManualPhone && detectedNumbers.length >= 2 && (
-                        <div className="space-y-2">
-                          <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                            Multiple mobile numbers were detected for your email. Choose which
-                            number should receive your Firebase 6-digit SMS code:
-                          </p>
-                          <LiquidSelect
-                            value={selectedDetectedNumber?.id || ''}
-                            onChange={(val) => {
-                              setSelectedNumberId(val);
-                              setSmsError(null);
-                              setSmsErrorCode(null);
-                            }}
-                            options={dropdownOptions}
-                            ariaLabel="Select detected mobile number for SMS"
-                            placeholder="Select mobile number…"
-                            className="w-full"
-                            minMenuWidth={280}
-                          />
+                    {totpLoading ? (
+                      <div className="py-8 flex flex-col items-center justify-center gap-2.5 text-center">
+                        <RefreshCw className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin" />
+                        <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                          Generating your secure TOTP QR code…
+                        </p>
+                      </div>
+                    ) : totpQrDataUrl ? (
+                      <div className="space-y-3">
+                        <p className="text-[11.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                          Open <strong>Google Authenticator</strong> or <strong>Authy</strong>, scan
+                          this QR code, and enter the 6-digit code below.
+                        </p>
+
+                        {/* High-contrast crisp QR container for reliable scanning in Light & Dark themes */}
+                        <div className="flex justify-center">
+                          <div className="p-3 rounded-2xl bg-white border border-slate-200/90 shadow-sm inline-flex">
+                            <img
+                              src={totpQrDataUrl}
+                              alt="Google Authenticator TOTP QR Code"
+                              data-testid="totp-qr-image"
+                              className="w-44 h-44 object-contain"
+                            />
+                          </div>
                         </div>
-                      )}
 
-                      {/* Case B: Exactly 1 detected number -> Auto-selected pill */}
-                      {!isShowingManualPhone &&
-                        detectedNumbers.length === 1 &&
-                        selectedDetectedNumber && (
-                          <div className="rounded-2xl px-3.5 py-2.5 bg-sky-500/10 border border-sky-500/25 flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <Smartphone className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                              <div className="min-w-0">
-                                <p className="text-xs font-mono-num font-semibold text-slate-900 dark:text-white truncate">
-                                  {selectedDetectedNumber.maskedNumber}
-                                </p>
-                                <p className="text-[10.5px] text-slate-600 dark:text-slate-300 truncate">
-                                  {selectedDetectedNumber.sourceLabel}
-                                </p>
-                              </div>
+                        {/* Copyable Manual Base32 Setup Key */}
+                        {totpManualKey && (
+                          <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.05] border border-slate-900/10 dark:border-white/10 px-3 py-2 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-[10px] uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400">
+                                Manual Setup Key
+                              </p>
+                              <p
+                                data-testid="totp-manual-key"
+                                className="text-xs font-mono-num font-semibold text-slate-800 dark:text-slate-100 select-all break-all"
+                              >
+                                {totpManualKey}
+                              </p>
                             </div>
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-800 dark:text-sky-200 shrink-0">
-                              Auto-Selected
-                            </span>
+                            <button
+                              type="button"
+                              data-testid="copy-totp-key-btn"
+                              onClick={() => void handleCopyManualTotpKey()}
+                              className="liquid-btn-ghost px-2.5 py-1.5 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                            >
+                              {totpCopied ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
                           </div>
                         )}
 
-                      {/* Case C: 0 detected numbers or manual entry */}
-                      {isShowingManualPhone && (
-                        <div className="space-y-1.5">
-                          <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                            Enter your mobile number in international format to receive a real
-                            6-digit SMS code via Firebase Phone Auth.
-                          </p>
-                          <input
-                            type="tel"
-                            value={manualPhoneInput}
-                            onChange={(e) => {
-                              setManualPhoneInput(e.target.value);
-                              setSmsError(null);
-                              setSmsErrorCode(null);
-                            }}
-                            placeholder="+94 77 123 4567"
-                            aria-label="Mobile number with country code"
-                            className="liquid-input w-full px-3.5 py-2.5 rounded-2xl text-sm font-mono-num"
+                        <form onSubmit={handleVerifyTotpCode} className="space-y-3 pt-1">
+                          <LiquidOtpInput
+                            value={totpCode}
+                            onChange={setTotpCode}
+                            disabled={totpVerifying}
+                            ariaLabelPrefix="Authenticator code digit"
+                            testIdPrefix="totp-otp-digit"
                           />
-                        </div>
-                      )}
-
-                      <button
-                        type="button"
-                        data-testid="send-sms-otp-btn"
-                        disabled={
-                          smsSending ||
-                          channelCooldowns.sms > 0 ||
-                          (isShowingManualPhone && !manualPhoneInput.trim())
-                        }
-                        onClick={() => void handleSendSmsCode()}
-                        className="liquid-btn-primary w-full h-10 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
-                      >
-                        <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{smsSendButtonLabel}</span>
-                      </button>
-
-                      {detectedNumbers.length > 0 && (
-                        <div className="flex justify-end">
                           <button
-                            type="button"
-                            onClick={() => {
-                              setUseManualPhone((prev) => !prev);
-                              setSmsError(null);
-                              setSmsErrorCode(null);
-                            }}
-                            className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+                            type="submit"
+                            data-testid="verify-totp-btn"
+                            disabled={totpVerifying || totpCode.length !== 6}
+                            className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold cursor-pointer disabled:opacity-60"
                           >
-                            {isShowingManualPhone
-                              ? 'Use detected mobile number'
-                              : 'Use a different mobile number'}
+                            {totpVerifying
+                              ? 'Verifying Authenticator Code…'
+                              : 'Verify Authenticator Code & Continue'}
                           </button>
-                        </div>
-                      )}
-
-                      {channelCooldowns.sms > 0 && (
-                        <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-sky-600 dark:bg-sky-400 transition-[width] duration-1000 ease-linear"
-                            style={{
-                              width: `${Math.max(
-                                2,
-                                Math.min(
-                                  100,
-                                  Math.round(
-                                    (channelCooldowns.sms /
-                                      Math.max(1, channelCooldownTotals.sms)) *
-                                      100
-                                  )
-                                )
-                              )}%`,
-                            }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* 6-box segmented OTP entry after SMS is dispatched */}
-                  {smsSession && (
-                    <form onSubmit={handleVerifySmsCode} className="space-y-3">
-                      <LiquidOtpInput
-                        value={smsOtpCode}
-                        onChange={setSmsOtpCode}
-                        disabled={smsVerifying}
-                        ariaLabelPrefix="SMS verification code digit"
-                        testIdPrefix="sms-otp-digit"
-                      />
-                      <button
-                        type="submit"
-                        data-testid="verify-sms-otp-btn"
-                        disabled={smsVerifying || smsOtpCode.length !== 6}
-                        className="liquid-btn-primary w-full h-11 rounded-2xl text-sm font-semibold cursor-pointer disabled:opacity-60"
-                      >
-                        {smsVerifying ? 'Verifying SMS Code…' : 'Verify SMS Code & Continue'}
-                      </button>
-                    </form>
-                  )}
-
-                  {smsInfo && (
-                    <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200 flex items-start gap-2 leading-relaxed text-left">
-                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>{smsInfo}</span>
-                    </div>
-                  )}
-
-                  {smsError && (
-                    <div
-                      role="alert"
-                      className="rounded-2xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs text-red-700 dark:text-red-300 space-y-2.5 leading-relaxed text-left"
-                    >
-                      <div className="flex items-start gap-2">
-                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                        <span>{smsError}</span>
+                        </form>
                       </div>
-                      {showSwitchToEmailCta && (
+                    ) : (
+                      <div className="py-4 text-center space-y-3">
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          Ready to generate your one-time Google Authenticator QR code.
+                        </p>
                         <button
                           type="button"
-                          data-testid="switch-to-email-fallback-btn"
-                          onClick={handleSwitchToEmailChannel}
-                          className="liquid-btn-ghost w-full py-2 px-3 rounded-xl text-xs font-semibold text-sky-800 dark:text-sky-200 border border-sky-500/25 flex items-center justify-center gap-1.5 cursor-pointer"
+                          onClick={() => void initializeTotpSetup()}
+                          className="liquid-btn-primary px-4 py-2 rounded-2xl text-xs font-semibold cursor-pointer"
                         >
-                          <Mail className="w-3.5 h-3.5" />
-                          <span>Switch to Email Verification</span>
+                          Generate Authenticator QR Code
                         </button>
-                      )}
+                      </div>
+                    )}
+                  </div>
+
+                  {totpError && (
+                    <div
+                      role="alert"
+                      className="rounded-2xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs text-red-700 dark:text-red-300 flex items-start gap-2 leading-relaxed text-left"
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{totpError}</span>
                     </div>
                   )}
                 </div>
               )}
-
-              {/* Visible (never display:none / hidden) invisible-reCAPTCHA mount container for Firebase Phone Auth */}
-              <div id={SMS_RECAPTCHA_CONTAINER_ID} className="min-h-[1px]" />
 
               <button
                 type="button"
@@ -1605,7 +1462,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 ? 'Declined accounts are automatically blocked and all pending workspace access is revoked.'
                 : approvalGate
                   ? 'This one-time verification and owner approval check happens only once per new account — approved members enter directly on every future sign-in.'
-                  : 'New accounts verify once via Email or optional SMS and await one-time owner approval. Approved accounts enter directly and remember your session automatically.'}
+                  : 'New accounts verify once via Email or optional Google Authenticator and await one-time owner approval. Approved accounts enter directly and remember your session automatically.'}
             </p>
           </div>
         </motion.div>

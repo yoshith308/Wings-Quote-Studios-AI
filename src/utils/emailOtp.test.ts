@@ -5,13 +5,16 @@ import {
   EMAIL_OTP_RESEND_COOLDOWN_MS,
   EMAIL_OTP_TTL_MS,
   EmailOtpStore,
+  buildEmailOtpMessage,
   buildOwnerApprovalAlertMessage,
   classifySmtpError,
+  createEmailLinkToken,
   createOtpChallengeToken,
   extractRequestSecurityContext,
   hashEmailOtp,
   normalizeSmtpConfig,
   resolveDesignatedOwnerEmails,
+  verifyEmailLinkToken,
   verifyEmailOtpHash,
   verifyOtpChallengeToken,
 } from '../../server/emailOtpStore';
@@ -436,30 +439,30 @@ test('verifyChallengeTokenFallback blocks replay of consumed tokens and enforces
   }
 });
 
-test('Channel-bound HMAC tokens enforce email and sms channel isolation and revokeAllForUid', () => {
+test('Channel-bound HMAC tokens enforce email and authenticator channel isolation and revokeAllForUid', () => {
   const store = new EmailOtpStore();
   const coldInstance = new EmailOtpStore();
   const t0 = 1_750_700_000_000;
   const secret = 'channel-bound-test-secret';
 
-  const smsIssued = store.issue('uid_ch_1:sms', 'buyer@wings.lk', t0, () => '482915');
-  assert.equal(smsIssued.ok, true);
-  if (!smsIssued.ok) return;
+  const authIssued = store.issue('uid_ch_1:authenticator', 'buyer@wings.lk', t0, () => '482915');
+  assert.equal(authIssued.ok, true);
+  if (!authIssued.ok) return;
 
-  const smsToken = createOtpChallengeToken({
+  const authToken = createOtpChallengeToken({
     uid: 'uid_ch_1',
     email: 'buyer@wings.lk',
-    codeHash: smsIssued.codeHash,
-    salt: smsIssued.salt,
-    expiresAt: smsIssued.expiresAt,
+    codeHash: authIssued.codeHash,
+    salt: authIssued.salt,
+    expiresAt: authIssued.expiresAt,
     secret,
-    channel: 'sms',
-    maskedDestination: '+94 •••• 4567',
+    channel: 'authenticator',
+    maskedDestination: 'Google Authenticator',
   });
 
-  // Attempting to replay an sms token on email MUST fail with 403
+  // Attempting to replay an authenticator token on email MUST fail with 403
   const crossChannelEmail = verifyOtpChallengeToken({
-    token: smsToken,
+    token: authToken,
     uid: 'uid_ch_1',
     email: 'buyer@wings.lk',
     candidateCode: '482915',
@@ -473,46 +476,136 @@ test('Channel-bound HMAC tokens enforce email and sms channel isolation and revo
     assert.match(crossChannelEmail.error, /different verification channel/i);
   }
 
-  // Verifying with the matching sms channel succeeds once and rejects replay
-  const validSms = coldInstance.verifyChallengeTokenFallback({
-    token: smsToken,
+  // Verifying with the matching authenticator channel succeeds once and rejects replay
+  const validAuth = coldInstance.verifyChallengeTokenFallback({
+    token: authToken,
     uid: 'uid_ch_1',
     email: 'buyer@wings.lk',
     candidateCode: '482915',
     secret,
-    expectedChannel: 'sms',
+    expectedChannel: 'authenticator',
     nowMs: t0 + 12_000,
   });
-  assert.equal(validSms.ok, true);
+  assert.equal(validAuth.ok, true);
 
-  const replayedSms = coldInstance.verifyChallengeTokenFallback({
-    token: smsToken,
+  const replayedAuth = coldInstance.verifyChallengeTokenFallback({
+    token: authToken,
     uid: 'uid_ch_1',
     email: 'buyer@wings.lk',
     candidateCode: '482915',
     secret,
-    expectedChannel: 'sms',
+    expectedChannel: 'authenticator',
     nowMs: t0 + 13_000,
   });
-  assert.equal(replayedSms.ok, false);
+  assert.equal(replayedAuth.ok, false);
 
-  // Email channel issue & revokeAllForUid clears both email and sms keys
+  // Email channel issue & revokeAllForUid clears both email and authenticator keys
   const emailIssued = store.issue('uid_ch_1:email', 'buyer@wings.lk', t0, () => '903417');
   assert.equal(emailIssued.ok, true);
   store.revokeAllForUid('uid_ch_1');
-  assert.equal(store.getRecordForDebug('uid_ch_1:sms'), undefined);
+  assert.equal(store.getRecordForDebug('uid_ch_1:authenticator'), undefined);
   assert.equal(store.getRecordForDebug('uid_ch_1:email'), undefined);
 
-  // Owner alert email includes verified SMS channel badge and masked destination
+  // Owner alert email includes Verified via Google Authenticator badge
   const alert = buildOwnerApprovalAlertMessage({
     requesterUid: 'uid_ch_1',
     requesterName: 'Kasun Perera',
     requesterEmail: 'buyer@wings.lk',
-    verificationChannel: 'sms',
-    maskedDestination: '+94 •••• 4567',
+    verificationChannel: 'authenticator',
+    maskedDestination: 'Google Authenticator',
   });
-  assert.match(alert.text, /Verified via SMS \(\+94 •••• 4567\)/);
-  assert.match(alert.html, /Verified via SMS/);
+  assert.match(alert.text, /Verified via Google Authenticator/);
+  assert.match(alert.html, /Verified via Google Authenticator/);
+});
+
+test('Dual Email Verification embeds 6-digit code (primary) + optional signed one-click link with single-use replay protection', () => {
+  const store = new EmailOtpStore();
+  const t0 = 1_750_800_000_000;
+  const secret = 'dual-email-link-secret-2026';
+
+  const issued = store.issue('uid_dual_1', 'Staff@Wings.lk', t0, () => '729416');
+  assert.equal(issued.ok, true);
+  if (!issued.ok) return;
+
+  const linkToken = createEmailLinkToken({
+    uid: 'uid_dual_1',
+    email: 'Staff@Wings.lk',
+    expiresAt: issued.expiresAt,
+    secret,
+  });
+  store.attachPairedLinkToken('uid_dual_1', linkToken);
+
+  const verificationLinkUrl = `https://wings.example.com/verify-email?mode=emailToken&token=${encodeURIComponent(
+    linkToken
+  )}`;
+  const msg = buildEmailOtpMessage({
+    code: issued.code,
+    recipientName: 'Nimal <Perera>',
+    verificationLinkUrl,
+  });
+
+  // 6-digit code appears prominently before the optional one-click button
+  const codeIdx = msg.html.indexOf('729416');
+  const buttonIdx = msg.html.indexOf('Or Verify with One Click');
+  assert.ok(codeIdx > 0 && buttonIdx > codeIdx);
+  assert.match(msg.html, /mode=emailToken/);
+  assert.match(msg.text, /729416/);
+  assert.match(msg.text, /Or verify with one click:/);
+  assert.doesNotMatch(msg.html, /<Perera>/);
+
+  // Tampered or wrong-UID link token is rejected
+  const tampered = verifyEmailLinkToken({
+    token: `${linkToken.slice(0, -4)}XXXX`,
+    uid: 'uid_dual_1',
+    email: 'staff@wings.lk',
+    secret,
+    nowMs: t0 + 5_000,
+  });
+  assert.equal(tampered.ok, false);
+
+  const wrongUser = verifyEmailLinkToken({
+    token: linkToken,
+    uid: 'uid_other',
+    email: 'staff@wings.lk',
+    secret,
+    nowMs: t0 + 5_000,
+  });
+  assert.equal(wrongUser.ok, false);
+  if (!wrongUser.ok) assert.equal(wrongUser.status, 403);
+
+  // Expired link token is rejected
+  const expired = verifyEmailLinkToken({
+    token: linkToken,
+    uid: 'uid_dual_1',
+    email: 'staff@wings.lk',
+    secret,
+    nowMs: t0 + EMAIL_OTP_TTL_MS + 1,
+  });
+  assert.equal(expired.ok, false);
+  if (!expired.ok) assert.match(expired.error, /expired/i);
+
+  // Valid single-use link succeeds once, revokes paired 6-digit OTP, and blocks link replay
+  const okLink = store.verifyEmailLinkTokenOnce({
+    token: linkToken,
+    uid: 'uid_dual_1',
+    email: 'staff@wings.lk',
+    secret,
+    nowMs: t0 + 10_000,
+  });
+  assert.equal(okLink.ok, true);
+
+  const replayLink = store.verifyEmailLinkTokenOnce({
+    token: linkToken,
+    uid: 'uid_dual_1',
+    email: 'staff@wings.lk',
+    secret,
+    nowMs: t0 + 11_000,
+  });
+  assert.equal(replayLink.ok, false);
+  if (!replayLink.ok) assert.match(replayLink.error, /already been used/i);
+
+  const pairedOtpAfterLink = store.verify('uid_dual_1', '729416', t0 + 12_000);
+  assert.equal(pairedOtpAfterLink.ok, false);
 });
 
 test('markChallengeTokenConsumed prevents replaying an in-memory-verified OTP through stateless fallback', () => {
