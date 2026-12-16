@@ -253,7 +253,7 @@ export function formatFirebaseAuthError(
     case 'auth/popup-blocked':
       return 'Your browser blocked the Google sign-in popup. Allow popups for this site and click Sign in with Google again.';
     case 'auth/unauthorized-domain':
-      return `This domain (${typeof window !== 'undefined' ? window.location.hostname : 'preview'}) is not authorized in Firebase Authentication. You can use Open Clean Local Workspace now, or add this domain under Firebase Console → Authentication → Settings → Authorized domains.`;
+      return `This domain (${typeof window !== 'undefined' ? window.location.hostname : 'preview'}) is not authorized in Firebase Authentication. Add this domain under Firebase Console → Authentication → Settings → Authorized domains, then retry sign-in.`;
     case 'auth/network-request-failed':
       return 'Network error while reaching Google Authentication. Check your connection and retry.';
     case 'auth/operation-not-allowed':

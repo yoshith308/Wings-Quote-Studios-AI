@@ -762,25 +762,51 @@ export function buildEmailOtpMessage(params: {
 
   const optionalLinkHtml = hasValidLink
     ? `
-      <div style="border-top:1px solid #e2e8f0;padding-top:18px;margin-top:18px;text-align:center;">
-        <p style="margin:0 0 12px;font-size:12px;color:#475569;">Prefer a single click instead of typing the code?</p>
-        <a href="${safeLinkUrl}" style="display:inline-block;padding:11px 24px;background:#0284c7;color:#ffffff;text-decoration:none;border-radius:999px;font-size:14px;font-weight:700;">Or Verify with One Click</a>
-        <p style="margin:10px 0 0;font-size:11px;color:#64748b;word-break:break-all;">Or open this link: ${safeLinkUrl}</p>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0 0;border-collapse:collapse;">
+        <tr>
+          <td width="42%" style="vertical-align:middle;"><div style="height:1px;background:#e2e8f0;font-size:0;line-height:0;">&nbsp;</div></td>
+          <td align="center" style="vertical-align:middle;padding:0 12px;font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#94a3b8;white-space:nowrap;">Or</td>
+          <td width="42%" style="vertical-align:middle;"><div style="height:1px;background:#e2e8f0;font-size:0;line-height:0;">&nbsp;</div></td>
+        </tr>
+      </table>
+      <div style="padding-top:18px;text-align:center;">
+        <p style="margin:0 0 14px;font-size:13px;line-height:1.5;color:#475569;">Prefer a single tap instead of typing the code?</p>
+        <a href="${safeLinkUrl}" style="display:inline-block;padding:13px 28px;background:#0284c7;background-image:linear-gradient(135deg,#0ea5e9 0%,#0369a1 100%);color:#ffffff;text-decoration:none;border-radius:999px;font-size:14px;font-weight:700;letter-spacing:0.01em;box-shadow:0 8px 20px rgba(2,132,199,0.22);">Verify with One Click</a>
+        <p style="margin:14px 0 0;font-size:12px;line-height:1.5;color:#64748b;">
+          Having trouble with the button?
+          <a href="${safeLinkUrl}" style="color:#0369a1;font-weight:600;text-decoration:underline;">Open verification link</a>
+        </p>
       </div>
     `
     : '';
 
   const html = `
-    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:0 auto;padding:28px 24px;background:#f8fafc;color:#0f172a;border-radius:16px;border:1px solid #e2e8f0;">
-      <p style="margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#0284c7;">${safeApp} Security</p>
-      <h1 style="margin:0 0 12px;font-size:20px;font-weight:700;color:#0f172a;">Your 6-Digit Verification Code</h1>
-      <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#334155;">Hello ${safeName}, enter the one-time code below to verify your email address:</p>
-      <div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;padding:18px;text-align:center;margin:0 0 16px;">
-        <span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:32px;font-weight:800;letter-spacing:0.28em;color:#0f172a;">${safeCode}</span>
+    <div style="margin:0;padding:28px 16px;background-color:#edf5fb;background-image:linear-gradient(155deg,#e0f2fe 0%,#eef5fb 52%,#f1f5f9 100%);border-radius:24px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+      <div style="max-width:540px;margin:0 auto;background:#ffffff;border:1px solid #dbeafe;border-radius:22px;padding:32px 28px;box-shadow:0 14px 36px rgba(15,23,42,0.07);">
+        <div style="text-align:center;margin:0 0 22px;">
+          <span style="display:inline-block;padding:7px 14px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:0.05em;color:#0369a1;line-height:1.2;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" style="vertical-align:-2px;margin-right:6px;" aria-hidden="true">
+              <path d="M12 2L4 5.5V11.5C4 16.75 7.42 21.55 12 23C16.58 21.55 20 16.75 20 11.5V5.5L12 2Z" fill="#0284c7" fill-opacity="0.16" stroke="#0284c7" stroke-width="2" stroke-linejoin="round"/>
+              <path d="M9 12.2L11.1 14.3L15.4 9.8" stroke="#0369a1" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>Wings Enterprises &bull; ${safeApp} Security
+          </span>
+        </div>
+
+        <h1 style="margin:0 0 10px;text-align:center;font-size:22px;font-weight:700;letter-spacing:-0.02em;color:#0f172a;">Verify Your Email Address</h1>
+        <p style="margin:0 0 24px;text-align:center;font-size:14px;line-height:1.65;color:#475569;">Hello ${safeName}, enter the one-time verification code below to confirm your account and continue to one-time owner approval.</p>
+
+        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:18px;padding:22px 18px;text-align:center;box-shadow:inset 0 1px 0 rgba(255,255,255,0.9),0 6px 18px rgba(15,23,42,0.04);">
+          <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:34px;font-weight:800;letter-spacing:0.32em;padding-left:0.32em;line-height:1.2;color:#0f172a;">${safeCode}</div>
+          <p style="margin:10px 0 0;font-size:11px;font-weight:600;letter-spacing:0.04em;color:#64748b;">One-Time Verification Code &bull; Expires in 10 minutes</p>
+        </div>
+
+        ${optionalLinkHtml}
+
+        <div style="margin:26px 0 0;padding-top:18px;border-top:1px solid #f1f5f9;text-align:center;">
+          <p style="margin:0 0 6px;font-size:12px;line-height:1.55;color:#475569;">This verification session is valid for <strong>10 minutes</strong> and can only be used once.</p>
+          <p style="margin:0;font-size:12px;line-height:1.55;color:#94a3b8;">If you did not request sign-in access to ${safeApp}, you can safely ignore this message.</p>
+        </div>
       </div>
-      ${optionalLinkHtml}
-      <p style="margin:18px 0 8px;font-size:12px;color:#475569;">This verification session is valid for <strong>10 minutes</strong> and can only be used once.</p>
-      <p style="margin:0;font-size:12px;color:#64748b;">If you did not try to sign in to ${safeApp}, you can safely ignore this message.</p>
     </div>
   `.trim();
 

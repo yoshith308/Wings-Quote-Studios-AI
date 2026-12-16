@@ -5,8 +5,6 @@ import {
   ShieldCheck,
   Sun,
   Moon,
-  ArrowRight,
-  Sparkles,
   AlertCircle,
   Mail,
   Lock,
@@ -66,7 +64,6 @@ interface AuthScreenProps {
   onGoogleSignIn: () => Promise<void>;
   onEmailSignIn: (email: string, password: string) => Promise<void>;
   onEmailSignUp: (email: string, password: string, displayName: string) => Promise<void>;
-  onContinueLocal: () => void;
   onReplayGuide: () => void;
   approvalGate?: ApprovalGateProps | null;
   isDark: boolean;
@@ -79,7 +76,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onGoogleSignIn,
   onEmailSignIn,
   onEmailSignUp,
-  onContinueLocal,
   onReplayGuide,
   approvalGate = null,
   isDark,
@@ -1424,16 +1420,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         ? 'Sign in with Google'
                         : 'Sign up with Google'}
                   </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onContinueLocal}
-                  className="w-full h-11 px-5 rounded-2xl liquid-btn-ghost text-sm font-medium flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                  <span>Open Clean Local Workspace</span>
-                  <ArrowRight className="w-4 h-4 opacity-70" />
                 </button>
               </div>
 

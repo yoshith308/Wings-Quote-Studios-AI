@@ -2619,7 +2619,6 @@ function WingsAppContent() {
           onGoogleSignIn={handleGoogleSignIn}
           onEmailSignIn={handleEmailSignIn}
           onEmailSignUp={handleEmailSignUp}
-          onContinueLocal={initializeLocalWorkspace}
           onReplayGuide={() => setShowOnboarding(true)}
           approvalGate={
             approvalGate

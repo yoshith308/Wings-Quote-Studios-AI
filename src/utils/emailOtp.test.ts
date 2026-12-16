@@ -546,11 +546,21 @@ test('Dual Email Verification embeds 6-digit code (primary) + optional signed on
 
   // 6-digit code appears prominently before the optional one-click button
   const codeIdx = msg.html.indexOf('729416');
-  const buttonIdx = msg.html.indexOf('Or Verify with One Click');
+  const buttonIdx = msg.html.indexOf('Verify with One Click');
   assert.ok(codeIdx > 0 && buttonIdx > codeIdx);
-  assert.match(msg.html, /mode=emailToken/);
+  assert.match(msg.html, /Wings Enterprises &bull; Wings Quote Studio Security/);
+  assert.match(msg.html, /One-Time Verification Code &bull; Expires in 10 minutes/);
+  assert.match(msg.html, /Having trouble with the button\?/);
+  assert.match(msg.html, /Open verification link/);
+  assert.match(msg.html, /href="https:\/\/wings\.example\.com\/verify-email\?mode=emailToken/);
+  // Raw wrapped URL text must never clutter the visible HTML body
+  assert.doesNotMatch(msg.html, /Or open this link:/i);
+  const htmlWithoutHrefValues = msg.html.replace(/href="[^"]*"/g, '');
+  assert.doesNotMatch(htmlWithoutHrefValues, /mode=emailToken/);
+  // Plain-text fallback still includes the code and raw clickable URL
   assert.match(msg.text, /729416/);
   assert.match(msg.text, /Or verify with one click:/);
+  assert.match(msg.text, /mode=emailToken/);
   assert.doesNotMatch(msg.html, /<Perera>/);
 
   // Tampered or wrong-UID link token is rejected
