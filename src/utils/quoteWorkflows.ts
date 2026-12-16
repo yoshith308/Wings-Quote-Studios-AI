@@ -1,4 +1,5 @@
 import type {
+  ClientApprovalRecord,
   DocumentSubtype,
   Quotation,
   QuotationLineItem,
@@ -514,3 +515,75 @@ export function buildFollowUpDraft(
 
   return { subject, message, whatsappUrl, mailtoUrl };
 }
+
+/**
+ * Merges a confirmed public client approval record back into the owner's quotation,
+ * syncing the client-selected package tier, optional add-on toggles, and locked totals.
+ */
+export function applyClientApprovalToQuotation(
+  quote: Quotation,
+  approvedRecord: ClientApprovalRecord,
+  nowIso: string = new Date().toISOString()
+): Quotation {
+  const hasSelectedOptionalIds = Array.isArray(approvedRecord.selectedOptionalItemIds);
+  const selectedOptionalSet = hasSelectedOptionalIds
+    ? new Set(approvedRecord.selectedOptionalItemIds!.map(String))
+    : null;
+
+  const nextLineItems = selectedOptionalSet
+    ? quote.payload.lineItems.map((li) =>
+        li.optional === true
+          ? { ...li, selected: selectedOptionalSet.has(li.id) }
+          : li
+      )
+    : quote.payload.lineItems;
+
+  const nextPayload = {
+    ...quote.payload,
+    ...(approvedRecord.selectedPackageTier
+      ? { selectedPackageTier: approvedRecord.selectedPackageTier }
+      : {}),
+    lineItems: nextLineItems,
+  };
+
+  const hasInteractiveChanges =
+    Boolean(approvedRecord.selectedPackageTier) || hasSelectedOptionalIds;
+  const recalculated = calculateQuotationTotals(nextPayload, quote.exchangeRate);
+
+  const hasValidLockedGrandTotal =
+    typeof approvedRecord.lockedGrandTotal === 'number' &&
+    Number.isFinite(approvedRecord.lockedGrandTotal) &&
+    approvedRecord.lockedGrandTotal >= 0;
+
+  const hasValidLockedGrandTotalLkr =
+    typeof approvedRecord.lockedGrandTotalLkr === 'number' &&
+    Number.isFinite(approvedRecord.lockedGrandTotalLkr) &&
+    approvedRecord.lockedGrandTotalLkr >= 0;
+
+  const nextGrandTotal = hasValidLockedGrandTotal
+    ? Number(approvedRecord.lockedGrandTotal!.toFixed(2))
+    : hasInteractiveChanges
+      ? Number(recalculated.grandTotalDisplay.toFixed(2))
+      : quote.grandTotal;
+
+  const nextGrandTotalLkr = hasValidLockedGrandTotalLkr
+    ? Number(approvedRecord.lockedGrandTotalLkr!.toFixed(2))
+    : hasValidLockedGrandTotal && quote.currency === 'LKR'
+      ? nextGrandTotal
+      : hasValidLockedGrandTotal && Number.isFinite(quote.exchangeRate) && quote.exchangeRate > 0
+        ? Number((nextGrandTotal / quote.exchangeRate).toFixed(2))
+        : hasInteractiveChanges
+          ? Number(recalculated.grandTotalLkr.toFixed(2))
+          : quote.grandTotalLkr;
+
+  return {
+    ...quote,
+    status: 'Approved',
+    clientApproval: approvedRecord,
+    grandTotal: nextGrandTotal,
+    grandTotalLkr: nextGrandTotalLkr,
+    payload: nextPayload,
+    updatedAt: nowIso,
+  };
+}
+

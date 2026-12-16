@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { CatalogItem, Customer, Quotation, QuotationLineItem } from '../types';
 import { createSafeId } from '../utils/calculations';
+import { compressImageFileForAiScan } from '../utils/imageCompression';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import {
   LIQUID_BACKDROP_VARIANTS,
@@ -169,34 +170,30 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
     };
   }, []);
 
-  const loadScanImageFile = (file: File) => {
-    const validTypes = ['image/png', 'image/jpeg', 'image/webp'];
-    if (!validTypes.includes(file.type.toLowerCase())) {
-      setError('Please upload a PNG, JPG, or WebP image.');
-      return;
-    }
-    if (file.size > 8 * 1024 * 1024) {
-      setError('Image must be under 8 MB.');
-      return;
-    }
+  const loadScanImageFile = async (file: File) => {
     setError(null);
-    const reader = new FileReader();
-    reader.onload = () => {
+    try {
+      const processed = await compressImageFileForAiScan(file);
       setScanImage({
-        dataUrl: String(reader.result || ''),
-        mimeType: file.type.toLowerCase(),
+        dataUrl: processed.dataUrl,
+        mimeType: processed.mimeType,
         name: file.name,
       });
       setExtractedItems([]);
       setExtractedCustomerName('');
       setExtractedNotes('');
-    };
-    reader.readAsDataURL(file);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not prepare this image for AI scanning.'
+      );
+    }
   };
 
   const handleScanFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) loadScanImageFile(file);
+    if (file) void loadScanImageFile(file);
     e.target.value = '';
   };
 
@@ -204,7 +201,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
     e.preventDefault();
     setIsDraggingImage(false);
     const file = e.dataTransfer.files?.[0];
-    if (file) loadScanImageFile(file);
+    if (file) void loadScanImageFile(file);
   };
 
   const runImageExtract = async () => {

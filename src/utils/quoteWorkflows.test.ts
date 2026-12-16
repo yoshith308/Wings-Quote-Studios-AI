@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Quotation } from '../types';
 import {
+  applyClientApprovalToQuotation,
   buildFollowUpDraft,
   buildWhatsAppQuoteShareUrl,
   convertQuotationToDocument,
@@ -216,3 +217,117 @@ test('getQuoteExpiryStatus and buildFollowUpDraft detect expiring-soon, expired,
   assert.ok(draft.whatsappUrl.startsWith('https://wa.me/94771234567?text='));
   assert.ok(draft.mailtoUrl.startsWith('mailto:procurement%40ceylonsafety.lk?subject='));
 });
+
+test('applyClientApprovalToQuotation syncs client-selected tier, optional add-ons, and locked totals', () => {
+  const base = makeSampleQuote({
+    currency: 'USD',
+    exchangeRate: 0.0033,
+    grandTotal: 389.4,
+    grandTotalLkr: 118000,
+    payload: {
+      ...makeSampleQuote().payload,
+      selectedPackageTier: 'Standard',
+      lineItems: [
+        {
+          id: 'li-std',
+          sku: 'WG-STD',
+          name: 'Standard Nitrile Pack',
+          description: 'Standard tier',
+          quantity: 100,
+          unit: 'Pair',
+          unitMultiplier: 1,
+          unitPriceLkr: 1000,
+          discountPercent: 0,
+          packageTier: 'Standard',
+        },
+        {
+          id: 'li-pro',
+          sku: 'WG-PRO',
+          name: 'Pro Cut-Resistant Pack',
+          description: 'Pro tier',
+          quantity: 100,
+          unit: 'Pair',
+          unitMultiplier: 1,
+          unitPriceLkr: 2000,
+          discountPercent: 0,
+          packageTier: 'Pro',
+        },
+        {
+          id: 'li-opt-1',
+          sku: 'WG-OPT-1',
+          name: 'Express Air Freight',
+          description: 'Optional add-on',
+          quantity: 1,
+          unit: 'Unit',
+          unitMultiplier: 1,
+          unitPriceLkr: 25000,
+          discountPercent: 0,
+          optional: true,
+          selected: false,
+        },
+        {
+          id: 'li-opt-2',
+          sku: 'WG-OPT-2',
+          name: 'Custom Logo Carton Print',
+          description: 'Optional add-on',
+          quantity: 1,
+          unit: 'Unit',
+          unitMultiplier: 1,
+          unitPriceLkr: 15000,
+          discountPercent: 0,
+          optional: true,
+          selected: true,
+        },
+      ],
+    },
+  });
+
+  const approved = applyClientApprovalToQuotation(
+    base,
+    {
+      approved: true,
+      signerName: 'Nimal Perera',
+      signerTitle: 'Head of Procurement',
+      signatureDataUrl: 'data:image/png;base64,AAA',
+      approvedAt: '2026-12-16T11:00:00.000Z',
+      selectedPackageTier: 'Pro',
+      selectedOptionalItemIds: ['li-opt-1'],
+      lockedGrandTotal: 876.15,
+      lockedGrandTotalLkr: 265500,
+    },
+    '2026-12-16T11:05:00.000Z'
+  );
+
+  assert.equal(approved.status, 'Approved');
+  assert.equal(approved.grandTotal, 876.15);
+  assert.equal(approved.grandTotalLkr, 265500);
+  assert.equal(approved.payload.selectedPackageTier, 'Pro');
+  assert.equal(approved.updatedAt, '2026-12-16T11:05:00.000Z');
+  assert.equal(
+    approved.payload.lineItems.find((li) => li.id === 'li-opt-1')?.selected,
+    true
+  );
+  assert.equal(
+    approved.payload.lineItems.find((li) => li.id === 'li-opt-2')?.selected,
+    false
+  );
+  // Non-optional items remain unchanged
+  assert.equal(
+    approved.payload.lineItems.find((li) => li.id === 'li-pro')?.selected,
+    undefined
+  );
+
+  // LKR fallback when lockedGrandTotal is set without lockedGrandTotalLkr
+  const lkrQuote = makeSampleQuote({ currency: 'LKR', exchangeRate: 1 });
+  const lkrApproved = applyClientApprovalToQuotation(lkrQuote, {
+    approved: true,
+    signerName: 'Saman Silva',
+    signerTitle: 'Operations Director',
+    signatureDataUrl: 'data:image/png;base64,BBB',
+    approvedAt: '2026-12-16T12:00:00.000Z',
+    lockedGrandTotal: 145000,
+  });
+  assert.equal(lkrApproved.grandTotal, 145000);
+  assert.equal(lkrApproved.grandTotalLkr, 145000);
+});
+

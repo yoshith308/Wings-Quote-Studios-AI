@@ -118,6 +118,7 @@ import {
   type PublishPublicQuoteResult,
 } from './services/dataManager';
 import {
+  applyClientApprovalToQuotation,
   convertQuotationToDocument,
   resolveDocumentSubtypeLabel,
   type DocumentConversionTarget,
@@ -2515,35 +2516,70 @@ function WingsAppContent() {
 
   // Sync online Client Approvals from public quote snapshots back into saved workspace quotations
   const syncedApprovalShareIdsRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (publicShareId || (!isAuthenticated && !localSessionActive) || quotations.length === 0) {
-      return;
-    }
-    const pendingQuotes = quotations
-      .filter(
-        (q) =>
-          Boolean(q.publicShareId) &&
-          !q.clientApproval?.approved &&
-          !syncedApprovalShareIdsRef.current.has(q.publicShareId!)
-      )
-      .slice(0, 12);
-    if (pendingQuotes.length === 0) return;
+  const inFlightApprovalShareIdsRef = useRef<Set<string>>(new Set());
+  const lastApprovalPollAtRef = useRef<number>(0);
+  const quotationsRef = useRef<Quotation[]>(quotations);
+  quotationsRef.current = quotations;
 
-    let cancelled = false;
-    void (async () => {
+  useEffect(() => {
+    syncedApprovalShareIdsRef.current.clear();
+    inFlightApprovalShareIdsRef.current.clear();
+    lastApprovalPollAtRef.current = 0;
+  }, [ownerId]);
+
+  const pendingApprovalShareKey = useMemo(
+    () =>
+      quotations
+        .filter((q) => Boolean(q.publicShareId) && !q.clientApproval?.approved)
+        .map((q) => q.publicShareId!)
+        .sort()
+        .join('|'),
+    [quotations]
+  );
+
+  const pollPendingClientApprovals = useCallback(
+    async (force: boolean) => {
+      if (publicShareId || (!isAuthenticated && !localSessionActive)) {
+        return;
+      }
+      const now = Date.now();
+      if (!force && now - lastApprovalPollAtRef.current < 20_000) {
+        return;
+      }
+      const pendingQuotes = quotationsRef.current
+        .filter(
+          (q) =>
+            Boolean(q.publicShareId) &&
+            !q.clientApproval?.approved &&
+            !syncedApprovalShareIdsRef.current.has(q.publicShareId!) &&
+            !inFlightApprovalShareIdsRef.current.has(q.publicShareId!)
+        )
+        .slice(0, 12);
+      if (pendingQuotes.length === 0) return;
+
+      lastApprovalPollAtRef.current = now;
+
       for (const q of pendingQuotes) {
-        if (cancelled || !q.publicShareId) return;
-        syncedApprovalShareIdsRef.current.add(q.publicShareId);
+        const shareId = q.publicShareId;
+        if (
+          !shareId ||
+          syncedApprovalShareIdsRef.current.has(shareId) ||
+          inFlightApprovalShareIdsRef.current.has(shareId)
+        ) {
+          continue;
+        }
+        inFlightApprovalShareIdsRef.current.add(shareId);
         try {
-          const snap = await fetchPublicQuoteSnapshot(q.publicShareId);
-          if (cancelled || !snap?.clientApproval?.approved) continue;
+          const snap = await fetchPublicQuoteSnapshot(shareId);
+          if (!snap?.clientApproval?.approved) continue;
+          syncedApprovalShareIdsRef.current.add(shareId);
           const approvedRecord = snap.clientApproval;
-          const updatedQuote: Quotation = {
-            ...q,
-            status: 'Approved',
-            clientApproval: approvedRecord,
-            updatedAt: new Date().toISOString(),
-          };
+          const latestQuote =
+            quotationsRef.current.find((item) => item.id === q.id) ?? q;
+          const updatedQuote = applyClientApprovalToQuotation(
+            latestQuote,
+            approvedRecord
+          );
           setQuotations((prev) =>
             prev.map((item) => (item.id === q.id ? updatedQuote : item))
           );
@@ -2562,14 +2598,38 @@ function WingsAppContent() {
           );
         } catch {
           // Non-fatal sync poll
+        } finally {
+          inFlightApprovalShareIdsRef.current.delete(shareId);
         }
       }
-    })();
+    },
+    [isAuthenticated, localSessionActive, notify, ownerId, publicShareId]
+  );
 
-    return () => {
-      cancelled = true;
+  useEffect(() => {
+    if (!pendingApprovalShareKey) return;
+    void pollPendingClientApprovals(true);
+  }, [pendingApprovalShareKey, pollPendingClientApprovals]);
+
+  useEffect(() => {
+    if (publicShareId || (!isAuthenticated && !localSessionActive)) {
+      return;
+    }
+    const handleFocus = () => {
+      void pollPendingClientApprovals(false);
     };
-  }, [isAuthenticated, localSessionActive, notify, ownerId, publicShareId, quotations]);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void pollPendingClientApprovals(false);
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isAuthenticated, localSessionActive, pollPendingClientApprovals, publicShareId]);
 
   // Encrypted Backup Export / Restore
   const handleExportBackupBundle = useCallback((): BackupBundle => {
