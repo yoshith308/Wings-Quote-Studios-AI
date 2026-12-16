@@ -544,12 +544,19 @@ test('Dual Email Verification embeds 6-digit code (primary) + optional signed on
     verificationLinkUrl,
   });
 
-  // 6-digit code appears prominently before the optional one-click button
-  const codeIdx = msg.html.indexOf('729416');
-  const buttonIdx = msg.html.indexOf('Verify with One Click');
-  assert.ok(codeIdx > 0 && buttonIdx > codeIdx);
-  assert.match(msg.html, /Wings Enterprises &bull; Wings Quote Studio Security/);
-  assert.match(msg.html, /One-Time Verification Code &bull; Expires in 10 minutes/);
+  // 6 compact Clear Liquid Glass digit tiles appear before the optional one-click button
+  const digitMatches = Array.from(msg.html.matchAll(/<td[^>]*width="44"[^>]*>(\d)<\/td>/g)).map(
+    (m) => m[1]
+  );
+  assert.deepEqual(digitMatches, ['7', '2', '9', '4', '1', '6']);
+  const trayIdx = msg.html.indexOf('aria-label="729416"');
+  const buttonIdx = msg.html.indexOf('Or Verify with One Click');
+  assert.ok(trayIdx > 0 && buttonIdx > trayIdx);
+  assert.match(msg.html, /@keyframes gentleDriftA/);
+  assert.match(msg.html, /@keyframes gentleDriftB/);
+  assert.match(msg.html, /Wings Enterprises/);
+  assert.match(msg.html, /Your 6-Digit Verification Code/);
+  assert.match(msg.html, /Prefer a single click instead of typing the code\?/);
   assert.match(msg.html, /Having trouble with the button\?/);
   assert.match(msg.html, /Open verification link/);
   assert.match(msg.html, /href="https:\/\/wings\.example\.com\/verify-email\?mode=emailToken/);

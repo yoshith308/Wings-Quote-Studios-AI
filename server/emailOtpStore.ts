@@ -760,52 +760,59 @@ export function buildEmailOtpMessage(params: {
   );
   const text = textLines.join('\n');
 
+  const codeDigits = String(params.code || '')
+    .trim()
+    .split('')
+    .map((digit) => escapeHtml(digit));
+
+  const digitTilesHtml = codeDigits
+    .map(
+      (digit) =>
+        `<td align="center" valign="middle" width="44" height="52" style="width:44px;height:52px;text-align:center;vertical-align:middle;border-radius:13px;background:linear-gradient(170deg,rgba(255,255,255,0.88) 0%,rgba(255,255,255,0.54) 100%);border:1px solid rgba(255,255,255,0.96);box-shadow:0 5px 14px rgba(15,23,42,0.06),inset 0 1.5px 0 #ffffff;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:24px;font-weight:700;line-height:52px;color:#0f172a;">${digit}</td>`
+    )
+    .join('');
+
   const optionalLinkHtml = hasValidLink
     ? `
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0 0;border-collapse:collapse;">
-        <tr>
-          <td width="42%" style="vertical-align:middle;"><div style="height:1px;background:#e2e8f0;font-size:0;line-height:0;">&nbsp;</div></td>
-          <td align="center" style="vertical-align:middle;padding:0 12px;font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#94a3b8;white-space:nowrap;">Or</td>
-          <td width="42%" style="vertical-align:middle;"><div style="height:1px;background:#e2e8f0;font-size:0;line-height:0;">&nbsp;</div></td>
-        </tr>
-      </table>
-      <div style="padding-top:18px;text-align:center;">
-        <p style="margin:0 0 14px;font-size:13px;line-height:1.5;color:#475569;">Prefer a single tap instead of typing the code?</p>
-        <a href="${safeLinkUrl}" style="display:inline-block;padding:13px 28px;background:#0284c7;background-image:linear-gradient(135deg,#0ea5e9 0%,#0369a1 100%);color:#ffffff;text-decoration:none;border-radius:999px;font-size:14px;font-weight:700;letter-spacing:0.01em;box-shadow:0 8px 20px rgba(2,132,199,0.22);">Verify with One Click</a>
-        <p style="margin:14px 0 0;font-size:12px;line-height:1.5;color:#64748b;">
-          Having trouble with the button?
-          <a href="${safeLinkUrl}" style="color:#0369a1;font-weight:600;text-decoration:underline;">Open verification link</a>
-        </p>
+      <div style="border-top:1px solid rgba(15,23,42,0.08);margin-top:18px;padding-top:18px;text-align:center;">
+        <p style="margin:0 0 12px;font-size:12.5px;line-height:1.5;color:#475569;">Prefer a single click instead of typing the code?</p>
+        <a href="${safeLinkUrl}" style="display:inline-block;padding:12px 26px;border-radius:999px;background:#007AFF;background-image:linear-gradient(180deg,rgba(24,134,255,0.94) 0%,rgba(0,106,235,0.98) 100%);border:1px solid rgba(255,255,255,0.45);box-shadow:0 8px 20px rgba(0,122,255,0.24),inset 0 1px 0 rgba(255,255,255,0.52);color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;line-height:1.2;">Or Verify with One Click</a>
+        <p style="margin:10px 0 0;font-size:11.5px;line-height:1.5;color:#475569;">Having trouble with the button? <a href="${safeLinkUrl}" style="color:#0066cc;font-weight:600;text-decoration:underline;">Open verification link</a></p>
       </div>
     `
     : '';
 
   const html = `
-    <div style="margin:0;padding:28px 16px;background-color:#edf5fb;background-image:linear-gradient(155deg,#e0f2fe 0%,#eef5fb 52%,#f1f5f9 100%);border-radius:24px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
-      <div style="max-width:540px;margin:0 auto;background:#ffffff;border:1px solid #dbeafe;border-radius:22px;padding:32px 28px;box-shadow:0 14px 36px rgba(15,23,42,0.07);">
-        <div style="text-align:center;margin:0 0 22px;">
-          <span style="display:inline-block;padding:7px 14px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:0.05em;color:#0369a1;line-height:1.2;">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" style="vertical-align:-2px;margin-right:6px;" aria-hidden="true">
-              <path d="M12 2L4 5.5V11.5C4 16.75 7.42 21.55 12 23C16.58 21.55 20 16.75 20 11.5V5.5L12 2Z" fill="#0284c7" fill-opacity="0.16" stroke="#0284c7" stroke-width="2" stroke-linejoin="round"/>
-              <path d="M9 12.2L11.1 14.3L15.4 9.8" stroke="#0369a1" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>Wings Enterprises &bull; ${safeApp} Security
-          </span>
+    <style>
+      @keyframes gentleDriftA {
+        0%, 100% { transform: translate3d(0px, 0px, 0) scale(1); }
+        50% { transform: translate3d(14px, 10px, 0) scale(1.06); }
+      }
+      @keyframes gentleDriftB {
+        0%, 100% { transform: translate3d(0px, 0px, 0) scale(1); }
+        50% { transform: translate3d(-14px, -10px, 0) scale(1.05); }
+      }
+      .wings-wash-a { animation: gentleDriftA 18s ease-in-out infinite; }
+      .wings-wash-b { animation: gentleDriftB 22s ease-in-out infinite; }
+      @media (prefers-reduced-motion: reduce) {
+        .wings-wash-a, .wings-wash-b { animation: none !important; }
+      }
+    </style>
+    <div style="position:relative;overflow:hidden;max-width:520px;margin:0 auto;padding:28px 18px;border-radius:28px;background-color:#eaf2fb;background-image:radial-gradient(circle at 14% 16%,rgba(125,211,252,0.58) 0%,transparent 55%),radial-gradient(circle at 86% 86%,rgba(165,180,252,0.48) 0%,rgba(244,182,214,0.22) 38%,transparent 62%),linear-gradient(150deg,#f5f9ff 0%,#eaf2fb 55%,#f3f0ff 100%);font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+      <div class="wings-wash-a" aria-hidden="true" style="position:absolute;top:-54px;left:-42px;width:240px;height:240px;border-radius:999px;background:radial-gradient(circle,rgba(125,211,252,0.46) 0%,rgba(125,211,252,0) 70%);pointer-events:none;z-index:0;"></div>
+      <div class="wings-wash-b" aria-hidden="true" style="position:absolute;bottom:-62px;right:-46px;width:260px;height:260px;border-radius:999px;background:radial-gradient(circle,rgba(165,180,252,0.42) 0%,rgba(244,182,214,0.18) 42%,rgba(165,180,252,0) 72%);pointer-events:none;z-index:0;"></div>
+      <div style="position:relative;z-index:1;max-width:430px;margin:0 auto;border-radius:24px;padding:26px 24px 22px;background:linear-gradient(155deg,rgba(255,255,255,0.68) 0%,rgba(255,255,255,0.44) 52%,rgba(255,255,255,0.60) 100%);backdrop-filter:blur(18px) saturate(180%) brightness(1.03);-webkit-backdrop-filter:blur(18px) saturate(180%) brightness(1.03);border:1px solid rgba(255,255,255,0.88);box-shadow:0 20px 46px rgba(15,23,42,0.09),0 4px 12px rgba(15,23,42,0.04),inset 0 1.5px 0 rgba(255,255,255,0.98),inset 1px 0 0 rgba(255,255,255,0.65),inset 0 -1px 2px rgba(125,211,252,0.25);text-align:left;">
+        <p style="margin:0 0 8px;font-size:11px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:#0284c7;">Wings Enterprises</p>
+        <h1 style="margin:0 0 10px;font-size:20px;font-weight:700;letter-spacing:-0.02em;line-height:1.3;color:#0f172a;">Your 6-Digit Verification Code</h1>
+        <p style="margin:0 0 18px;font-size:14px;line-height:1.55;color:#334155;">Hello ${safeName}, enter the one-time code below to verify your email address:</p>
+        <div aria-label="${safeCode}" style="border-radius:18px;padding:14px 10px;background:rgba(255,255,255,0.38);border:1px solid rgba(255,255,255,0.84);box-shadow:inset 0 1px 0 rgba(255,255,255,0.95);text-align:center;">
+          <table role="presentation" cellpadding="0" cellspacing="0" align="center" style="margin:0 auto;border-collapse:separate;border-spacing:6px 0;">
+            <tr>${digitTilesHtml}</tr>
+          </table>
         </div>
-
-        <h1 style="margin:0 0 10px;text-align:center;font-size:22px;font-weight:700;letter-spacing:-0.02em;color:#0f172a;">Verify Your Email Address</h1>
-        <p style="margin:0 0 24px;text-align:center;font-size:14px;line-height:1.65;color:#475569;">Hello ${safeName}, enter the one-time verification code below to confirm your account and continue to one-time owner approval.</p>
-
-        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:18px;padding:22px 18px;text-align:center;box-shadow:inset 0 1px 0 rgba(255,255,255,0.9),0 6px 18px rgba(15,23,42,0.04);">
-          <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:34px;font-weight:800;letter-spacing:0.32em;padding-left:0.32em;line-height:1.2;color:#0f172a;">${safeCode}</div>
-          <p style="margin:10px 0 0;font-size:11px;font-weight:600;letter-spacing:0.04em;color:#64748b;">One-Time Verification Code &bull; Expires in 10 minutes</p>
-        </div>
-
         ${optionalLinkHtml}
-
-        <div style="margin:26px 0 0;padding-top:18px;border-top:1px solid #f1f5f9;text-align:center;">
-          <p style="margin:0 0 6px;font-size:12px;line-height:1.55;color:#475569;">This verification session is valid for <strong>10 minutes</strong> and can only be used once.</p>
-          <p style="margin:0;font-size:12px;line-height:1.55;color:#94a3b8;">If you did not request sign-in access to ${safeApp}, you can safely ignore this message.</p>
-        </div>
+        <p style="margin:18px 0 6px;font-size:12px;line-height:1.55;color:#475569;">This verification session is valid for <strong>10 minutes</strong> and can only be used once.</p>
+        <p style="margin:0;font-size:12px;line-height:1.55;color:#64748b;">If you did not try to sign in to ${safeApp}, you can safely ignore this message.</p>
       </div>
     </div>
   `.trim();
