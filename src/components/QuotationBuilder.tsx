@@ -64,6 +64,8 @@ import {
   Package,
   UserCheck,
   Tag,
+  ScanLine,
+  Layers,
 } from 'lucide-react';
 import type {
   A4SectionId,
@@ -77,6 +79,7 @@ import type {
   ElementTransform,
   EmailTemplate,
   ExportOptions,
+  PackageTierName,
   PresetLayoutConfig,
   QrPortalSectionId,
   QrVerificationConfig,
@@ -89,10 +92,13 @@ import type {
 import type { PublishPublicQuoteResult } from '../services/dataManager';
 import {
   CURRENCY_META,
+  PACKAGE_TIER_ORDER,
   UNIT_CONVERSIONS,
   calculateQuotationTotals,
   createSafeId,
+  extractAvailablePackageTiers,
   formatMoney,
+  resolveActivePackageTier,
 } from '../utils/calculations';
 import {
   buildMergedPresetConfig,
@@ -167,7 +173,7 @@ import { LiquidSelect } from './LiquidSelect';
 import { LiquidSlider } from './LiquidSlider';
 import { SortableSectionList } from './SortableSectionList';
 import { SignaturePadModal } from './SignaturePadModal';
-import { AiQuoteToolsModal } from './AiQuoteToolsModal';
+import { AiQuoteToolsModal, type AiQuoteToolTab } from './AiQuoteToolsModal';
 import { EmailTemplatesModal } from './EmailTemplatesModal';
 import {
   PdfExportProgressOverlay,
@@ -175,6 +181,14 @@ import {
 } from './PdfExportProgressOverlay';
 import { LiquidQuickGlanceDatePicker } from './LiquidQuickGlanceDatePicker';
 import { InfoTooltip } from './InfoTooltip';
+import { RevisionHistoryDrawer } from './RevisionHistoryDrawer';
+import {
+  buildWhatsAppQuoteShareUrl,
+  createRevisionSnapshot,
+  resolveDocumentSubtypeLabel,
+  restoreQuotationFromRevision,
+  type DocumentConversionTarget,
+} from '../utils/quoteWorkflows';
 
 const PHOTOREALISTIC_NOTICE_GLOVES: Array<{
   name: string;
@@ -264,6 +278,7 @@ interface QuotationBuilderProps {
   densityMode?: DensityMode;
   onChangeDensityMode?: (mode: DensityMode) => void;
   onOpenSettings?: () => void;
+  onConvertDocument?: (quote: Quotation, target: DocumentConversionTarget) => Promise<void>;
   externalModalTrigger?: 'export' | 'qr' | null;
   onClearModalTrigger?: () => void;
 }
@@ -352,6 +367,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   densityMode = 'comfortable',
   onChangeDensityMode,
   onOpenSettings,
+  onConvertDocument,
   externalModalTrigger,
   onClearModalTrigger,
 }) => {
@@ -359,6 +375,8 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   const [zoom, setZoom] = useState(0.76);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [convertMenuOpen, setConvertMenuOpen] = useState(false);
+  const [revisionDrawerOpen, setRevisionDrawerOpen] = useState(false);
   const [canvasDragMode, setCanvasDragMode] = useState(false);
   const [overrideBankOpen, setOverrideBankOpen] = useState(false);
   const [overrideLayoutOpen, setOverrideLayoutOpen] = useState(false);
@@ -998,6 +1016,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
 
   const [exportError, setExportError] = useState<string | null>(null);
   const [aiToolsOpen, setAiToolsOpen] = useState(false);
+  const [aiToolsInitialTab, setAiToolsInitialTab] = useState<AiQuoteToolTab>('image-scan');
 
   const activeDocumentMode: DocumentMode = resolveDocumentMode(
     quotation.payload.documentMode,
@@ -1715,7 +1734,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
       {!isPrintPreview && (
         <div
           data-testid="builder-action-toolbar"
-          className="print-hide liquid-glass rounded-[30px] ws-density-toolbar flex flex-wrap items-center justify-between gap-3"
+          className="print-hide liquid-glass relative z-30 rounded-[30px] ws-density-toolbar flex flex-wrap items-center justify-between gap-3"
         >
           <div className="flex flex-wrap items-center gap-3">
             <div>
@@ -1837,7 +1856,23 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
             )}
             <button
               type="button"
-              onClick={() => setAiToolsOpen(true)}
+              data-testid="builder-scan-image-btn"
+              onClick={() => {
+                setAiToolsInitialTab('image-scan');
+                setAiToolsOpen(true);
+              }}
+              className="liquid-btn-ghost px-3 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer text-sky-700 dark:text-sky-300"
+            >
+              <ScanLine className="w-3.5 h-3.5" />
+              <span>Scan Image</span>
+            </button>
+            <button
+              type="button"
+              data-testid="builder-ai-tools-btn"
+              onClick={() => {
+                setAiToolsInitialTab('voice');
+                setAiToolsOpen(true);
+              }}
               className="liquid-btn-ghost px-3 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer text-sky-700 dark:text-sky-300"
             >
               <Sparkles className="w-3.5 h-3.5" />
@@ -1905,6 +1940,126 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               <Download className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
               <span>Download PDF / PNG</span>
             </button>
+
+            {/* 1-Click Share via WhatsApp */}
+            {!isNoticeWorkspace && (
+              <a
+                href={buildWhatsAppQuoteShareUrl({
+                  companyName: quotation.payload.companyName || profile.companyName || 'Wings Enterprises',
+                  quoteNumber: quotation.quoteNumber,
+                  customerName: quotation.payload.customerName || 'Valued Client',
+                  formattedTotal: formatMoney(quotation.grandTotal, quotation.currency),
+                  validUntil: isInvoiceWorkspace
+                    ? quotation.payload.invoiceDueDate || quotation.payload.validUntil
+                    : quotation.payload.validUntil,
+                  publicQuoteUrl: quotation.publicShareId
+                    ? buildPublicShareUrl(
+                        typeof window !== 'undefined' ? window.location.origin : '',
+                        quotation.publicShareId,
+                        isInvoiceWorkspace ? 'invoice' : 'quotation'
+                      )
+                    : undefined,
+                  phone: quotation.payload.customerPhone,
+                  documentLabel: resolveDocumentSubtypeLabel(quotation),
+                })}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="builder-whatsapp-share-btn"
+                className="liquid-btn-ghost px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer text-emerald-700 dark:text-emerald-300"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>Share via WhatsApp</span>
+              </a>
+            )}
+
+            {/* Convert To... Menu (Tax Invoice / Proforma Invoice / Delivery Note) */}
+            {onConvertDocument && !isNoticeWorkspace && (
+              <div className="relative">
+                <button
+                  type="button"
+                  data-testid="builder-convert-menu-btn"
+                  aria-expanded={convertMenuOpen}
+                  onClick={() => setConvertMenuOpen((v) => !v)}
+                  className="liquid-btn-ghost px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>Convert To…</span>
+                  <ChevronDown className="w-3 h-3 opacity-70" />
+                </button>
+                {convertMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-56 rounded-2xl liquid-glass-strong border border-white/80 dark:border-sky-200/20 shadow-2xl p-1.5 z-50 space-y-0.5"
+                  >
+                    {(
+                      [
+                        { id: 'tax_invoice', label: 'Tax Invoice', hint: 'INV-…' },
+                        { id: 'proforma_invoice', label: 'Proforma Invoice', hint: 'PI-…' },
+                        { id: 'delivery_note', label: 'Delivery Note', hint: 'DN-… (no prices)' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setConvertMenuOpen(false);
+                          void onConvertDocument(quotation, opt.id);
+                        }}
+                        className="w-full px-3 py-2 rounded-xl text-left text-xs hover:bg-sky-500/12 flex items-center justify-between gap-2 text-slate-800 dark:text-slate-100 cursor-pointer"
+                      >
+                        <span className="font-semibold">{opt.label}</span>
+                        <span className="font-mono-num text-[10.5px] text-slate-500 dark:text-slate-400">
+                          {opt.hint}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Save as New Revision + Revision History Drawer */}
+            {!isNoticeWorkspace && (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="builder-save-revision-btn"
+                  disabled={saving}
+                  onClick={async () => {
+                    const { nextQuote } = createRevisionSnapshot(quotation);
+                    onChangeQuotation(nextQuote);
+                    setSaving(true);
+                    try {
+                      await onSaveQuotation(nextQuote);
+                      setSaveMessage(`Saved Revision v${nextQuote.revisionNumber}`);
+                      window.setTimeout(() => setSaveMessage(null), 3000);
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                  className="liquid-btn-ghost px-3 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  title="Snapshot current quote and increment revision number"
+                >
+                  <History className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>
+                    Save Revision (v{(quotation.revisionNumber || (quotation.revisions?.length || 0) + 1) + 1})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="builder-open-revisions-btn"
+                  onClick={() => setRevisionDrawerOpen(true)}
+                  className="liquid-btn-ghost px-2.5 py-2 rounded-full text-xs font-mono-num font-semibold whitespace-nowrap cursor-pointer"
+                  title="Compare & restore previous revisions"
+                >
+                  v{quotation.revisionNumber || (quotation.revisions?.length || 0) + 1}
+                  {(quotation.revisions?.length || 0) > 0
+                    ? ` (${quotation.revisions!.length})`
+                    : ''}
+                </button>
+              </div>
+            )}
 
             <button
               type="button"
@@ -3553,6 +3708,47 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   )}
                 </div>
 
+                {/* Package Tier Active Switcher (when line items have package tiers assigned) */}
+                {(() => {
+                  const tiers = extractAvailablePackageTiers(quotation.payload.lineItems);
+                  if (tiers.length === 0) return null;
+                  const activeTier = resolveActivePackageTier(quotation.payload);
+                  return (
+                    <div
+                      data-testid="builder-package-tier-bar"
+                      className="p-3 rounded-2xl bg-sky-500/[0.07] dark:bg-sky-400/[0.08] border border-sky-500/20 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-sky-800 dark:text-sky-200">
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>Active Tier Preview</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {tiers.map((tier) => (
+                          <button
+                            key={tier}
+                            type="button"
+                            data-testid={`builder-active-tier-${tier}`}
+                            onClick={() =>
+                              updatePayload(
+                                { selectedPackageTier: tier },
+                                'Package Tier Switched',
+                                `Active preview tier set to ${tier}`
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold cursor-pointer transition-all ${
+                              activeTier === tier
+                                ? 'bg-sky-600 text-white shadow-sm'
+                                : 'bg-white/75 dark:bg-slate-900/60 text-slate-700 dark:text-slate-200 border border-slate-900/10 dark:border-white/15 hover:bg-white'
+                            }`}
+                          >
+                            {tier}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Active Line Items */}
                 <div className="space-y-3 pt-3 border-t border-slate-900/10 dark:border-sky-200/15 max-h-[420px] overflow-y-auto pr-1">
                   {quotation.payload.lineItems.length === 0 ? (
@@ -3725,6 +3921,77 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                             />
                           </div>
                         </div>
+
+                        {!isNoticeWorkspace && (
+                          <div className="pt-2 border-t border-slate-900/8 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                data-testid={`line-item-optional-toggle-${idx}`}
+                                onClick={() =>
+                                  updateLineItem(li.id, {
+                                    optional: !li.optional,
+                                    selected: !li.optional ? true : undefined,
+                                  })
+                                }
+                                className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer transition-colors border ${
+                                  li.optional
+                                    ? 'bg-sky-500/15 text-sky-800 dark:text-sky-200 border-sky-400/35'
+                                    : 'bg-slate-900/5 dark:bg-white/5 text-slate-500 dark:text-slate-400 border-slate-900/10 dark:border-white/10 hover:text-slate-800 dark:hover:text-slate-200'
+                                }`}
+                              >
+                                {li.optional ? 'Optional Add-On' : '+ Make Optional'}
+                              </button>
+                              {li.optional && (
+                                <button
+                                  type="button"
+                                  data-testid={`line-item-optional-selected-${idx}`}
+                                  onClick={() =>
+                                    updateLineItem(li.id, {
+                                      selected: li.selected === false,
+                                    })
+                                  }
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer border ${
+                                    li.selected !== false
+                                      ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border-emerald-500/30'
+                                      : 'bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-300/60 dark:border-slate-700'
+                                  }`}
+                                >
+                                  {li.selected !== false ? 'Selected' : 'Unselected'}
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1 flex-wrap">
+                              <span className="text-[9.5px] uppercase tracking-wider font-semibold text-slate-400 mr-0.5">
+                                Tier
+                              </span>
+                              {(['Base', ...PACKAGE_TIER_ORDER] as const).map((tierOpt) => {
+                                const isActive =
+                                  tierOpt === 'Base' ? !li.packageTier : li.packageTier === tierOpt;
+                                return (
+                                  <button
+                                    key={tierOpt}
+                                    type="button"
+                                    data-testid={`line-item-tier-${idx}-${tierOpt}`}
+                                    onClick={() => {
+                                      const nextTier: PackageTierName | undefined =
+                                        tierOpt === 'Base' ? undefined : tierOpt;
+                                      updateLineItem(li.id, { packageTier: nextTier });
+                                    }}
+                                    className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold cursor-pointer transition-colors ${
+                                      isActive
+                                        ? 'bg-slate-800 dark:bg-sky-600 text-white'
+                                        : 'bg-white/70 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400 border border-slate-900/10 dark:border-white/10 hover:text-slate-800 dark:hover:text-slate-200'
+                                    }`}
+                                  >
+                                    {tierOpt}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                       </div>
                       );
                     })
@@ -5321,6 +5588,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
 
       <AiQuoteToolsModal
         open={aiToolsOpen}
+        initialTab={aiToolsInitialTab}
         onClose={() => setAiToolsOpen(false)}
         quotation={quotation}
         catalogItems={catalogItems}
@@ -6416,8 +6684,42 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
           customerName={quotation.payload.customerName}
           documentNumber={quotation.quoteNumber}
           actorName={profile.displayName || profile.companyName || 'Sales Rep'}
+          catalogItems={catalogItems}
+          customers={customers}
           onClose={() => setVoiceMemoModalTarget(null)}
           onAttachVoiceMemo={handleAttachVoiceMemo}
+          onApplyStructuredVoiceQuote={({
+            customer,
+            customerId,
+            lineItems,
+            notes,
+            auditLabel,
+          }) => {
+            const nextPayload = {
+              ...quotation.payload,
+              ...(customer || {}),
+              ...(notes ? { notes } : {}),
+              lineItems:
+                lineItems && lineItems.length > 0
+                  ? [...quotation.payload.lineItems, ...lineItems]
+                  : quotation.payload.lineItems,
+            };
+            const nextTotals = calculateQuotationTotals(nextPayload, quotation.exchangeRate);
+            onChangeQuotation(
+              {
+                ...quotation,
+                ...(customerId ? { customerId } : {}),
+                payload: nextPayload,
+                grandTotal: nextTotals.grandTotalDisplay,
+                grandTotalLkr: nextTotals.grandTotalLkr,
+                updatedAt: new Date().toISOString(),
+              },
+              'Voice AI Quote',
+              auditLabel
+            );
+            setSaveMessage(auditLabel);
+            setTimeout(() => setSaveMessage(null), 3200);
+          }}
         />
       )}
 
@@ -6463,6 +6765,30 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
 
       {/* Liquid-Glass Ring PDF Export Progress Overlay */}
       <PdfExportProgressOverlay state={exportProgress} isDark={isDarkTheme} />
+
+      {/* Revision History & Side-by-Side Comparison Drawer */}
+      <RevisionHistoryDrawer
+        open={revisionDrawerOpen}
+        quotation={quotation}
+        onClose={() => setRevisionDrawerOpen(false)}
+        onSaveNewRevision={() => {
+          const { nextQuote } = createRevisionSnapshot(quotation);
+          onChangeQuotation(nextQuote);
+          void onSaveQuotation(nextQuote).then(() => {
+            setSaveMessage(`Saved Revision v${nextQuote.revisionNumber}`);
+            window.setTimeout(() => setSaveMessage(null), 3000);
+          });
+        }}
+        onRestoreRevision={(rev) => {
+          const restored = restoreQuotationFromRevision(quotation, rev);
+          onChangeQuotation(restored);
+          void onSaveQuotation(restored).then(() => {
+            setRevisionDrawerOpen(false);
+            setSaveMessage(`Restored snapshot v${rev.revisionNumber}`);
+            window.setTimeout(() => setSaveMessage(null), 3000);
+          });
+        }}
+      />
     </div>
   );
 };

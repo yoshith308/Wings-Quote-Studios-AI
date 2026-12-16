@@ -3,7 +3,9 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -24,8 +26,10 @@ import {
 } from './firebase';
 import { isFirestoreOfflineError } from '../utils/firestoreErrors';
 import type {
+  AuditLogRetentionPolicy,
   BrandAsset,
   CatalogItem,
+  ClientApprovalRecord,
   ConflictStrategy,
   Customer,
   EmailTemplate,
@@ -33,9 +37,18 @@ import type {
   PublicQuoteSnapshot,
   QrVerificationConfig,
   Quotation,
+  QuotationRevision,
   TemplatePreset,
   UserProfile,
+  WorkspaceAuditActionType,
+  WorkspaceAuditLogEntry,
 } from '../types';
+import {
+  buildDefaultAuditLogRetentionPolicy,
+  clampRetentionDays,
+  formatRetentionWindowLabel,
+  normalizeAuditLogRetentionPolicy,
+} from '../utils/auditLogRetention';
 import {
   buildDefaultEmailTemplates,
   buildDefaultPresets,
@@ -846,6 +859,13 @@ export async function approveAccessRequest(
     reviewedBy: reviewer,
     reviewedAt: serverTimestamp(),
   });
+
+  void recordWorkspaceAuditLog({
+    action: 'user_approved',
+    targetId: request.uid,
+    targetLabel: request.email || request.displayName || request.uid,
+    details: `Approved access request for ${request.displayName || request.email} as ${role}.`,
+  });
 }
 
 /**
@@ -897,6 +917,13 @@ export async function declineAccessRequest(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ targetUid: request.uid }),
   }).catch(() => {});
+
+  void recordWorkspaceAuditLog({
+    action: 'user_declined',
+    targetId: request.uid,
+    targetLabel: request.email || request.displayName || request.uid,
+    details: `Declined access request and blocked account. Reason: ${cleanReason}`,
+  });
 }
 
 export async function updateApprovedUserRole(
@@ -911,6 +938,13 @@ export async function updateApprovedUserRole(
     role: nextRole,
     approvedBy: reviewer,
     updatedAt: serverTimestamp(),
+  });
+
+  void recordWorkspaceAuditLog({
+    action: 'user_role_updated',
+    targetId: targetUser.uid,
+    targetLabel: targetUser.email || targetUser.displayName || targetUser.uid,
+    details: `Updated workspace role for ${targetUser.displayName || targetUser.email} to ${nextRole}.`,
   });
 }
 
@@ -943,6 +977,13 @@ export async function blockApprovedUserAccount(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ targetUid: targetUser.uid }),
   }).catch(() => {});
+
+  void recordWorkspaceAuditLog({
+    action: 'user_blocked',
+    targetId: targetUser.uid,
+    targetLabel: targetUser.email || targetUser.displayName || targetUser.uid,
+    details: `Revoked access and blocked account. Reason: ${cleanReason}`,
+  });
 }
 
 /**
@@ -981,6 +1022,13 @@ export async function removeApprovedUserWithoutBlocking(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ targetUid: targetUser.uid }),
   }).catch(() => {});
+
+  void recordWorkspaceAuditLog({
+    action: 'user_removed',
+    targetId: targetUser.uid,
+    targetLabel: targetUser.email || targetUser.displayName || targetUser.uid,
+    details: `Removed approved workspace access for ${targetUser.displayName || targetUser.email} without blocking.`,
+  });
 }
 
 /**
@@ -1009,6 +1057,228 @@ export async function removeBlockedUserAccount(
     reviewedAt: serverTimestamp(),
   });
   await batch.commit();
+
+  void recordWorkspaceAuditLog({
+    action: 'user_unblocked',
+    targetId: blockedUser.uid,
+    targetLabel: blockedUser.email || blockedUser.displayName || blockedUser.uid,
+    details: `Unblocked account ${blockedUser.displayName || blockedUser.email}.`,
+  });
+}
+
+/**
+ * Records an immutable security or business event into the owner-readable `/workspace_audit_logs` collection.
+ */
+export async function recordWorkspaceAuditLog(input: {
+  action: WorkspaceAuditActionType;
+  targetId: string;
+  targetLabel: string;
+  details: string;
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user?.uid) return;
+  const safeId = `alog_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  try {
+    await setDoc(doc(db, 'workspace_audit_logs', safeId), {
+      id: safeId,
+      action: input.action,
+      actorUid: user.uid,
+      actorEmail: (user.email || 'workspace-user').trim().slice(0, 200),
+      actorName: (user.displayName || user.email || 'Workspace User').trim().slice(0, 120),
+      targetId: String(input.targetId || safeId).trim().slice(0, 128),
+      targetLabel: String(input.targetLabel || 'Workspace Record').trim().slice(0, 180),
+      details: String(input.details || '').trim().slice(0, 500),
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal: audit log write should never disrupt user workflows
+  }
+}
+
+/**
+ * Subscribes strictly as an approved owner to recent workspace security & business audit logs.
+ */
+export function subscribeWorkspaceAuditLogs(
+  onUpdate: (entries: WorkspaceAuditLogEntry[]) => void,
+  maxEntries = 120
+): () => void {
+  const q = query(
+    collection(db, 'workspace_audit_logs'),
+    orderBy('createdAt', 'desc'),
+    limit(Math.max(10, Math.min(200, maxEntries)))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const entries: WorkspaceAuditLogEntry[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: docSnap.id,
+          action: (d.action || 'quotation_converted') as WorkspaceAuditActionType,
+          actorUid: String(d.actorUid || ''),
+          actorEmail: String(d.actorEmail || ''),
+          actorName: String(d.actorName || ''),
+          targetId: String(d.targetId || ''),
+          targetLabel: String(d.targetLabel || ''),
+          details: String(d.details || ''),
+          createdAt: timestampToIso(d.createdAt),
+        };
+      });
+      onUpdate(entries);
+    },
+    (err) => {
+      if (!isFirestoreOfflineError(err)) {
+        // Non-owner accounts or offline devices silently yield empty list
+        onUpdate([]);
+      }
+    }
+  );
+}
+
+const AUDIT_RETENTION_DOC_PATH = 'workspace_settings/audit_log_retention';
+
+/**
+ * Subscribes (owner-only) to the shared customizable Owner Activity & Audit Log retention policy.
+ * Defaults to a 1-month (30-day) automatic reset cycle if not yet customized.
+ */
+export function subscribeAuditLogRetentionPolicy(
+  onUpdate: (policy: AuditLogRetentionPolicy, persisted: boolean) => void
+): () => void {
+  const ref = doc(db, 'workspace_settings', 'audit_log_retention');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(buildDefaultAuditLogRetentionPolicy(), false);
+        return;
+      }
+      const raw = snap.data();
+      const normalized = normalizeAuditLogRetentionPolicy({
+        ...raw,
+        updatedAt: timestampToIso(raw.updatedAt),
+      });
+      onUpdate(normalized, true);
+    },
+    (err) => {
+      if (!isFirestoreOfflineError(err)) {
+        onUpdate(buildDefaultAuditLogRetentionPolicy(), false);
+      }
+    }
+  );
+}
+
+/**
+ * Saves an owner-customized Owner Activity & Audit Log retention & auto-reset policy.
+ */
+export async function saveAuditLogRetentionPolicy(
+  input: Pick<
+    AuditLogRetentionPolicy,
+    'autoResetEnabled' | 'preset' | 'retentionDays' | 'resetMode' | 'lastResetAt'
+  >
+): Promise<AuditLogRetentionPolicy> {
+  const user = auth.currentUser;
+  if (!user?.uid) {
+    throw new Error('Owner authentication is required to save audit log retention settings.');
+  }
+  const nowIso = new Date().toISOString();
+  const normalized = normalizeAuditLogRetentionPolicy(
+    {
+      ...input,
+      id: 'audit_log_retention',
+      retentionDays: clampRetentionDays(input.retentionDays),
+      updatedBy: (user.email || user.displayName || 'Workspace Owner').trim().slice(0, 200),
+      updatedAt: nowIso,
+    },
+    nowIso
+  );
+
+  try {
+    await setDoc(doc(db, 'workspace_settings', 'audit_log_retention'), {
+      id: 'audit_log_retention',
+      autoResetEnabled: normalized.autoResetEnabled,
+      preset: normalized.preset,
+      retentionDays: normalized.retentionDays,
+      resetMode: normalized.resetMode,
+      lastResetAt: normalized.lastResetAt,
+      updatedBy: normalized.updatedBy,
+      updatedAt: serverTimestamp(),
+    });
+    return normalized;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, AUDIT_RETENTION_DOC_PATH);
+  }
+}
+
+/**
+ * Deletes Owner Activity & Audit Log entries in bounded Firestore batches (owner-only),
+ * updates `lastResetAt` on the shared retention policy, and optionally records a single reset summary entry.
+ */
+export async function purgeWorkspaceAuditLogs(options: {
+  mode: 'all' | 'older_than';
+  cutoffIso?: string;
+  policy: AuditLogRetentionPolicy;
+  reason?: string;
+  recordMarker?: boolean;
+}): Promise<{ deletedCount: number; resetAtIso: string; updatedPolicy: AuditLogRetentionPolicy }> {
+  const user = auth.currentUser;
+  if (!user?.uid) {
+    throw new Error('Owner authentication is required to reset the audit log.');
+  }
+
+  let deletedCount = 0;
+  const maxPasses = 5;
+  const cutoffDate =
+    options.mode === 'older_than' && options.cutoffIso && Number.isFinite(Date.parse(options.cutoffIso))
+      ? new Date(options.cutoffIso)
+      : null;
+
+  try {
+    for (let pass = 0; pass < maxPasses; pass++) {
+      const q =
+        options.mode === 'older_than' && cutoffDate
+          ? query(
+              collection(db, 'workspace_audit_logs'),
+              where('createdAt', '<', Timestamp.fromDate(cutoffDate)),
+              limit(200)
+            )
+          : query(collection(db, 'workspace_audit_logs'), limit(200));
+
+      const snap = await getDocs(q);
+      if (snap.empty) break;
+
+      const batch = writeBatch(db);
+      snap.docs.forEach((docSnap) => {
+        batch.delete(docSnap.ref);
+      });
+      await batch.commit();
+      deletedCount += snap.size;
+
+      if (snap.size < 200) break;
+    }
+
+    const resetAtIso = new Date().toISOString();
+    const updatedPolicy = await saveAuditLogRetentionPolicy({
+      autoResetEnabled: options.policy.autoResetEnabled,
+      preset: options.policy.preset,
+      retentionDays: options.policy.retentionDays,
+      resetMode: options.policy.resetMode,
+      lastResetAt: resetAtIso,
+    });
+
+    if (options.recordMarker !== false && deletedCount > 0) {
+      const windowLabel = formatRetentionWindowLabel(updatedPolicy);
+      await recordWorkspaceAuditLog({
+        action: 'audit_log_reset',
+        targetId: 'audit_log_retention',
+        targetLabel: options.reason || 'Audit Log Reset',
+        details: `Cleared ${deletedCount} audit event${deletedCount === 1 ? '' : 's'} · Active schedule: ${windowLabel}.`,
+      });
+    }
+
+    return { deletedCount, resetAtIso, updatedPolicy };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, 'workspace_audit_logs');
+  }
 }
 
 export async function unblockUserAccount(
@@ -1487,6 +1757,18 @@ export function subscribeUserCollections(
             payload: d.payload,
             grandTotal: Number(d.grandTotal ?? 0),
             grandTotalLkr: Number(d.payload?.grandTotalLkr ?? d.grandTotal ?? 0),
+            ...(Number.isFinite(Number(d.revisionNumber)) && Number(d.revisionNumber) >= 1
+              ? { revisionNumber: Math.floor(Number(d.revisionNumber)) }
+              : {}),
+            ...(Array.isArray(d.revisions)
+              ? { revisions: d.revisions as QuotationRevision[] }
+              : {}),
+            ...(d.clientApproval && d.clientApproval.approved === true
+              ? { clientApproval: d.clientApproval as ClientApprovalRecord }
+              : {}),
+            ...(typeof d.convertedFromQuoteNumber === 'string' && d.convertedFromQuoteNumber
+              ? { convertedFromQuoteNumber: d.convertedFromQuoteNumber }
+              : {}),
             createdAt: timestampToIso(d.createdAt),
             updatedAt: timestampToIso(d.updatedAt),
           };
@@ -1816,6 +2098,26 @@ export async function upsertQuotationToFirestore(
     publicShareId: (quotation.publicShareId || '').slice(0, 128),
     payload: storedPayload,
     grandTotal: Math.max(0, Number(quotation.grandTotal) || 0),
+    ...(Number.isFinite(Number(quotation.revisionNumber)) && Number(quotation.revisionNumber) >= 1
+      ? { revisionNumber: Math.floor(Number(quotation.revisionNumber)) }
+      : {}),
+    ...(Array.isArray(quotation.revisions)
+      ? { revisions: stripUndefined(quotation.revisions.slice(0, 25)) }
+      : {}),
+    ...(quotation.clientApproval && quotation.clientApproval.approved === true
+      ? {
+          clientApproval: {
+            approved: true,
+            signerName: String(quotation.clientApproval.signerName || '').slice(0, 120),
+            signerTitle: String(quotation.clientApproval.signerTitle || '').slice(0, 120),
+            signatureDataUrl: String(quotation.clientApproval.signatureDataUrl || '').slice(0, 180000),
+            approvedAt: String(quotation.clientApproval.approvedAt || '').slice(0, 64),
+          },
+        }
+      : {}),
+    ...(quotation.convertedFromQuoteNumber
+      ? { convertedFromQuoteNumber: quotation.convertedFromQuoteNumber.slice(0, 64) }
+      : {}),
     updatedAt: serverTimestamp(),
   };
 

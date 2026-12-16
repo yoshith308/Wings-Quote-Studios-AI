@@ -17,6 +17,7 @@ import {
   QrCode,
   Copy,
   Check,
+  ExternalLink,
 } from 'lucide-react';
 import { OFFICIAL_WINGS_LOGO_PATH } from '../utils/defaultPresets';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
@@ -107,6 +108,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [emailVerifying, setEmailVerifying] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [emailInfo, setEmailInfo] = useState<string | null>(null);
+  const [emailExpiryRemaining, setEmailExpiryRemaining] = useState<number>(0);
 
   // Channel 2: Google Authenticator / Authy (RFC 6238 TOTP) State
   const [totpLoading, setTotpLoading] = useState(false);
@@ -121,6 +123,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const autoSentEmailRef = useRef<string | null>(null);
   const confirmingVerificationRef = useRef(false);
   const totpInitInFlightRef = useRef(false);
+  const lastAutoSubmittedEmailCodeRef = useRef<string | null>(null);
+  const lastAutoSubmittedTotpCodeRef = useRef<string | null>(null);
 
   // Independent per-channel 1-second cooldown ticker
   const hasActiveCooldown = channelCooldowns.email > 0 || channelCooldowns.authenticator > 0;
@@ -131,6 +135,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }, 1000);
     return () => window.clearInterval(timer);
   }, [hasActiveCooldown]);
+
+  // Live 10-minute expiry countdown ticker for dispatched Email OTP
+  const hasActiveEmailExpiry = emailExpiryRemaining > 0;
+  useEffect(() => {
+    if (!hasActiveEmailExpiry) return;
+    const timer = window.setInterval(() => {
+      setEmailExpiryRemaining((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveEmailExpiry]);
 
   const startChannelCooldown = useCallback((channel: VerificationChannel, seconds: number) => {
     const safeSec = Math.max(1, Math.ceil(seconds));
@@ -179,6 +193,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setTotpManualKey(data.manualKey || '');
       setTotpQrDataUrl(qrUrl);
       setTotpCode('');
+      lastAutoSubmittedTotpCodeRef.current = null;
     } catch (err) {
       setTotpError(
         err instanceof Error
@@ -305,6 +320,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           deliveryMode?: EmailVerificationDeliveryMode;
           emailVerified?: boolean;
           supportsDualLink?: boolean;
+          expiresInSec?: number;
           cooldownSec?: number;
           challengeToken?: string;
         }>(resp, 'Unable to dispatch email verification');
@@ -314,6 +330,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           setEmailSupportsDualLink(Boolean(data.supportsDualLink));
           setEmailChallengeToken(data.challengeToken);
           setEmailOtpCode('');
+          lastAutoSubmittedEmailCodeRef.current = null;
+          setEmailExpiryRemaining(Number(data.expiresInSec) || 600);
           startChannelCooldown(
             'email',
             Number(data.cooldownSec) || DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC
@@ -397,6 +415,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       autoSentEmailRef.current = null;
       confirmingVerificationRef.current = false;
       totpInitInFlightRef.current = false;
+      lastAutoSubmittedEmailCodeRef.current = null;
+      lastAutoSubmittedTotpCodeRef.current = null;
       setActiveChannel('email');
       setEmailDeliveryMode('checking');
       setEmailSupportsDualLink(false);
@@ -404,6 +424,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setEmailChallengeToken(null);
       setEmailError(null);
       setEmailInfo(null);
+      setEmailExpiryRemaining(0);
       setTotpLoading(false);
       setTotpSetupToken(null);
       setTotpManualKey('');
@@ -479,49 +500,82 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     handleConfirmFirebaseEmailVerification,
   ]);
 
-  const handleVerifySmtpEmailOtp = async (e: React.FormEvent) => {
+  const submitSmtpEmailOtp = useCallback(
+    async (codeOverride?: string) => {
+      if (!approvalGate || emailVerifying) return;
+      const cleanCode = (codeOverride ?? emailOtpCode).replace(/\D/g, '').slice(0, 6);
+      if (cleanCode.length !== 6) {
+        setEmailError('Please enter all 6 digits of your email verification code.');
+        return;
+      }
+
+      setEmailVerifying(true);
+      setEmailError(null);
+      try {
+        const clientTimezone =
+          typeof Intl !== 'undefined'
+            ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+            : '';
+        const resp = await authFetch('/api/auth/verify-email-otp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: cleanCode,
+            displayName: approvalGate.displayName,
+            timezone: clientTimezone,
+            ...(emailChallengeToken ? { challengeToken: emailChallengeToken } : {}),
+          }),
+        });
+        const data = await readJsonResponse<{
+          ok?: boolean;
+          verificationChannel?: VerificationChannel;
+          maskedDestination?: string;
+          securityDetails?: RequestSecurityDetails;
+        }>(resp, 'Email verification failed');
+
+        await approvalGate.onOtpVerified(data.securityDetails, {
+          verificationChannel: 'email',
+          maskedDestination: data.maskedDestination || approvalGate.email,
+        });
+      } catch (err) {
+        setEmailError(err instanceof Error ? err.message : 'Invalid email verification code.');
+      } finally {
+        setEmailVerifying(false);
+      }
+    },
+    [approvalGate, emailChallengeToken, emailOtpCode, emailVerifying]
+  );
+
+  const handleVerifySmtpEmailOtp = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!approvalGate || emailVerifying) return;
-    const cleanCode = emailOtpCode.replace(/\D/g, '').slice(0, 6);
-    if (cleanCode.length !== 6) {
-      setEmailError('Please enter all 6 digits of your email verification code.');
+    void submitSmtpEmailOtp();
+  };
+
+  // Auto-submit Email OTP once per unique 6-digit value (never loops on error)
+  useEffect(() => {
+    const clean = emailOtpCode.replace(/\D/g, '');
+    if (clean.length < 6) {
+      lastAutoSubmittedEmailCodeRef.current = null;
       return;
     }
-
-    setEmailVerifying(true);
-    setEmailError(null);
-    try {
-      const clientTimezone =
-        typeof Intl !== 'undefined'
-          ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
-          : '';
-      const resp = await authFetch('/api/auth/verify-email-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          code: cleanCode,
-          displayName: approvalGate.displayName,
-          timezone: clientTimezone,
-          ...(emailChallengeToken ? { challengeToken: emailChallengeToken } : {}),
-        }),
-      });
-      const data = await readJsonResponse<{
-        ok?: boolean;
-        verificationChannel?: VerificationChannel;
-        maskedDestination?: string;
-        securityDetails?: RequestSecurityDetails;
-      }>(resp, 'Email verification failed');
-
-      await approvalGate.onOtpVerified(data.securityDetails, {
-        verificationChannel: 'email',
-        maskedDestination: data.maskedDestination || approvalGate.email,
-      });
-    } catch (err) {
-      setEmailError(err instanceof Error ? err.message : 'Invalid email verification code.');
-    } finally {
-      setEmailVerifying(false);
+    if (
+      approvalGate?.step === 'email_otp' &&
+      activeChannel === 'email' &&
+      emailDeliveryMode === 'smtp_otp' &&
+      !emailVerifying &&
+      lastAutoSubmittedEmailCodeRef.current !== clean
+    ) {
+      lastAutoSubmittedEmailCodeRef.current = clean;
+      void submitSmtpEmailOtp(clean);
     }
-  };
+  }, [
+    activeChannel,
+    approvalGate?.step,
+    emailDeliveryMode,
+    emailOtpCode,
+    emailVerifying,
+    submitSmtpEmailOtp,
+  ]);
 
   // Channel 2: Google Authenticator / Authy TOTP Verification
   const handleCopyManualTotpKey = async () => {
@@ -535,53 +589,86 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   };
 
-  const handleVerifyTotpCode = async (e: React.FormEvent) => {
+  const submitTotpCode = useCallback(
+    async (codeOverride?: string) => {
+      if (!approvalGate || !totpSetupToken || totpVerifying) return;
+      const cleanCode = (codeOverride ?? totpCode).replace(/\D/g, '').slice(0, 6);
+      if (cleanCode.length !== 6) {
+        setTotpError('Please enter all 6 digits shown in Google Authenticator or Authy.');
+        return;
+      }
+
+      setTotpVerifying(true);
+      setTotpError(null);
+      try {
+        const clientTimezone =
+          typeof Intl !== 'undefined'
+            ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+            : '';
+        const resp = await authFetch('/api/auth/totp/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: cleanCode,
+            totpSetupToken,
+            displayName: approvalGate.displayName,
+            timezone: clientTimezone,
+          }),
+        });
+        const data = await readJsonResponse<{
+          ok?: boolean;
+          verificationChannel?: VerificationChannel;
+          maskedDestination?: string;
+          securityDetails?: RequestSecurityDetails;
+        }>(resp, 'Authenticator verification failed');
+
+        await approvalGate.onOtpVerified(data.securityDetails, {
+          verificationChannel: 'authenticator',
+          maskedDestination: data.maskedDestination || 'Google Authenticator',
+        });
+      } catch (err) {
+        setTotpError(
+          err instanceof Error
+            ? err.message
+            : 'Invalid Authenticator code. Check the current 6-digit code and try again.'
+        );
+      } finally {
+        setTotpVerifying(false);
+      }
+    },
+    [approvalGate, totpCode, totpSetupToken, totpVerifying]
+  );
+
+  const handleVerifyTotpCode = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!approvalGate || !totpSetupToken || totpVerifying) return;
-    const cleanCode = totpCode.replace(/\D/g, '').slice(0, 6);
-    if (cleanCode.length !== 6) {
-      setTotpError('Please enter all 6 digits shown in Google Authenticator or Authy.');
+    void submitTotpCode();
+  };
+
+  // Auto-submit Google Authenticator TOTP once per unique 6-digit value (never loops on error)
+  useEffect(() => {
+    const clean = totpCode.replace(/\D/g, '');
+    if (clean.length < 6) {
+      lastAutoSubmittedTotpCodeRef.current = null;
       return;
     }
-
-    setTotpVerifying(true);
-    setTotpError(null);
-    try {
-      const clientTimezone =
-        typeof Intl !== 'undefined'
-          ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
-          : '';
-      const resp = await authFetch('/api/auth/totp/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          code: cleanCode,
-          totpSetupToken,
-          displayName: approvalGate.displayName,
-          timezone: clientTimezone,
-        }),
-      });
-      const data = await readJsonResponse<{
-        ok?: boolean;
-        verificationChannel?: VerificationChannel;
-        maskedDestination?: string;
-        securityDetails?: RequestSecurityDetails;
-      }>(resp, 'Authenticator verification failed');
-
-      await approvalGate.onOtpVerified(data.securityDetails, {
-        verificationChannel: 'authenticator',
-        maskedDestination: data.maskedDestination || 'Google Authenticator',
-      });
-    } catch (err) {
-      setTotpError(
-        err instanceof Error
-          ? err.message
-          : 'Invalid Authenticator code. Check the current 6-digit code and try again.'
-      );
-    } finally {
-      setTotpVerifying(false);
+    if (
+      approvalGate?.step === 'email_otp' &&
+      activeChannel === 'authenticator' &&
+      Boolean(totpSetupToken) &&
+      !totpVerifying &&
+      lastAutoSubmittedTotpCodeRef.current !== clean
+    ) {
+      lastAutoSubmittedTotpCodeRef.current = clean;
+      void submitTotpCode(clean);
     }
-  };
+  }, [
+    activeChannel,
+    approvalGate?.step,
+    submitTotpCode,
+    totpCode,
+    totpSetupToken,
+    totpVerifying,
+  ]);
 
   const handleGoogle = async () => {
     setError(null);
@@ -900,6 +987,33 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           ? 'Enter the 6-digit code from your email, or click the verification link inside the same email.'
                           : 'Enter the 6-digit verification code sent to your inbox.'}
                       </p>
+
+                      {/* Live 10-minute expiry countdown + compact Open Gmail shortcut */}
+                      <div className="rounded-xl bg-slate-900/[0.035] dark:bg-white/[0.045] border border-slate-900/8 dark:border-white/10 px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+                        <span
+                          data-testid="email-expiry-countdown"
+                          className={`inline-flex items-center gap-1.5 text-[11px] font-mono-num font-semibold ${
+                            emailExpiryRemaining > 0
+                              ? 'text-slate-700 dark:text-slate-200'
+                              : 'text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          <Clock className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                          {emailExpiryRemaining > 0
+                            ? `Code expires in ${formatCountdownTimer(emailExpiryRemaining)}`
+                            : 'Code expired — resend below'}
+                        </span>
+                        <a
+                          href="https://mail.google.com"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-testid="open-gmail-link"
+                          className="liquid-btn-ghost px-2.5 py-1 rounded-full text-[11px] font-semibold text-sky-700 dark:text-sky-300 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          <span>Open Gmail</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
 
                       <form onSubmit={handleVerifySmtpEmailOtp} className="space-y-3">
                         <LiquidOtpInput

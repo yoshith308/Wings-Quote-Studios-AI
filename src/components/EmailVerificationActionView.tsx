@@ -15,6 +15,7 @@ import { OFFICIAL_WINGS_LOGO_PATH } from '../utils/defaultPresets';
 import { auth, verifyFirebaseEmailActionCode } from '../services/firebase';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import {
+  broadcastEmailVerifiedAcrossTabs,
   sanitizeAuthContinueUrl,
   type FirebaseAuthActionLinkState,
   type RequestSecurityDetails,
@@ -119,6 +120,11 @@ export const EmailVerificationActionView: React.FC<EmailVerificationActionViewPr
           });
         }
 
+        broadcastEmailVerifiedAcrossTabs({
+          uid: currentUser.uid,
+          email: data.maskedDestination || currentUser.email || undefined,
+        });
+
         setVerifiedEmail(data.maskedDestination || currentUser.email || null);
         setStatus('success');
         setCountdown(5);
@@ -127,6 +133,12 @@ export const EmailVerificationActionView: React.FC<EmailVerificationActionViewPr
       }
 
       const result = await verifyFirebaseEmailActionCode(actionLink.oobCode);
+      if (auth.currentUser?.uid) {
+        broadcastEmailVerifiedAcrossTabs({
+          uid: auth.currentUser.uid,
+          email: result.email || auth.currentUser.email || undefined,
+        });
+      }
       setVerifiedEmail(result.email);
       setStatus('success');
       setCountdown(5);

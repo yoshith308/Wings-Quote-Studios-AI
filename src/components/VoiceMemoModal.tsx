@@ -15,8 +15,11 @@ import {
   UserCheck,
   Tag,
   Volume2,
+  Globe,
+  FilePlus2,
 } from 'lucide-react';
-import type { AuditLogEntry, QuotationLineItem } from '../types';
+import type { AuditLogEntry, CatalogItem, Customer, Quotation, QuotationLineItem } from '../types';
+import { createSafeId } from '../utils/calculations';
 import {
   buildVoiceAuditEntry,
   formatRecordingDuration,
@@ -24,7 +27,7 @@ import {
   validateAudioUpload,
   type VoiceMemoTarget,
 } from '../utils/voiceAnnotations';
-import { authFetch } from '../utils/safeFetchJson';
+import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import {
   LIQUID_BACKDROP_VARIANTS,
   LIQUID_MODAL_VARIANTS,
@@ -34,6 +37,8 @@ interface VoiceMemoModalProps {
   isOpen: boolean;
   initialTarget: VoiceMemoTarget;
   lineItems: QuotationLineItem[];
+  catalogItems?: CatalogItem[];
+  customers?: Customer[];
   customerName: string;
   documentNumber: string;
   actorName: string;
@@ -41,6 +46,14 @@ interface VoiceMemoModalProps {
   onAttachVoiceMemo: (result: {
     entry: AuditLogEntry;
     appendToDocumentField: boolean;
+  }) => void;
+  onApplyStructuredVoiceQuote?: (patch: {
+    customer?: Partial<Quotation['payload']>;
+    customerId?: string;
+    lineItems?: QuotationLineItem[];
+    paymentTerms?: string;
+    notes?: string;
+    auditLabel: string;
   }) => void;
 }
 
@@ -83,13 +96,18 @@ export const VoiceMemoModal: React.FC<VoiceMemoModalProps> = ({
   isOpen,
   initialTarget,
   lineItems,
+  catalogItems = [],
+  customers = [],
   customerName,
   documentNumber,
   actorName,
   onClose,
   onAttachVoiceMemo,
+  onApplyStructuredVoiceQuote,
 }) => {
   const [target, setTarget] = useState<VoiceMemoTarget>(initialTarget);
+  const [voiceLanguage, setVoiceLanguage] = useState<'en-US' | 'si-LK' | 'singlish'>('en-US');
+  const [convertingQuote, setConvertingQuote] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [audioLevels, setAudioLevels] = useState<number[]>(() => Array(18).fill(18));
@@ -650,7 +668,36 @@ export const VoiceMemoModal: React.FC<VoiceMemoModalProps> = ({
               )}
             </div>
 
-            {/* Local Audio Playback + Transcribe CTA */}
+            {/* Spoken Language Selector (English / Sinhala si-LK / Singlish) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                <Globe className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                <span>Language Mode:</span>
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    ['en-US', 'English (en-US)'],
+                    ['si-LK', 'සිංහල (si-LK)'],
+                    ['singlish', 'Singlish'],
+                  ] as const
+                ).map(([langId, label]) => (
+                  <button
+                    key={langId}
+                    type="button"
+                    data-testid={`voice-memo-lang-${langId}`}
+                    onClick={() => setVoiceLanguage(langId)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer ${
+                      voiceLanguage === langId ? 'liquid-btn-primary' : 'liquid-btn-ghost'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Local Audio Playback + Transcribe / Structured Quote CTAs */}
             {clip && !isRecording && (
               <div className="pt-2 border-t border-sky-400/20 space-y-2.5">
                 <div className="flex items-center gap-2">
@@ -662,25 +709,155 @@ export const VoiceMemoModal: React.FC<VoiceMemoModalProps> = ({
                     aria-label="Recorded voice memo playback"
                   />
                 </div>
-                <button
-                  type="button"
-                  data-testid="voice-memo-transcribe-btn"
-                  onClick={() => void handleTranscribe()}
-                  disabled={transcribing}
-                  className="w-full liquid-btn-primary py-2.5 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                >
-                  {transcribing ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Transcribing voice memo with AI…</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-4 h-4" />
-                      <span>{transcript ? 'Re-Transcribe with AI' : 'Transcribe with AI'}</span>
-                    </>
+                <div className="grid sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-testid="voice-memo-transcribe-btn"
+                    onClick={() => void handleTranscribe()}
+                    disabled={transcribing || convertingQuote}
+                    className="w-full liquid-btn-primary py-2.5 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                  >
+                    {transcribing ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Transcribing…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-4 h-4" />
+                        <span>{transcript ? 'Re-Transcribe Memo' : 'Transcribe with AI'}</span>
+                      </>
+                    )}
+                  </button>
+
+                  {onApplyStructuredVoiceQuote && (
+                    <button
+                      type="button"
+                      data-testid="voice-memo-to-quote-btn"
+                      disabled={transcribing || convertingQuote}
+                      onClick={async () => {
+                        setConvertingQuote(true);
+                        setErrorMsg(null);
+                        try {
+                          const audioBase64 = await blobToBase64(clip.blob);
+                          const resp = await authFetch('/api/ai/voice-to-quote', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              audioBase64,
+                              mimeType: clip.mimeType,
+                              transcript: transcript.trim(),
+                              language: voiceLanguage,
+                              items: catalogItems.filter((i) => !i.deleted),
+                              customers,
+                            }),
+                          });
+                          const data = await readJsonResponse<{
+                            matchedCustomerId?: string;
+                            customerName?: string;
+                            paymentTerms?: string;
+                            notes?: string;
+                            lineItems?: Array<{
+                              catalogItemId?: string;
+                              name: string;
+                              sku: string;
+                              quantity: number;
+                              unit: string;
+                              unitPriceLkr: number;
+                              discountPercent: number;
+                            }>;
+                            error?: string;
+                          }>(resp, 'Voice-to-Quote conversion failed.');
+                          if (data.error) throw new Error(data.error);
+
+                          const matchedClient = data.matchedCustomerId
+                            ? customers.find((c) => c.id === data.matchedCustomerId)
+                            : data.customerName
+                              ? customers.find((c) =>
+                                  c.businessName
+                                    .toLowerCase()
+                                    .includes(data.customerName!.trim().toLowerCase())
+                                )
+                              : undefined;
+
+                          const mappedItems: QuotationLineItem[] = (data.lineItems || []).map((li) => {
+                            const cat = li.catalogItemId
+                              ? catalogItems.find((c) => c.id === li.catalogItemId)
+                              : undefined;
+                            return {
+                              id: createSafeId('li'),
+                              catalogItemId: cat?.id || li.catalogItemId,
+                              name: li.name,
+                              sku: li.sku || cat?.sku || 'VOICE-ITEM',
+                              description: cat?.description || '',
+                              quantity: Math.max(1, Number(li.quantity) || 1),
+                              unit: li.unit || cat?.unit || 'Pair',
+                              unitMultiplier: 1,
+                              unitPriceLkr: Math.max(
+                                0,
+                                Number(li.unitPriceLkr ?? cat?.unitPrice ?? 0)
+                              ),
+                              discountPercent: Math.max(
+                                0,
+                                Math.min(100, Number(li.discountPercent) || 0)
+                              ),
+                              imageDataUrl: cat?.imageDataUrl || '',
+                            };
+                          });
+
+                          const langLabel =
+                            voiceLanguage === 'si-LK'
+                              ? 'Sinhala'
+                              : voiceLanguage === 'singlish'
+                                ? 'Singlish'
+                                : 'English';
+
+                          onApplyStructuredVoiceQuote({
+                            customerId: matchedClient?.id,
+                            customer: matchedClient
+                              ? {
+                                  customerName: matchedClient.businessName,
+                                  customerContact: matchedClient.contactPerson,
+                                  customerEmail: matchedClient.email,
+                                  customerPhone: matchedClient.phone,
+                                  customerAddress: matchedClient.address,
+                                  customerTaxNumber: matchedClient.taxNumber,
+                                }
+                              : data.customerName
+                                ? { customerName: data.customerName }
+                                : undefined,
+                            lineItems: mappedItems,
+                            paymentTerms: data.paymentTerms,
+                            notes: data.notes,
+                            auditLabel: `${langLabel} Voice Audio converted into ${mappedItems.length} English quote item(s)`,
+                          });
+                          onClose();
+                        } catch (err) {
+                          setErrorMsg(
+                            err instanceof Error
+                              ? err.message
+                              : 'Unable to convert audio into structured quotation items.'
+                          );
+                        } finally {
+                          setConvertingQuote(false);
+                        }
+                      }}
+                      className="w-full liquid-btn-ghost py-2.5 px-4 rounded-full text-xs font-semibold text-sky-700 dark:text-sky-300 border border-sky-500/30 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                    >
+                      {convertingQuote ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Building Quote…</span>
+                        </>
+                      ) : (
+                        <>
+                          <FilePlus2 className="w-4 h-4" />
+                          <span>Build English Quote Items</span>
+                        </>
+                      )}
+                    </button>
                   )}
-                </button>
+                </div>
               </div>
             )}
           </div>

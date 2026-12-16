@@ -43,6 +43,13 @@ import {
   ArrowUp,
   ArrowDown,
   Grid3X3,
+  BellRing,
+  MessageCircle,
+  Mail,
+  ExternalLink,
+  Target,
+  Lightbulb,
+  ShieldCheck,
 } from 'lucide-react';
 import type { CatalogItem, Customer, Quotation } from '../types';
 import { formatMoney } from '../utils/calculations';
@@ -51,6 +58,9 @@ import {
   type InventoryForecastResult,
   type StockSeverity,
 } from '../utils/inventoryForecast';
+import { computeDealStrategistMetrics } from '../utils/pipelineEngine';
+import { buildPublicShareUrl, resolveDocumentMode } from '../utils/quoteShareState';
+import { buildFollowUpDraft, getQuoteExpiryStatus } from '../utils/quoteWorkflows';
 import {
   createSnapToGridModifier,
   moveSectionByDelta,
@@ -58,16 +68,25 @@ import {
   reorderSectionList,
 } from '../utils/layoutEngine';
 
-type AnalyticsWidgetId = 'kpi-strip' | 'inventory-forecast' | 'charts-grid';
+type AnalyticsWidgetId =
+  | 'kpi-strip'
+  | 'deal-strategist'
+  | 'expiring-followups'
+  | 'inventory-forecast'
+  | 'charts-grid';
 
 const DEFAULT_WIDGET_ORDER: AnalyticsWidgetId[] = [
   'kpi-strip',
+  'deal-strategist',
+  'expiring-followups',
   'inventory-forecast',
   'charts-grid',
 ];
 
 const WIDGET_LABELS: Record<AnalyticsWidgetId, string> = {
   'kpi-strip': 'Executive KPI Overview',
+  'deal-strategist': 'AI Deal & Win-Rate Strategist',
+  'expiring-followups': 'Expiring Quotes & Follow-Up Reminders',
   'inventory-forecast': 'AI Inventory Forecasting & Stock-Out Warnings',
   'charts-grid': 'Revenue Trend & Top Quoted Products',
 };
@@ -78,6 +97,7 @@ interface AnalyticsViewProps {
   quotations: Quotation[];
   items: CatalogItem[];
   customers: Customer[];
+  onOpenQuotation?: (quote: Quotation) => void;
 }
 
 function severityStyles(severity: StockSeverity | string): string {
@@ -172,10 +192,24 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   quotations,
   items,
   customers,
+  onOpenQuotation,
 }) => {
   const [forecastLoading, setForecastLoading] = useState(false);
   const [forecast, setForecast] = useState<InventoryForecastResult | null>(null);
   const [forecastError, setForecastError] = useState<string | null>(null);
+
+  const [strategistLoading, setStrategistLoading] = useState(false);
+  const [strategistError, setStrategistError] = useState<string | null>(null);
+  const [strategistResult, setStrategistResult] = useState<{
+    headlineSummary: string;
+    winRateAssessment: string;
+    recommendations: Array<{
+      title: string;
+      impact: 'High' | 'Medium' | 'Low';
+      rationale: string;
+      actionStep: string;
+    }>;
+  } | null>(null);
 
   const [widgetOrder, setWidgetOrder] = useState<AnalyticsWidgetId[]>(() => {
     try {
@@ -221,6 +255,31 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     [items, quotations]
   );
 
+  const followUpReminders = useMemo(() => {
+    return quotations
+      .map((quote) => {
+        const expiry = getQuoteExpiryStatus(quote);
+        if (expiry.state === 'none') return null;
+        const mode = resolveDocumentMode(quote.payload.documentMode, undefined, quote);
+        const publicUrl =
+          quote.publicShareId && typeof window !== 'undefined'
+            ? buildPublicShareUrl(window.location.origin, quote.publicShareId, mode)
+            : undefined;
+        return {
+          quote,
+          expiry,
+          draft: buildFollowUpDraft(quote, publicUrl),
+        };
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+      .sort((a, b) => {
+        if (a.expiry.state !== b.expiry.state) {
+          return a.expiry.state === 'expiring_soon' ? -1 : 1;
+        }
+        return a.expiry.daysDiff - b.expiry.daysDiff;
+      });
+  }, [quotations]);
+
   const metrics = useMemo(() => {
     const totalSalesLkr = quotations.reduce((sum, q) => sum + (q.grandTotalLkr || 0), 0);
     const approvedLkr = quotations
@@ -265,6 +324,48 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       .sort((a, b) => b.revenueLkr - a.revenueLkr)
       .slice(0, 6);
   }, [quotations]);
+
+  const dealMetrics = useMemo(
+    () => computeDealStrategistMetrics(quotations),
+    [quotations]
+  );
+
+  const runDealStrategist = async () => {
+    setStrategistLoading(true);
+    setStrategistError(null);
+    try {
+      const res = await authFetch('/api/ai/deal-strategist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ metrics: dealMetrics }),
+      });
+      const data = await readJsonResponse<{
+        headlineSummary?: string;
+        winRateAssessment?: string;
+        recommendations?: Array<{
+          title: string;
+          impact: 'High' | 'Medium' | 'Low';
+          rationale: string;
+          actionStep: string;
+        }>;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not generate sales insights right now.');
+      }
+      setStrategistResult({
+        headlineSummary: data.headlineSummary || 'Sales pipeline strategy ready.',
+        winRateAssessment: data.winRateAssessment || '',
+        recommendations: Array.isArray(data.recommendations) ? data.recommendations : [],
+      });
+    } catch (err) {
+      setStrategistError(
+        err instanceof Error ? err.message : 'Unable to generate AI sales insights right now.'
+      );
+    } finally {
+      setStrategistLoading(false);
+    }
+  };
 
   const runAiForecast = async () => {
     setForecastLoading(true);
@@ -372,6 +473,111 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             </p>
           </div>
         </div>
+      );
+    }
+
+    if (id === 'expiring-followups') {
+      return (
+        <section
+          data-testid="analytics-expiring-followups-card"
+          aria-label="Expiring Quotes and Follow-Up Reminders"
+          className="liquid-glass rounded-[28px] p-5 sm:p-6 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-amber-500/15 border border-amber-500/25 flex items-center justify-center shrink-0">
+                <BellRing className="w-5 h-5 text-amber-700 dark:text-amber-300" />
+              </div>
+              <div>
+                <h2 className="text-base font-display font-bold text-slate-900 dark:text-white">
+                  Expiring Quotes &amp; Follow-Up Reminders
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Unapproved quotations expiring within 3 days or recently expired — send a polite
+                  WhatsApp or Email follow-up in 1 click.
+                </p>
+              </div>
+            </div>
+            <span className="px-3 py-1 rounded-full text-xs font-mono-num font-semibold bg-slate-900/6 dark:bg-white/10 text-slate-700 dark:text-slate-200">
+              {followUpReminders.length} Pending Follow-Up{followUpReminders.length === 1 ? '' : 's'}
+            </span>
+          </div>
+
+          {followUpReminders.length === 0 ? (
+            <div className="rounded-2xl bg-white/60 dark:bg-slate-900/45 border border-slate-900/8 dark:border-white/10 p-4 flex items-center gap-3">
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                All active quotations have healthy validity windows or are already approved.
+              </p>
+            </div>
+          ) : (
+            <div className="grid md:grid-cols-2 gap-3">
+              {followUpReminders.slice(0, 8).map(({ quote, expiry, draft }) => (
+                <div
+                  key={quote.id}
+                  data-testid={`analytics-reminder-${quote.quoteNumber}`}
+                  className="rounded-2xl p-4 bg-white/65 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15 flex flex-col justify-between gap-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono-num text-xs font-bold text-sky-700 dark:text-sky-300">
+                          {quote.quoteNumber}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold border ${
+                            expiry.state === 'expired'
+                              ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25'
+                              : 'bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/25'
+                          }`}
+                        >
+                          <Clock className="w-3 h-3" />
+                          {expiry.label}
+                        </span>
+                      </div>
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white truncate mt-1">
+                        {quote.payload.customerName || 'Unspecified Client'}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                        Valid until {quote.payload.validUntil} ·{' '}
+                        {formatMoney(quote.grandTotal, quote.currency)}
+                      </p>
+                    </div>
+                    {onOpenQuotation && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenQuotation(quote)}
+                        title="Open in Builder"
+                        className="liquid-btn-ghost p-1.5 rounded-full cursor-pointer shrink-0"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <a
+                      href={draft.whatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="liquid-btn-ghost px-3 py-1.5 rounded-full text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 inline-flex items-center gap-1.5"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>WhatsApp Follow-Up</span>
+                    </a>
+                    <a
+                      href={draft.mailtoUrl}
+                      className="liquid-btn-ghost px-3 py-1.5 rounded-full text-[11px] font-semibold text-sky-700 dark:text-sky-300 border border-sky-500/25 inline-flex items-center gap-1.5"
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>Email Follow-Up</span>
+                    </a>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       );
     }
 
@@ -581,6 +787,171 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               )}
             </div>
           </div>
+        </section>
+      );
+    }
+
+    if (id === 'deal-strategist') {
+      const approvalSpeedLabel =
+        dealMetrics.averageTimeToApprovalHours !== null
+          ? dealMetrics.averageTimeToApprovalHours >= 24
+            ? `${(dealMetrics.averageTimeToApprovalHours / 24).toFixed(1)}d`
+            : `${Math.round(dealMetrics.averageTimeToApprovalHours)}h`
+          : '—';
+      return (
+        <section
+          data-testid="analytics-deal-strategist-card"
+          className="liquid-glass rounded-[28px] p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-2xl bg-sky-500/12 border border-sky-500/20 flex items-center justify-center text-sky-700 dark:text-sky-300 shrink-0">
+                <Target className="w-4.5 h-4.5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">
+                  AI Deal &amp; Win-Rate Strategist
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>
+                    Privacy-safe aggregate analysis (zero customer PII sent to AI)
+                  </span>
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              data-testid="run-deal-strategist-btn"
+              disabled={strategistLoading}
+              onClick={() => void runDealStrategist()}
+              className="liquid-btn-primary px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              {strategistLoading ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {strategistLoading
+                  ? 'Analyzing Win-Rate Signals…'
+                  : strategistResult
+                    ? 'Refresh AI Sales Insights'
+                    : 'Generate AI Sales Insights'}
+              </span>
+            </button>
+          </div>
+
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-2xl bg-white/60 dark:bg-slate-900/55 border border-slate-900/10 dark:border-white/10 p-3.5">
+              <p className="text-[10.5px] uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400">
+                Overall Win Rate
+              </p>
+              <p className="text-lg font-display font-bold font-mono-num text-slate-900 dark:text-white mt-0.5">
+                {dealMetrics.overallWinRatePercent}%
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {dealMetrics.wonQuotations} won · {dealMetrics.lostQuotations} lost
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-white/60 dark:bg-slate-900/55 border border-slate-900/10 dark:border-white/10 p-3.5">
+              <p className="text-[10.5px] uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400">
+                Avg Approval Speed
+              </p>
+              <p className="text-lg font-display font-bold font-mono-num text-slate-900 dark:text-white mt-0.5">
+                {approvalSpeedLabel}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Issue to client sign-off
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-white/60 dark:bg-slate-900/55 border border-slate-900/10 dark:border-white/10 p-3.5">
+              <p className="text-[10.5px] uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400">
+                Repeat Client Rate
+              </p>
+              <p className="text-lg font-display font-bold font-mono-num text-slate-900 dark:text-white mt-0.5">
+                {dealMetrics.repeatCustomerRatePercent}%
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Accounts with 2+ quotes
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-white/60 dark:bg-slate-900/55 border border-slate-900/10 dark:border-white/10 p-3.5">
+              <p className="text-[10.5px] uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400">
+                Avg Discount &amp; Order
+              </p>
+              <p className="text-lg font-display font-bold font-mono-num text-slate-900 dark:text-white mt-0.5">
+                {dealMetrics.averageDiscountPercent}%
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Avg deal {formatMoney(dealMetrics.averageQuoteValueLkr, 'LKR')}
+              </p>
+            </div>
+          </div>
+
+          {strategistError && (
+            <div className="rounded-2xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs text-red-700 dark:text-red-300">
+              {strategistError}
+            </div>
+          )}
+
+          {strategistResult ? (
+            <div data-testid="deal-strategist-results" className="space-y-3">
+              <div className="rounded-2xl bg-sky-500/[0.08] border border-sky-500/20 p-4 space-y-1">
+                <p className="text-xs font-bold text-slate-900 dark:text-white">
+                  {strategistResult.headlineSummary}
+                </p>
+                {strategistResult.winRateAssessment && (
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {strategistResult.winRateAssessment}
+                  </p>
+                )}
+              </div>
+
+              <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {strategistResult.recommendations.map((rec, idx) => (
+                  <div
+                    key={`${rec.title}-${idx}`}
+                    className="rounded-2xl bg-white/70 dark:bg-slate-900/60 border border-slate-900/10 dark:border-sky-200/15 p-4 flex flex-col justify-between gap-2.5"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <Lightbulb className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                          <span>{rec.title}</span>
+                        </p>
+                        <span
+                          className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border shrink-0 ${severityStyles(
+                            rec.impact
+                          )}`}
+                        >
+                          {rec.impact} Impact
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {rec.rationale}
+                      </p>
+                    </div>
+                    <div className="pt-2 border-t border-slate-900/8 dark:border-white/10">
+                      <p className="text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                        Next Action: {rec.actionStep}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-white/55 dark:bg-slate-900/45 border border-dashed border-sky-500/30 p-4 text-xs text-slate-600 dark:text-slate-300">
+              Click <strong>Generate AI Sales Insights</strong> to analyze your anonymized win rate by
+              deal size, discount sensitivity, and top closing product categories for tailored pricing
+              recommendations.
+            </div>
+          )}
         </section>
       );
     }

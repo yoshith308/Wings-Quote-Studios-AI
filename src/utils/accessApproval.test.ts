@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AUTH_SYNC_CHANNEL_NAME,
   DEFAULT_VERIFICATION_CHANNELS_STATUS,
   DEFAULT_VERIFICATION_RESEND_COOLDOWN_SEC,
   INITIAL_OWNER_EMAIL,
@@ -8,11 +9,13 @@ import {
   canDemoteOwnerRole,
   computeCooldownRemainingSec,
   createInitialChannelCooldowns,
+  extractSixDigitOtp,
   formatCountdownTimer,
   formatVerificationChannelBadge,
   isApprovedOwnerAccount,
   isValidVerificationChannel,
   parseApprovalDeepLink,
+  parseCrossTabEmailVerifiedEvent,
   parseFirebaseAuthActionLink,
   parseUserAgentSummary,
   resolveApprovalGateStep,
@@ -393,7 +396,39 @@ test('LIQUID_CARD_HOVER_ELEVATION defines smooth spring lift, subtle scale, and 
   assert.ok(LIQUID_CARD_HOVER_ELEVATION.boxShadow.includes('rgba('));
 });
 
+test('extractSixDigitOtp extracts 6 digits cleanly from spaced, tabbed, or multiline clipboard text', () => {
+  assert.equal(extractSixDigitOtp('482916'), '482916');
+  assert.equal(extractSixDigitOtp('4\t8\t2\t9\t1\t6'), '482916');
+  assert.equal(extractSixDigitOtp('482 916\n'), '482916');
+  assert.equal(extractSixDigitOtp('Quick copy: 729-416 (expires in 10 minutes)'), '729416');
+  assert.equal(extractSixDigitOtp('12345'), '12345');
+  assert.equal(extractSixDigitOtp('no digits here'), '');
+});
 
+test('parseCrossTabEmailVerifiedEvent validates wings-auth-sync payloads and rejects invalid events', () => {
+  assert.equal(AUTH_SYNC_CHANNEL_NAME, 'wings-auth-sync');
+  const parsedObj = parseCrossTabEmailVerifiedEvent({
+    type: 'wings_email_verified',
+    uid: 'uid_abc123',
+    email: 'buyer@wings.lk',
+    verifiedAt: '2026-12-16T04:00:00.000Z',
+    nonce: 'n1',
+  });
+  assert.deepEqual(parsedObj, {
+    type: 'wings_email_verified',
+    uid: 'uid_abc123',
+    email: 'buyer@wings.lk',
+    verifiedAt: '2026-12-16T04:00:00.000Z',
+    nonce: 'n1',
+  });
 
+  const parsedJson = parseCrossTabEmailVerifiedEvent(
+    JSON.stringify({ type: 'wings_email_verified', uid: 'uid_xyz' })
+  );
+  assert.equal(parsedJson?.uid, 'uid_xyz');
+  assert.equal(parsedJson?.type, 'wings_email_verified');
 
-
+  assert.equal(parseCrossTabEmailVerifiedEvent({ type: 'other', uid: 'uid_1' }), null);
+  assert.equal(parseCrossTabEmailVerifiedEvent({ type: 'wings_email_verified', uid: '' }), null);
+  assert.equal(parseCrossTabEmailVerifiedEvent('not-json'), null);
+});

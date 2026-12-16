@@ -32,14 +32,33 @@ import {
   Trash2,
   QrCode,
   Mail,
+  Activity,
+  Search,
+  SlidersHorizontal,
+  CalendarClock,
 } from 'lucide-react';
 import type {
+  AuditLogResetMode,
+  AuditLogResetPreset,
+  AuditLogRetentionPolicy,
   ConflictStrategy,
   CurrencyCode,
   DensityMode,
   GlobalDocumentDefaults,
   UserProfile,
+  WorkspaceAuditActionType,
+  WorkspaceAuditLogEntry,
 } from '../types';
+import {
+  AUDIT_RETENTION_PRESET_OPTIONS,
+  buildAuditLogsCsv,
+  buildDefaultAuditLogRetentionPolicy,
+  clampRetentionDays,
+  convertDurationToDays,
+  evaluateAuditLogReset,
+  formatRetentionWindowLabel,
+  type CustomDurationUnit,
+} from '../utils/auditLogRetention';
 import {
   canDemoteOwnerRole,
   DEFAULT_VERIFICATION_CHANNELS_STATUS,
@@ -114,7 +133,73 @@ interface SettingsViewProps {
   onRemoveApprovedUser?: (member: ApprovedUserRecord) => Promise<void>;
   onBlockApprovedUser?: (member: ApprovedUserRecord, reason?: string) => Promise<void>;
   onUnblockUser?: (blocked: BlockedUserRecord) => Promise<void>;
+  workspaceAuditLogs?: WorkspaceAuditLogEntry[];
+  auditRetentionPolicy?: AuditLogRetentionPolicy;
+  auditRetentionPersisted?: boolean;
+  onSaveAuditRetentionPolicy?: (
+    next: Pick<
+      AuditLogRetentionPolicy,
+      'autoResetEnabled' | 'preset' | 'retentionDays' | 'resetMode' | 'lastResetAt'
+    >
+  ) => Promise<void>;
+  onResetAuditLogsNow?: (options?: { recordMarker?: boolean }) => Promise<{ deletedCount: number }>;
 }
+
+const AUDIT_ACTION_META: Record<
+  WorkspaceAuditActionType,
+  { label: string; category: 'security' | 'documents' | 'approvals'; badgeClass: string }
+> = {
+  user_approved: {
+    label: 'User Approved',
+    category: 'security',
+    badgeClass: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
+  },
+  user_declined: {
+    label: 'User Declined',
+    category: 'security',
+    badgeClass: 'bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/25',
+  },
+  user_blocked: {
+    label: 'User Blocked',
+    category: 'security',
+    badgeClass: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
+  },
+  user_unblocked: {
+    label: 'User Unblocked',
+    category: 'security',
+    badgeClass: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25',
+  },
+  user_removed: {
+    label: 'User Removed',
+    category: 'security',
+    badgeClass: 'bg-slate-500/12 text-slate-700 dark:text-slate-300 border-slate-500/25',
+  },
+  user_role_updated: {
+    label: 'Role Updated',
+    category: 'security',
+    badgeClass: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25',
+  },
+  quotation_deleted: {
+    label: 'Quotation Deleted',
+    category: 'documents',
+    badgeClass: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
+  },
+  quotation_converted: {
+    label: 'Quotation Converted',
+    category: 'documents',
+    badgeClass: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25',
+  },
+  client_quote_accepted: {
+    label: 'Client Quote Accepted',
+    category: 'approvals',
+    badgeClass: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
+  },
+  audit_log_reset: {
+    label: 'Audit Log Reset',
+    category: 'security',
+    badgeClass: 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border-indigo-500/25',
+  },
+};
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   profile,
@@ -149,8 +234,65 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onRemoveApprovedUser,
   onBlockApprovedUser,
   onUnblockUser,
+  workspaceAuditLogs = [],
+  auditRetentionPolicy,
+  auditRetentionPersisted = false,
+  onSaveAuditRetentionPolicy,
+  onResetAuditLogsNow,
 }) => {
   const [reviewingUid, setReviewingUid] = useState<string | null>(null);
+  const [auditCategoryFilter, setAuditCategoryFilter] = useState<
+    'all' | 'security' | 'documents' | 'approvals'
+  >('all');
+  const [auditSearch, setAuditSearch] = useState('');
+  const effectiveAuditRetention = auditRetentionPolicy || buildDefaultAuditLogRetentionPolicy();
+  const [retentionPanelOpen, setRetentionPanelOpen] = useState(false);
+  const [retentionEnabledDraft, setRetentionEnabledDraft] = useState<boolean>(
+    effectiveAuditRetention.autoResetEnabled
+  );
+  const [retentionPresetDraft, setRetentionPresetDraft] = useState<AuditLogResetPreset>(
+    effectiveAuditRetention.preset
+  );
+  const [retentionDaysDraft, setRetentionDaysDraft] = useState<number>(
+    effectiveAuditRetention.retentionDays
+  );
+  const [customValueDraft, setCustomValueDraft] = useState<number>(
+    effectiveAuditRetention.retentionDays % 30 === 0
+      ? Math.max(1, effectiveAuditRetention.retentionDays / 30)
+      : effectiveAuditRetention.retentionDays
+  );
+  const [customUnitDraft, setCustomUnitDraft] = useState<CustomDurationUnit>(
+    effectiveAuditRetention.retentionDays % 30 === 0 ? 'months' : 'days'
+  );
+  const [retentionModeDraft, setRetentionModeDraft] = useState<AuditLogResetMode>(
+    effectiveAuditRetention.resetMode
+  );
+  const [savingRetention, setSavingRetention] = useState(false);
+  const [retentionStatusMsg, setRetentionStatusMsg] = useState<string | null>(null);
+  const [confirmingAuditReset, setConfirmingAuditReset] = useState(false);
+  const [resettingAuditLog, setResettingAuditLog] = useState(false);
+
+  useEffect(() => {
+    setRetentionEnabledDraft(effectiveAuditRetention.autoResetEnabled);
+    setRetentionPresetDraft(effectiveAuditRetention.preset);
+    setRetentionDaysDraft(effectiveAuditRetention.retentionDays);
+    setRetentionModeDraft(effectiveAuditRetention.resetMode);
+    if (effectiveAuditRetention.retentionDays % 30 === 0) {
+      setCustomValueDraft(Math.max(1, effectiveAuditRetention.retentionDays / 30));
+      setCustomUnitDraft('months');
+    } else if (effectiveAuditRetention.retentionDays % 7 === 0) {
+      setCustomValueDraft(Math.max(1, effectiveAuditRetention.retentionDays / 7));
+      setCustomUnitDraft('weeks');
+    } else {
+      setCustomValueDraft(effectiveAuditRetention.retentionDays);
+      setCustomUnitDraft('days');
+    }
+  }, [
+    effectiveAuditRetention.autoResetEnabled,
+    effectiveAuditRetention.preset,
+    effectiveAuditRetention.retentionDays,
+    effectiveAuditRetention.resetMode,
+  ]);
   const [channelsStatus, setChannelsStatus] = useState<VerificationChannelsStatus>(
     DEFAULT_VERIFICATION_CHANNELS_STATUS
   );
@@ -1578,6 +1720,541 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         </div>
       )}
+
+      {/* Owner-Only Activity & Security Audit Log */}
+      {isAuthenticated && isCurrentUserOwner && (() => {
+        const term = auditSearch.trim().toLowerCase();
+        const filteredLogs = workspaceAuditLogs.filter((entry) => {
+          const meta = AUDIT_ACTION_META[entry.action];
+          if (auditCategoryFilter !== 'all' && meta?.category !== auditCategoryFilter) {
+            return false;
+          }
+          if (!term) return true;
+          return (
+            entry.targetLabel.toLowerCase().includes(term) ||
+            entry.details.toLowerCase().includes(term) ||
+            entry.actorEmail.toLowerCase().includes(term) ||
+            entry.actorName.toLowerCase().includes(term) ||
+            (meta?.label || entry.action).toLowerCase().includes(term)
+          );
+        });
+
+        const anchoredPolicy: AuditLogRetentionPolicy = auditRetentionPersisted
+          ? effectiveAuditRetention
+          : {
+              ...effectiveAuditRetention,
+              lastResetAt:
+                workspaceAuditLogs.reduce<string>((oldest, entry) => {
+                  const curMs = Date.parse(entry.createdAt);
+                  const oldMs = Date.parse(oldest);
+                  return Number.isFinite(curMs) && (!Number.isFinite(oldMs) || curMs < oldMs)
+                    ? entry.createdAt
+                    : oldest;
+                }, effectiveAuditRetention.lastResetAt) || effectiveAuditRetention.lastResetAt,
+            };
+        const resetEval = evaluateAuditLogReset(workspaceAuditLogs, anchoredPolicy);
+        const scheduleLabel = formatRetentionWindowLabel(anchoredPolicy);
+
+        const handleSelectPreset = (presetId: AuditLogResetPreset) => {
+          setRetentionPresetDraft(presetId);
+          setRetentionStatusMsg(null);
+          if (presetId === 'never') {
+            setRetentionEnabledDraft(false);
+            return;
+          }
+          setRetentionEnabledDraft(true);
+          const presetObj = AUDIT_RETENTION_PRESET_OPTIONS.find((p) => p.id === presetId);
+          if (presetObj?.days) {
+            setRetentionDaysDraft(presetObj.days);
+            if (presetObj.days % 30 === 0) {
+              setCustomValueDraft(presetObj.days / 30);
+              setCustomUnitDraft('months');
+            } else {
+              setCustomValueDraft(presetObj.days);
+              setCustomUnitDraft('days');
+            }
+          }
+        };
+
+        const handleSaveRetention = async () => {
+          if (!onSaveAuditRetentionPolicy) return;
+          setSavingRetention(true);
+          setRetentionStatusMsg(null);
+          try {
+            const finalEnabled = retentionEnabledDraft && retentionPresetDraft !== 'never';
+            const finalDays = clampRetentionDays(
+              retentionPresetDraft === 'custom'
+                ? convertDurationToDays(customValueDraft, customUnitDraft)
+                : retentionDaysDraft
+            );
+            await onSaveAuditRetentionPolicy({
+              autoResetEnabled: finalEnabled,
+              preset: finalEnabled ? retentionPresetDraft : 'never',
+              retentionDays: finalDays,
+              resetMode: retentionModeDraft,
+              lastResetAt: anchoredPolicy.lastResetAt,
+            });
+            setRetentionStatusMsg('Retention schedule saved to cloud.');
+            setTimeout(() => setRetentionStatusMsg(null), 3200);
+          } catch (err) {
+            setRetentionStatusMsg(
+              err instanceof Error ? err.message : 'Unable to save retention schedule.'
+            );
+          } finally {
+            setSavingRetention(false);
+          }
+        };
+
+        const handleExportAuditCsv = () => {
+          const csv = buildAuditLogsCsv(workspaceAuditLogs);
+          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `wings-audit-log-${new Date().toISOString().slice(0, 10)}.csv`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+        };
+
+        const handleConfirmResetNow = async () => {
+          if (!onResetAuditLogsNow) return;
+          setResettingAuditLog(true);
+          try {
+            await onResetAuditLogsNow({ recordMarker: true });
+            setConfirmingAuditReset(false);
+          } finally {
+            setResettingAuditLog(false);
+          }
+        };
+
+        return (
+          <div
+            data-testid="owner-audit-log-panel"
+            className="liquid-glass rounded-[28px] p-6 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-slate-900 dark:text-white flex-wrap">
+                <Activity className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                <h2 className="text-base font-display font-bold">
+                  Owner Activity &amp; Audit Log
+                </h2>
+                <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/25">
+                  Owners Only
+                </span>
+                <span
+                  data-testid="audit-retention-status-badge"
+                  className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold border ${
+                    anchoredPolicy.autoResetEnabled && anchoredPolicy.preset !== 'never'
+                      ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                      : 'bg-slate-500/12 text-slate-700 dark:text-slate-300 border-slate-500/25'
+                  }`}
+                >
+                  Auto-Reset: {scheduleLabel}
+                </span>
+              </div>
+              <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
+                {filteredLogs.length} of {workspaceAuditLogs.length} events
+              </span>
+            </div>
+
+            <p className="text-xs text-slate-600 dark:text-slate-300 max-w-2xl leading-relaxed">
+              Workspace activity trail recording account approvals, declines, blocks, quotation
+              deletions, document conversions, and online client acceptances. Automatically resets
+              after 1 month by default — fully customizable below.
+            </p>
+
+            {/* Compact Auto-Reset Schedule Bar */}
+            <div
+              data-testid="audit-retention-summary-bar"
+              className="rounded-2xl p-3.5 bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/20 flex items-center justify-center shrink-0">
+                  <CalendarClock className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+                    <span>{resetEval.remainingLabel}</span>
+                    {resetEval.nextResetAtIso && (
+                      <span className="text-[11px] font-mono-num font-normal text-slate-500 dark:text-slate-400">
+                        · Next: {new Date(resetEval.nextResetAtIso).toLocaleDateString()}
+                      </span>
+                    )}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Mode:{' '}
+                    {anchoredPolicy.resetMode === 'rolling_expiry'
+                      ? 'Rolling window (prunes entries older than window)'
+                      : 'Scheduled full reset (clears log each cycle)'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="audit-retention-toggle-btn"
+                  onClick={() => setRetentionPanelOpen((v) => !v)}
+                  className="liquid-btn-ghost px-3 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>{retentionPanelOpen ? 'Hide Schedule' : 'Customize Auto-Reset'}</span>
+                </button>
+
+                {workspaceAuditLogs.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="audit-export-csv-btn"
+                    onClick={handleExportAuditCsv}
+                    className="liquid-btn-ghost px-3 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export CSV</span>
+                  </button>
+                )}
+
+                {onResetAuditLogsNow && !confirmingAuditReset && (
+                  <button
+                    type="button"
+                    data-testid="audit-reset-now-btn"
+                    onClick={() => setConfirmingAuditReset(true)}
+                    className="liquid-btn-ghost px-3 py-1.5 rounded-full text-[11px] font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset Now</span>
+                  </button>
+                )}
+
+                {confirmingAuditReset && (
+                  <div
+                    data-testid="audit-reset-confirm-bar"
+                    className="flex items-center gap-1.5 bg-rose-500/10 border border-rose-500/25 rounded-full px-2.5 py-1"
+                  >
+                    <span className="text-[11px] font-semibold text-rose-800 dark:text-rose-200 px-1">
+                      Clear all {workspaceAuditLogs.length} events?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={resettingAuditLog}
+                      data-testid="audit-reset-confirm-btn"
+                      onClick={() => void handleConfirmResetNow()}
+                      className="px-2.5 py-1 rounded-full text-[10.5px] font-semibold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer disabled:opacity-50"
+                    >
+                      {resettingAuditLog ? 'Clearing…' : 'Confirm Reset'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resettingAuditLog}
+                      onClick={() => setConfirmingAuditReset(false)}
+                      className="px-2 py-1 rounded-full text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Expandable Customizable Retention Policy Controls */}
+            {retentionPanelOpen && (
+              <div
+                data-testid="audit-retention-panel"
+                className="rounded-2xl p-4 sm:p-5 bg-white/65 dark:bg-slate-900/55 border border-sky-500/20 space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-slate-900 dark:text-white">
+                      Automatic Audit Log Reset Policy
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Applies across all workspace owners. Default is 1 Month (30 days).
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      {retentionEnabledDraft && retentionPresetDraft !== 'never'
+                        ? 'Auto-Reset Active'
+                        : 'Auto-Reset Paused'}
+                    </span>
+                    <LiquidToggleSwitch
+                      checked={retentionEnabledDraft && retentionPresetDraft !== 'never'}
+                      ariaLabel="Enable automatic audit log reset"
+                      onChange={(nextChecked) => {
+                        setRetentionEnabledDraft(nextChecked);
+                        if (nextChecked && retentionPresetDraft === 'never') {
+                          setRetentionPresetDraft('30_days');
+                          setRetentionDaysDraft(30);
+                        } else if (!nextChecked) {
+                          setRetentionPresetDraft('never');
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Preset Pills */}
+                <div className="space-y-1.5">
+                  <p className="text-[10.5px] uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400">
+                    Reset Interval Preset
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {AUDIT_RETENTION_PRESET_OPTIONS.map((opt) => {
+                      const active = retentionPresetDraft === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`audit-preset-${opt.id}`}
+                          onClick={() => handleSelectPreset(opt.id)}
+                          className={`px-3 py-1.5 rounded-full text-[11px] font-semibold cursor-pointer transition-all ${
+                            active
+                              ? 'liquid-btn-primary'
+                              : 'liquid-btn-ghost text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          {opt.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Custom Duration Picker */}
+                {retentionPresetDraft === 'custom' && (
+                  <div
+                    data-testid="audit-custom-duration-controls"
+                    className="grid sm:grid-cols-3 gap-2.5 items-end rounded-2xl p-3 bg-sky-500/[0.06] border border-sky-500/20"
+                  >
+                    <div>
+                      <label className="block text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Custom Duration
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={3650}
+                        data-testid="audit-custom-duration-input"
+                        value={customValueDraft}
+                        onChange={(e) => {
+                          const val = Math.max(1, Number(e.target.value) || 1);
+                          setCustomValueDraft(val);
+                          setRetentionDaysDraft(convertDurationToDays(val, customUnitDraft));
+                        }}
+                        className="liquid-input w-full px-3 py-1.5 rounded-full text-xs font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Unit
+                      </label>
+                      <select
+                        aria-label="Custom retention unit"
+                        data-testid="audit-custom-unit-select"
+                        value={customUnitDraft}
+                        onChange={(e) => {
+                          const nextUnit = e.target.value as CustomDurationUnit;
+                          setCustomUnitDraft(nextUnit);
+                          setRetentionDaysDraft(convertDurationToDays(customValueDraft, nextUnit));
+                        }}
+                        className="liquid-input w-full px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
+                      >
+                        <option value="days">Days</option>
+                        <option value="weeks">Weeks</option>
+                        <option value="months">Months (30d)</option>
+                      </select>
+                    </div>
+                    <div className="text-xs font-mono-num text-sky-800 dark:text-sky-200 pb-1.5">
+                      ={' '}
+                      <span className="font-bold">
+                        {convertDurationToDays(customValueDraft, customUnitDraft)} days
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Reset Mode Selector */}
+                {retentionEnabledDraft && retentionPresetDraft !== 'never' && (
+                  <div className="space-y-1.5">
+                    <p className="text-[10.5px] uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400">
+                      Reset Behavior
+                    </p>
+                    <div className="grid sm:grid-cols-2 gap-2">
+                      {(
+                        [
+                          {
+                            id: 'full_cycle_reset' as const,
+                            title: 'Scheduled Full Reset',
+                            desc: 'Clears the full audit log once each cycle completes and restarts the timer.',
+                          },
+                          {
+                            id: 'rolling_expiry' as const,
+                            title: 'Rolling Retention Window',
+                            desc: 'Continuously removes only entries older than the selected duration while keeping recent logs.',
+                          },
+                        ] as const
+                      ).map((modeOpt) => {
+                        const selected = retentionModeDraft === modeOpt.id;
+                        return (
+                          <button
+                            key={modeOpt.id}
+                            type="button"
+                            data-testid={`audit-mode-${modeOpt.id}`}
+                            onClick={() => setRetentionModeDraft(modeOpt.id)}
+                            className={`text-left p-3 rounded-2xl border transition-all cursor-pointer ${
+                              selected
+                                ? 'bg-sky-500/10 border-sky-500/35'
+                                : 'bg-white/55 dark:bg-slate-900/45 border-slate-900/10 dark:border-white/10 hover:border-sky-500/25'
+                            }`}
+                          >
+                            <p className="text-xs font-bold text-slate-900 dark:text-white">
+                              {modeOpt.title}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                              {modeOpt.desc}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Save Footer */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-900/8 dark:border-white/10">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRetentionEnabledDraft(true);
+                        setRetentionPresetDraft('30_days');
+                        setRetentionDaysDraft(30);
+                        setCustomValueDraft(1);
+                        setCustomUnitDraft('months');
+                        setRetentionModeDraft('full_cycle_reset');
+                      }}
+                      className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+                    >
+                      Restore 1 Month Default
+                    </button>
+                    {retentionStatusMsg && (
+                      <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                        {retentionStatusMsg}
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={savingRetention || !onSaveAuditRetentionPolicy}
+                    data-testid="audit-retention-save-btn"
+                    onClick={() => void handleSaveRetention()}
+                    className="liquid-btn-primary px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{savingRetention ? 'Saving…' : 'Save Auto-Reset Schedule'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Filter Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1 p-1 rounded-full liquid-glass">
+                {(
+                  [
+                    { id: 'all', label: 'All Events' },
+                    { id: 'security', label: 'Access & Security' },
+                    { id: 'documents', label: 'Quotes & Conversions' },
+                    { id: 'approvals', label: 'Client Approvals' },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    data-testid={`audit-filter-${cat.id}`}
+                    onClick={() => setAuditCategoryFilter(cat.id)}
+                    className={`px-3 py-1.5 rounded-full text-[11px] font-semibold cursor-pointer transition-all ${
+                      auditCategoryFilter === cat.id
+                        ? 'liquid-seg-active text-slate-900 dark:text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative flex-1 min-w-[200px] max-w-xs">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={auditSearch}
+                  onChange={(e) => setAuditSearch(e.target.value)}
+                  placeholder="Filter by actor, quote #, or detail…"
+                  data-testid="audit-log-search-input"
+                  className="liquid-input w-full pl-8 pr-3 py-1.5 rounded-full text-xs"
+                />
+              </div>
+            </div>
+
+            {/* Log Entries */}
+            {filteredLogs.length === 0 ? (
+              <div className="rounded-2xl p-5 text-center bg-white/50 dark:bg-slate-900/40 border border-slate-900/8 dark:border-white/10">
+                <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  {workspaceAuditLogs.length === 0
+                    ? 'No security or business audit events recorded yet.'
+                    : 'No audit events match the active filter.'}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                {filteredLogs.map((entry) => {
+                  const meta = AUDIT_ACTION_META[entry.action] || {
+                    label: entry.action,
+                    category: 'documents',
+                    badgeClass:
+                      'bg-slate-500/12 text-slate-700 dark:text-slate-300 border-slate-500/25',
+                  };
+                  return (
+                    <div
+                      key={entry.id}
+                      data-testid={`audit-entry-${entry.action}`}
+                      className="rounded-2xl p-3.5 bg-white/60 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 flex flex-wrap items-start justify-between gap-2.5"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${meta.badgeClass}`}
+                          >
+                            {meta.label}
+                          </span>
+                          <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                            {entry.targetLabel}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {entry.details}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Actor: {entry.actorName || entry.actorEmail}
+                          {entry.actorEmail && entry.actorName !== entry.actorEmail
+                            ? ` (${entry.actorEmail})`
+                            : ''}
+                        </p>
+                      </div>
+                      <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 shrink-0">
+                        {new Date(entry.createdAt).toLocaleString()}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Security & Verification Channels — Email (6-Digit Code + Link) & Google Authenticator */}
       <div

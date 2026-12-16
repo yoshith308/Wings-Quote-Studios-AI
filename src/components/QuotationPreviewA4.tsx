@@ -27,6 +27,8 @@ import {
   calculateLineItemLkr,
   calculateQuotationTotals,
   formatMoney,
+  isLineItemIncludedInTotals,
+  resolveActivePackageTier,
 } from '../utils/calculations';
 import {
   OFFICIAL_WINGS_BOTTOM_BORDER_PATH,
@@ -68,6 +70,7 @@ import {
   paginateNoteContent,
   resolveCertificateBadge,
 } from '../utils/documentPagination';
+import { isDeliveryNoteDocument } from '../utils/quoteWorkflows';
 
 export type DraggableCanvasElement = 'logo' | 'watermark' | 'signature' | 'seal' | 'bottomBorder';
 
@@ -378,6 +381,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
   );
   const isNoteMode = activeDocumentMode === 'note';
   const isInvoiceMode = activeDocumentMode === 'invoice';
+  const isDeliveryNote = isDeliveryNoteDocument(quotation);
 
   const [originVersion, setOriginVersion] = useState(0);
   useEffect(() => {
@@ -522,10 +526,22 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
     (sig.mode === 'uploaded' || sig.mode === 'both') && Boolean(sig.uploadedDataUrl);
   const paperFrameStyle = mergedConfig.paperFrameStyle || 'none';
   const cornerStyle = mergedConfig.cornerStyle || 'rounded';
-  const itemVis = resolveItemVisibility(
+  const rawItemVis = resolveItemVisibility(
     { ...mergedConfig, showProductThumbnails: showThumbnails },
     activeDocumentMode
   );
+  const itemVis = isDeliveryNote
+    ? {
+        ...rawItemVis,
+        showItemUnitPrice: false,
+        showDiscountColumn: false,
+        showItemLineTotal: false,
+        showFinancialSummary: false,
+        showSkuColumn: true,
+        showItemDescription: true,
+        showItemQuantity: true,
+      }
+    : rawItemVis;
   const textAlignClass = resolveTextAlignmentClass(mergedConfig.textAlignment);
   const noticeTypo = resolveNoticeTypographyClasses(
     mergedConfig.noticeLineSpacing || 'comfortable',
@@ -1208,7 +1224,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
       }
 
       case 'bank':
-        if (!mergedConfig.showBankDetails || !hasBankContent || !bankDetails) return null;
+        if (isDeliveryNote || !mergedConfig.showBankDetails || !hasBankContent || !bankDetails) return null;
         return (
           <div
             data-testid="a4-bank-details"
@@ -1260,8 +1276,11 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
 
       case 'signature': {
         const showClientAcceptance =
-          !isInvoiceMode && !isNoteMode && Boolean(mergedConfig.showQuoteAcceptanceBox);
-        if (!mergedConfig.showSignatureBlock && !showClientAcceptance) return null;
+          !isInvoiceMode &&
+          !isNoteMode &&
+          !isDeliveryNote &&
+          (Boolean(mergedConfig.showQuoteAcceptanceBox) || Boolean(quotation.clientApproval?.approved));
+        if (!mergedConfig.showSignatureBlock && !showClientAcceptance && !isDeliveryNote) return null;
         return (
           <div className="pt-4 mb-4 border-t border-slate-200/90 flex items-end justify-between gap-6">
             {mergedConfig.showSignatureBlock && (
@@ -1270,7 +1289,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                   className="font-semibold uppercase tracking-wider mb-1"
                   style={{ color: accent, fontSize: `${9.5 * tScale}px` }}
                 >
-                  {labels.authorizedSignature}
+                  {isDeliveryNote ? 'DISPATCHED BY' : labels.authorizedSignature}
                 </p>
                 <div className="min-h-[68px] flex items-end gap-4 pb-2">
                   {(showDrawn || showUploaded) && (
@@ -1343,6 +1362,30 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
               </div>
             )}
 
+            {isDeliveryNote && (
+              <div
+                data-testid="a4-delivery-received-box"
+                className={`w-[295px] shrink-0 p-3.5 ${cardRadiusClass} bg-slate-50/90 border border-slate-300/90 text-left`}
+              >
+                <p
+                  className="font-semibold uppercase tracking-wider mb-1"
+                  style={{ color: accent, fontSize: `${9.5 * tScale}px` }}
+                >
+                  RECEIVED IN GOOD CONDITION
+                </p>
+                <p className="text-slate-500 leading-snug mb-6" style={{ fontSize: `${9.5 * tScale}px` }}>
+                  All items listed above have been inspected and received in good order and condition.
+                </p>
+                <div
+                  className="border-t border-slate-400 pt-1.5 flex items-center justify-between gap-2 text-slate-600"
+                  style={{ fontSize: `${10 * tScale}px` }}
+                >
+                  <span>Receiver Name &amp; Signature</span>
+                  <span className="font-mono-num">Date / Stamp</span>
+                </div>
+              </div>
+            )}
+
             {showClientAcceptance && (
               <div
                 data-testid="a4-quote-acceptance-box"
@@ -1352,15 +1395,45 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                   className="font-semibold uppercase tracking-wider mb-1"
                   style={{ color: accent, fontSize: `${9.5 * tScale}px` }}
                 >
-                  CLIENT ACCEPTANCE &amp; PO SIGN-OFF
+                  {quotation.clientApproval?.approved
+                    ? 'CLIENT DIGITALLY APPROVED'
+                    : 'CLIENT ACCEPTANCE & PO SIGN-OFF'}
                 </p>
-                <p className="text-slate-500 leading-snug mb-6" style={{ fontSize: `${9.5 * tScale}px` }}>
-                  Confirmed &amp; approved as per terms above.
-                </p>
-                <div className="border-t border-slate-400 pt-1.5 flex items-center justify-between gap-2 text-slate-600" style={{ fontSize: `${10 * tScale}px` }}>
-                  <span>Authorized Signature</span>
-                  <span className="font-mono-num">Date / PO #</span>
-                </div>
+                {quotation.clientApproval?.approved ? (
+                  <>
+                    <div className="min-h-[46px] flex items-end pb-1.5">
+                      {quotation.clientApproval.signatureDataUrl && (
+                        <img
+                          src={quotation.clientApproval.signatureDataUrl}
+                          alt={`Client signature: ${quotation.clientApproval.signerName}`}
+                          className="h-11 max-w-[160px] object-contain"
+                        />
+                      )}
+                    </div>
+                    <div
+                      className="border-t border-slate-400 pt-1.5 text-slate-700"
+                      style={{ fontSize: `${10 * tScale}px` }}
+                    >
+                      <p className="font-semibold truncate">{quotation.clientApproval.signerName}</p>
+                      <p className="text-slate-500 font-mono-num" style={{ fontSize: `${9 * tScale}px` }}>
+                        {quotation.clientApproval.signerTitle
+                          ? `${quotation.clientApproval.signerTitle} · `
+                          : ''}
+                        {new Date(quotation.clientApproval.approvedAt).toLocaleDateString()}
+                      </p>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-slate-500 leading-snug mb-6" style={{ fontSize: `${9.5 * tScale}px` }}>
+                      Confirmed &amp; approved as per terms above.
+                    </p>
+                    <div className="border-t border-slate-400 pt-1.5 flex items-center justify-between gap-2 text-slate-600" style={{ fontSize: `${10 * tScale}px` }}>
+                      <span>Authorized Signature</span>
+                      <span className="font-mono-num">Date / PO #</span>
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -1532,6 +1605,11 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
               </tr>
             ) : (
               itemsSlice.map((item, idx) => {
+                const activeTier = resolveActivePackageTier(quotation.payload);
+                const included = isLineItemIncludedInTotals(item, activeTier);
+                if (item.packageTier && activeTier && item.packageTier !== activeTier) {
+                  return null;
+                }
                 const globalIdx = startIndex + idx;
                 const line = calculateLineItemLkr(item);
                 const unitDisplay = item.unitPriceLkr * quotation.exchangeRate;
@@ -1541,7 +1619,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                 return (
                   <tr
                     key={item.id}
-                    className={
+                    className={`${!included ? 'opacity-50' : ''} ${
                       tableStyle === 'bordered'
                         ? 'bg-white [&>td]:border-r [&>td]:border-slate-200/80 [&>td:last-child]:border-r-0'
                         : tableStyle === 'striped'
@@ -1551,7 +1629,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                           : idx % 2 === 1
                             ? 'bg-slate-50/70'
                             : 'bg-white'
-                    }
+                    }`}
                   >
                     {itemVis.showItemNumbers && (
                       <td className={`${cellPadY} px-3 font-mono-num text-slate-500`}>
@@ -1575,9 +1653,32 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                       </td>
                     )}
                     <td className={`${cellPadY} px-3`}>
-                      <p className="font-semibold" style={{ color: inkColor }}>
-                        {item.name}
-                      </p>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <p
+                          className={`font-semibold ${!included ? 'line-through text-slate-400' : ''}`}
+                          style={included ? { color: inkColor } : undefined}
+                        >
+                          {item.name}
+                        </p>
+                        {item.packageTier && (
+                          <span
+                            className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-sky-100 text-sky-800 border border-sky-200"
+                          >
+                            {item.packageTier}
+                          </span>
+                        )}
+                        {item.optional && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-full text-[9px] font-semibold border ${
+                              included
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                            }`}
+                          >
+                            {included ? 'Optional · Included' : 'Optional · Excluded'}
+                          </span>
+                        )}
+                      </div>
                       {(showSkuText || showDescText) && (
                         <p
                           className="text-slate-500 font-mono-num"
@@ -1615,9 +1716,9 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                     {itemVis.showItemLineTotal && (
                       <td
                         className={`${cellPadY} px-3 text-right font-mono-num font-semibold whitespace-nowrap`}
-                        style={{ color: inkColor }}
+                        style={included ? { color: inkColor } : undefined}
                       >
-                        {formatMoney(lineNetDisplay, quotation.currency)}
+                        {included ? formatMoney(lineNetDisplay, quotation.currency) : 'Optional'}
                       </td>
                     )}
                   </tr>

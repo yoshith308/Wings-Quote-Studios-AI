@@ -8,6 +8,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import type { User as FirebaseAuthUser } from 'firebase/auth';
 import { Loader2, CheckCircle2, AlertCircle, ShieldCheck, XCircle } from 'lucide-react';
 import type {
+  AuditLogRetentionPolicy,
   BrandAsset,
   CatalogItem,
   CurrencyCode,
@@ -24,7 +25,13 @@ import type {
   QuotationStatus,
   TemplatePreset,
   UserProfile,
+  WorkspaceAuditLogEntry,
 } from './types';
+import {
+  buildDefaultAuditLogRetentionPolicy,
+  evaluateAuditLogReset,
+  formatRetentionWindowLabel,
+} from './utils/auditLogRetention';
 import {
   DENSITY_MORPH_DURATION_MS,
   getDensityCssVariables,
@@ -78,22 +85,28 @@ import {
   deletePresetFromFirestore,
   deleteQuotationFromFirestore,
   enqueueOfflineMutation,
+  fetchPublicQuoteSnapshot,
   loadLocalWorkspace,
   loadOfflineMutations,
   propagateQrVerificationConfigToAllPublicDocs,
   publishPublicQuoteSnapshot,
+  purgeWorkspaceAuditLogs,
+  recordWorkspaceAuditLog,
   removeApprovedUserWithoutBlocking,
   removeBlockedUserAccount,
   revokePublicQuoteSnapshot,
+  saveAuditLogRetentionPolicy,
   saveLocalWorkspace,
   saveProfileToFirestore,
   submitAccessRequest,
   subscribeActiveUserApprovalStatus,
   subscribeActiveUserBlockedStatus,
   subscribeApprovedUsers,
+  subscribeAuditLogRetentionPolicy,
   subscribeBlockedUsers,
   subscribePendingAccessRequests,
   subscribeUserApprovalGate,
+  subscribeWorkspaceAuditLogs,
   updateApprovedUserRole,
   upsertAssetToFirestore,
   upsertCustomerToFirestore,
@@ -105,9 +118,15 @@ import {
   type PublishPublicQuoteResult,
 } from './services/dataManager';
 import {
+  convertQuotationToDocument,
+  resolveDocumentSubtypeLabel,
+  type DocumentConversionTarget,
+} from './utils/quoteWorkflows';
+import {
   isApprovedOwnerAccount,
   parseApprovalDeepLink,
   parseFirebaseAuthActionLink,
+  subscribeEmailVerifiedAcrossTabs,
   type AccessRequestRecord,
   type ApprovalRole,
   type ApprovedUserRecord,
@@ -128,6 +147,7 @@ import { FloatingDock, NAV_ITEMS, TopHeader } from './components/FloatingDock';
 import { DetachedTabWindow } from './components/DetachedTabWindow';
 import { QuotationBuilder } from './components/QuotationBuilder';
 import { SavedQuotationsView } from './components/SavedQuotationsView';
+import { KanbanPipelineView } from './components/KanbanPipelineView';
 import { CatalogView } from './components/CatalogView';
 import { CrmView } from './components/CrmView';
 import { PresetsStudioView } from './components/PresetsStudioView';
@@ -136,6 +156,7 @@ import { Studio3DView } from './components/Studio3DView';
 import { SettingsView } from './components/SettingsView';
 import { PublicQuoteView } from './components/PublicQuoteView';
 import { AiAssistantOverlay } from './components/AiAssistantOverlay';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { LiquidGlassFilters } from './components/LiquidGlassFilters';
 import { LiquidGlassCaret } from './components/LiquidGlassCaret';
 import {
@@ -650,6 +671,14 @@ function WingsAppContent() {
   const [activeTab, setActiveTab] = useState<NavTab>('builder');
   const [isPrintPreview, setIsPrintPreview] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [workspaceAuditLogs, setWorkspaceAuditLogs] = useState<WorkspaceAuditLogEntry[]>([]);
+  const [auditRetentionPolicy, setAuditRetentionPolicy] = useState<AuditLogRetentionPolicy>(() =>
+    buildDefaultAuditLogRetentionPolicy()
+  );
+  const [auditRetentionPersisted, setAuditRetentionPersisted] = useState(false);
+  const autoAuditResetKeyRef = useRef<string | null>(null);
+  const autoAuditResetRunningRef = useRef(false);
   const [builderModalTrigger, setBuilderModalTrigger] = useState<'export' | 'qr' | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -935,6 +964,48 @@ function WingsAppContent() {
     });
   }, [approvalGate?.user.uid, notify, publicShareId]);
 
+  // Cross-tab auto-unlock: when the user verifies via ?mode=emailToken&token=... in a new tab,
+  // BroadcastChannel('wings-auth-sync') + localStorage fallback immediately advances this tab to Step 2.
+  useEffect(() => {
+    if (!approvalGate || approvalGate.step !== 'email_otp' || publicShareId) return;
+    const gatedUser = approvalGate.user;
+    let handled = false;
+    return subscribeEmailVerifiedAcrossTabs(gatedUser.uid, (ev) => {
+      if (handled) return;
+      handled = true;
+      const nowIso = ev.verifiedAt || new Date().toISOString();
+      setApprovalGate((prev) => {
+        if (!prev || prev.user.uid !== gatedUser.uid || prev.step !== 'email_otp') {
+          return prev;
+        }
+        return {
+          ...prev,
+          step: 'waiting_approval',
+          request: prev.request
+            ? {
+                ...prev.request,
+                status: 'pending',
+                emailOtpVerified: true,
+                verificationChannel: 'email',
+                maskedDestination:
+                  ev.email || prev.request.maskedDestination || prev.user.email || undefined,
+              }
+            : {
+                uid: gatedUser.uid,
+                email: ev.email || gatedUser.email || '',
+                displayName: gatedUser.displayName || '',
+                status: 'pending',
+                emailOtpVerified: true,
+                requestedAt: nowIso,
+                verificationChannel: 'email',
+                maskedDestination: ev.email || gatedUser.email || undefined,
+              },
+        };
+      });
+      notify('Email verified! Waiting for one-time owner approval.');
+    });
+  }, [approvalGate?.step, approvalGate?.user.uid, notify, publicShareId]);
+
   // Instant revocation listeners for active authenticated users:
   // 1) If an owner blocks this user -> lock immediately in 'blocked' state.
   // 2) If an owner removes this user without blocking -> return cleanly to 'email_otp' approval gate.
@@ -1012,12 +1083,16 @@ function WingsAppContent() {
     return approvedUsersLoaded && approvedUsers.length === 0;
   }, [approvedUsers, approvedUsersLoaded, isAuthenticated, profile.uid]);
 
-  // Owner-only real-time subscriptions for pending access requests and blocked accounts
+  // Owner-only real-time subscriptions for pending access requests, blocked accounts, audit logs, and retention policy
   // (avoids Firestore permission-denied console errors for standard non-owner members)
   useEffect(() => {
     if (!isAuthenticated || publicShareId || !isCurrentUserOwner) {
       setPendingAccessRequests([]);
       setBlockedUsers([]);
+      setWorkspaceAuditLogs([]);
+      setAuditRetentionPolicy(buildDefaultAuditLogRetentionPolicy());
+      setAuditRetentionPersisted(false);
+      autoAuditResetKeyRef.current = null;
       return;
     }
     const unsubPending = subscribePendingAccessRequests((list) => {
@@ -1026,11 +1101,149 @@ function WingsAppContent() {
     const unsubBlocked = subscribeBlockedUsers((list) => {
       setBlockedUsers(list);
     });
+    const unsubAudit = subscribeWorkspaceAuditLogs((entries) => {
+      setWorkspaceAuditLogs(entries);
+    });
+    const unsubRetention = subscribeAuditLogRetentionPolicy((policy, persisted) => {
+      setAuditRetentionPolicy(policy);
+      setAuditRetentionPersisted(persisted);
+    });
     return () => {
       unsubPending();
       unsubBlocked();
+      unsubAudit();
+      unsubRetention();
     };
   }, [isAuthenticated, isCurrentUserOwner, publicShareId]);
+
+  // Automatic Owner Activity & Audit Log reset/prune enforcement (defaults to 1 month / 30 days, customizable)
+  useEffect(() => {
+    if (
+      !isAuthenticated ||
+      publicShareId ||
+      !isCurrentUserOwner ||
+      workspaceAuditLogs.length === 0 ||
+      !auditRetentionPolicy.autoResetEnabled ||
+      auditRetentionPolicy.preset === 'never' ||
+      autoAuditResetRunningRef.current
+    ) {
+      return;
+    }
+
+    // If policy hasn't been explicitly saved yet, anchor default 1-month cycle to the oldest log entry
+    const effectivePolicy: AuditLogRetentionPolicy = auditRetentionPersisted
+      ? auditRetentionPolicy
+      : {
+          ...auditRetentionPolicy,
+          lastResetAt:
+            workspaceAuditLogs.reduce<string>((oldest, entry) => {
+              const curMs = Date.parse(entry.createdAt);
+              const oldMs = Date.parse(oldest);
+              return Number.isFinite(curMs) && (!Number.isFinite(oldMs) || curMs < oldMs)
+                ? entry.createdAt
+                : oldest;
+            }, auditRetentionPolicy.lastResetAt) || auditRetentionPolicy.lastResetAt,
+        };
+
+    const evaluation = evaluateAuditLogReset(workspaceAuditLogs, effectivePolicy);
+    if (!evaluation.shouldReset || evaluation.entryIdsToDelete.length === 0) return;
+
+    const cycleKey = `${effectivePolicy.resetMode}:${effectivePolicy.retentionDays}:${effectivePolicy.lastResetAt}:${evaluation.entryIdsToDelete.length}`;
+    if (autoAuditResetKeyRef.current === cycleKey) return;
+
+    autoAuditResetKeyRef.current = cycleKey;
+    autoAuditResetRunningRef.current = true;
+
+    void purgeWorkspaceAuditLogs({
+      mode: effectivePolicy.resetMode === 'rolling_expiry' ? 'older_than' : 'all',
+      cutoffIso: evaluation.cutoffIso || undefined,
+      policy: effectivePolicy,
+      reason:
+        effectivePolicy.resetMode === 'rolling_expiry'
+          ? `Scheduled Rolling Prune (${formatRetentionWindowLabel(effectivePolicy)})`
+          : `Scheduled Automatic Reset (${formatRetentionWindowLabel(effectivePolicy)})`,
+      recordMarker: true,
+    })
+      .then(({ deletedCount, updatedPolicy }) => {
+        setAuditRetentionPolicy(updatedPolicy);
+        setAuditRetentionPersisted(true);
+        if (deletedCount > 0) {
+          notify(
+            `Audit Log auto-reset cleared ${deletedCount} expired event${deletedCount === 1 ? '' : 's'} (${formatRetentionWindowLabel(updatedPolicy)}).`
+          );
+        }
+      })
+      .catch(() => {
+        // Non-fatal: will retry on next owner session if temporarily offline
+      })
+      .finally(() => {
+        autoAuditResetRunningRef.current = false;
+      });
+  }, [
+    auditRetentionPersisted,
+    auditRetentionPolicy,
+    isAuthenticated,
+    isCurrentUserOwner,
+    notify,
+    publicShareId,
+    workspaceAuditLogs,
+  ]);
+
+  const handleSaveAuditLogRetentionPolicy = useCallback(
+    async (
+      next: Pick<
+        AuditLogRetentionPolicy,
+        'autoResetEnabled' | 'preset' | 'retentionDays' | 'resetMode' | 'lastResetAt'
+      >
+    ) => {
+      if (!isCurrentUserOwner) return;
+      const saved = await saveAuditLogRetentionPolicy(next);
+      setAuditRetentionPolicy(saved);
+      setAuditRetentionPersisted(true);
+      autoAuditResetKeyRef.current = null;
+      notify(
+        saved.autoResetEnabled && saved.preset !== 'never'
+          ? `Audit Log auto-reset updated: ${formatRetentionWindowLabel(saved)}`
+          : 'Audit Log automatic reset paused (manual only)'
+      );
+    },
+    [isCurrentUserOwner, notify]
+  );
+
+  const handleResetWorkspaceAuditLogsNow = useCallback(
+    async (options?: { recordMarker?: boolean }) => {
+      if (!isCurrentUserOwner) return { deletedCount: 0 };
+      const result = await purgeWorkspaceAuditLogs({
+        mode: 'all',
+        policy: auditRetentionPolicy,
+        reason: 'Manual Owner Audit Log Reset',
+        recordMarker: options?.recordMarker ?? true,
+      });
+      setAuditRetentionPolicy(result.updatedPolicy);
+      setAuditRetentionPersisted(true);
+      autoAuditResetKeyRef.current = null;
+      notify(
+        result.deletedCount > 0
+          ? `Cleared ${result.deletedCount} audit log event${result.deletedCount === 1 ? '' : 's'} & restarted cycle.`
+          : 'Audit log is already empty — reset cycle timestamp refreshed.'
+      );
+      return { deletedCount: result.deletedCount };
+    },
+    [auditRetentionPolicy, isCurrentUserOwner, notify]
+  );
+
+  // Global Spotlight Command Palette shortcut (Ctrl+K / Cmd+K)
+  useEffect(() => {
+    if (publicShareId || authActionRoute || (!isAuthenticated && !localSessionActive)) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authActionRoute, isAuthenticated, localSessionActive, publicShareId]);
 
   // Auto-open Liquid Glass Multi-Owner Approval Modal when an owner arrives via ?review_access=<uid> deep link
   useEffect(() => {
@@ -2260,6 +2473,14 @@ function WingsAppContent() {
         );
         return;
       }
+      if (isAuthenticated && target) {
+        void recordWorkspaceAuditLog({
+          action: 'quotation_deleted',
+          targetId: quoteId,
+          targetLabel: target.quoteNumber,
+          details: `Deleted ${resolveDocumentSubtypeLabel(target)} ${target.quoteNumber} (${target.payload.customerName || 'Unspecified Client'}) and revoked public portal link.`,
+        });
+      }
       notify(
         mode === 'invoice'
           ? 'Deleted saved invoice & revoked public link'
@@ -2270,6 +2491,85 @@ function WingsAppContent() {
     },
     [isAuthenticated, notify, ownerId, quotations]
   );
+
+  // 1-Click Document Conversion (Quotation -> Tax Invoice / Proforma Invoice / Delivery Note)
+  const handleConvertDocument = useCallback(
+    async (source: Quotation, target: DocumentConversionTarget) => {
+      const converted = convertQuotationToDocument(source, target, quotations);
+      await handleSaveQuotation(converted);
+      setActiveQuotation(converted);
+      setActiveTab('builder');
+      const targetLabel = resolveDocumentSubtypeLabel(converted);
+      if (isAuthenticated) {
+        void recordWorkspaceAuditLog({
+          action: 'quotation_converted',
+          targetId: converted.id,
+          targetLabel: converted.quoteNumber,
+          details: `Converted ${source.quoteNumber} into ${targetLabel} ${converted.quoteNumber}.`,
+        });
+      }
+      notify(`Converted ${source.quoteNumber} to ${targetLabel} (${converted.quoteNumber})`);
+    },
+    [handleSaveQuotation, isAuthenticated, notify, quotations]
+  );
+
+  // Sync online Client Approvals from public quote snapshots back into saved workspace quotations
+  const syncedApprovalShareIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (publicShareId || (!isAuthenticated && !localSessionActive) || quotations.length === 0) {
+      return;
+    }
+    const pendingQuotes = quotations
+      .filter(
+        (q) =>
+          Boolean(q.publicShareId) &&
+          !q.clientApproval?.approved &&
+          !syncedApprovalShareIdsRef.current.has(q.publicShareId!)
+      )
+      .slice(0, 12);
+    if (pendingQuotes.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      for (const q of pendingQuotes) {
+        if (cancelled || !q.publicShareId) return;
+        syncedApprovalShareIdsRef.current.add(q.publicShareId);
+        try {
+          const snap = await fetchPublicQuoteSnapshot(q.publicShareId);
+          if (cancelled || !snap?.clientApproval?.approved) continue;
+          const approvedRecord = snap.clientApproval;
+          const updatedQuote: Quotation = {
+            ...q,
+            status: 'Approved',
+            clientApproval: approvedRecord,
+            updatedAt: new Date().toISOString(),
+          };
+          setQuotations((prev) =>
+            prev.map((item) => (item.id === q.id ? updatedQuote : item))
+          );
+          setActiveQuotation((prev) => (prev.id === q.id ? updatedQuote : prev));
+          if (isAuthenticated) {
+            void upsertQuotationToFirestore(ownerId, updatedQuote, false).catch(() => {});
+            void recordWorkspaceAuditLog({
+              action: 'client_quote_accepted',
+              targetId: q.id,
+              targetLabel: q.quoteNumber,
+              details: `Client ${approvedRecord.signerName}${approvedRecord.signerTitle ? ` (${approvedRecord.signerTitle})` : ''} digitally signed and accepted ${q.quoteNumber}.`,
+            });
+          }
+          notify(
+            `Client Approved: ${q.quoteNumber} signed by ${approvedRecord.signerName}`
+          );
+        } catch {
+          // Non-fatal sync poll
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, localSessionActive, notify, ownerId, publicShareId, quotations]);
 
   // Encrypted Backup Export / Restore
   const handleExportBackupBundle = useCallback((): BackupBundle => {
@@ -2346,6 +2646,7 @@ function WingsAppContent() {
           const validTabs: NavTab[] = [
             'builder',
             'quotations',
+            'pipeline',
             'catalog',
             'crm',
             'presets',
@@ -2738,6 +3039,7 @@ function WingsAppContent() {
             densityMode={densityMode}
             onChangeDensityMode={setDensityMode}
             onOpenSettings={() => handleSelectTab('settings')}
+            onConvertDocument={handleConvertDocument}
             externalModalTrigger={builderModalTrigger}
             onClearModalTrigger={() => setBuilderModalTrigger(null)}
           />
@@ -2765,6 +3067,21 @@ function WingsAppContent() {
               setBuilderModalTrigger('qr');
             }}
             onOpenPublicQuote={openPublicPreview}
+            onConvertDocument={handleConvertDocument}
+            onSaveQuotation={handleSaveQuotation}
+          />
+        );
+
+      case 'pipeline':
+        return (
+          <KanbanPipelineView
+            quotations={quotations}
+            onOpenQuotation={(q) => {
+              setActiveQuotation(q);
+              setActiveTab('builder');
+            }}
+            onUpdateStatus={handleUpdateQuotationStatus}
+            onNewQuotation={handleNewQuotation}
           />
         );
 
@@ -2865,7 +3182,17 @@ function WingsAppContent() {
         );
 
       case 'analytics':
-        return <AnalyticsView quotations={quotations} items={items} customers={customers} />;
+        return (
+          <AnalyticsView
+            quotations={quotations}
+            items={items}
+            customers={customers}
+            onOpenQuotation={(q) => {
+              setActiveQuotation(q);
+              setActiveTab('builder');
+            }}
+          />
+        );
 
       case 'studio3d':
         return (
@@ -2946,6 +3273,11 @@ function WingsAppContent() {
             onRemoveApprovedUser={handleRemoveApprovedUser}
             onBlockApprovedUser={handleBlockApprovedUser}
             onUnblockUser={handleUnblockUser}
+            workspaceAuditLogs={workspaceAuditLogs}
+            auditRetentionPolicy={auditRetentionPolicy}
+            auditRetentionPersisted={auditRetentionPersisted}
+            onSaveAuditRetentionPolicy={handleSaveAuditLogRetentionPolicy}
+            onResetAuditLogsNow={handleResetWorkspaceAuditLogsNow}
           />
         );
     }
@@ -2965,6 +3297,7 @@ function WingsAppContent() {
           profile={profile}
           aiOpen={aiOpen}
           onToggleAi={() => setAiOpen((v) => !v)}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         />
       )}
 
@@ -3166,6 +3499,29 @@ function WingsAppContent() {
           onUnblockUser={handleUnblockUser}
         />
       )}
+
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        isDark={isDark}
+        quotations={quotations}
+        customers={customers}
+        items={items}
+        onNewQuotation={() => handleNewQuotation('quotation')}
+        onExportPdf={() => {
+          setActiveTab('builder');
+          setBuilderModalTrigger('export');
+        }}
+        onToggleDarkMode={() => setIsDark((d) => !d)}
+        onOpenSettings={() => handleSelectTab('settings')}
+        onOpenAnalytics={() => handleSelectTab('analytics')}
+        onSelectQuotation={(q) => {
+          setActiveQuotation(q);
+          setActiveTab('builder');
+        }}
+        onSelectCustomer={handleAutoFillCustomer}
+        onSelectItem={(item) => handleAddItemToQuotation(item, 1)}
+      />
     </div>
   );
 }

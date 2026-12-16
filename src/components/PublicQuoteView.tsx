@@ -30,8 +30,18 @@ import {
   ZoomIn,
   ZoomOut,
   Maximize2,
+  PenTool,
+  Layers,
+  Lock,
 } from 'lucide-react';
-import type { CurrencyCode, PublicQuoteSnapshot, QrPortalSectionId, Quotation } from '../types';
+import type {
+  ClientApprovalRecord,
+  CurrencyCode,
+  PackageTierName,
+  PublicQuoteSnapshot,
+  QrPortalSectionId,
+  Quotation,
+} from '../types';
 import { fetchPublicQuoteSnapshot } from '../services/dataManager';
 import { exportQuotationPreview } from '../utils/exportEngine';
 import { readJsonResponse } from '../utils/safeFetchJson';
@@ -39,7 +49,10 @@ import {
   calculateLineItemLkr,
   calculateQuotationTotals,
   CURRENCY_META,
+  extractAvailablePackageTiers,
   formatMoney,
+  isLineItemIncludedInTotals,
+  resolveActivePackageTier,
 } from '../utils/calculations';
 import { DEFAULT_PDF_BRANDING, OFFICIAL_WINGS_LOGO_PATH } from '../utils/defaultPresets';
 import {
@@ -57,6 +70,7 @@ import {
 import { resolvePortalHeaderBranding } from '../utils/qrPortalSync';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidSelect } from './LiquidSelect';
+import { ClientSignQuoteModal } from './ClientSignQuoteModal';
 import {
   PdfExportProgressOverlay,
   type PdfExportProgressState,
@@ -135,12 +149,15 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
   const [volumeMultiplier, setVolumeMultiplier] = useState<number>(1);
   const [previewCurrency, setPreviewCurrency] = useState<CurrencyCode>('LKR');
   const [rates, setRates] = useState<Record<CurrencyCode, number>>(FALLBACK_PUBLIC_RATES);
+  const [clientSelectedTier, setClientSelectedTier] = useState<PackageTierName | undefined>(undefined);
+  const [clientOptionalSelection, setClientOptionalSelection] = useState<Record<string, boolean>>({});
 
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [question, setQuestion] = useState('');
   const [asking, setAsking] = useState(false);
 
   const [clientActionMode, setClientActionMode] = useState<'approve' | 'revision' | null>(null);
+  const [signModalOpen, setSignModalOpen] = useState(false);
   const [clientNote, setClientNote] = useState('');
   const [clientPoRef, setClientPoRef] = useState('');
   const [copiedHash, setCopiedHash] = useState(false);
@@ -227,6 +244,24 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
         } else {
           setSnapshot(normalized);
           setPreviewCurrency(normalized.quoteData.currency || 'LKR');
+          const approvalRecord = normalized.clientApproval || normalized.quoteData.clientApproval;
+          const baseItems = normalized.quoteData.payload.lineItems || [];
+          const initTier =
+            approvalRecord?.selectedPackageTier ||
+            resolveActivePackageTier(normalized.quoteData.payload);
+          setClientSelectedTier(initTier);
+          const initOptional: Record<string, boolean> = {};
+          const lockedOptionalSet = approvalRecord?.selectedOptionalItemIds
+            ? new Set(approvalRecord.selectedOptionalItemIds)
+            : null;
+          baseItems.forEach((li) => {
+            if (li.optional) {
+              initOptional[li.id] = lockedOptionalSet
+                ? lockedOptionalSet.has(li.id)
+                : li.selected !== false;
+            }
+          });
+          setClientOptionalSelection(initOptional);
           const resolvedMode =
             routeKind === 'invoice' || normalized.quoteData.payload.documentMode === 'invoice'
               ? 'invoice'
@@ -283,6 +318,16 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     }
   }, [snapshot, isDark, onToggleTheme]);
 
+  const availablePackageTiers = useMemo(
+    () => extractAvailablePackageTiers(snapshot?.quoteData.payload.lineItems || []),
+    [snapshot]
+  );
+
+  const optionalLineItems = useMemo(
+    () => (snapshot?.quoteData.payload.lineItems || []).filter((li) => li.optional),
+    [snapshot]
+  );
+
   const simulatedQuote: Quotation | null = useMemo(() => {
     if (!snapshot) return null;
     const base = snapshot.quoteData;
@@ -290,11 +335,29 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
       previewCurrency === base.currency
         ? base.exchangeRate || rates[previewCurrency] || 1
         : rates[previewCurrency] || 1;
+    const effectiveTier =
+      availablePackageTiers.length > 0
+        ? clientSelectedTier && availablePackageTiers.includes(clientSelectedTier)
+          ? clientSelectedTier
+          : resolveActivePackageTier(base.payload)
+        : undefined;
     const scaledItems = (base.payload.lineItems || []).map((li) => ({
       ...li,
       quantity: Math.max(1, Math.round(li.quantity * volumeMultiplier)),
+      ...(li.optional
+        ? {
+            selected:
+              typeof clientOptionalSelection[li.id] === 'boolean'
+                ? clientOptionalSelection[li.id]
+                : li.selected !== false,
+          }
+        : {}),
     }));
-    const payload = { ...base.payload, lineItems: scaledItems };
+    const payload = {
+      ...base.payload,
+      selectedPackageTier: effectiveTier,
+      lineItems: scaledItems,
+    };
     const totals = calculateQuotationTotals(payload, activeRate);
     return {
       ...base,
@@ -304,7 +367,23 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
       grandTotal: totals.grandTotalDisplay,
       grandTotalLkr: totals.grandTotalLkr,
     };
-  }, [snapshot, volumeMultiplier, previewCurrency, rates]);
+  }, [
+    snapshot,
+    volumeMultiplier,
+    previewCurrency,
+    rates,
+    availablePackageTiers,
+    clientSelectedTier,
+    clientOptionalSelection,
+  ]);
+
+  const selectedOptionalItemIds = useMemo(() => {
+    if (!simulatedQuote) return [];
+    const activeTier = resolveActivePackageTier(simulatedQuote.payload);
+    return (simulatedQuote.payload.lineItems || [])
+      .filter((li) => li.optional && isLineItemIncludedInTotals(li, activeTier))
+      .map((li) => li.id);
+  }, [simulatedQuote]);
 
   const fingerprintHash = useMemo(
     () => (snapshot ? computeQuoteFingerprint(snapshot) : ''),
@@ -319,14 +398,17 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     [simulatedQuote]
   );
 
-  const totalUnits = useMemo(
-    () =>
-      (simulatedQuote?.payload.lineItems || []).reduce(
-        (acc, li) => acc + li.quantity * (li.unitMultiplier || 1),
-        0
-      ),
-    [simulatedQuote]
-  );
+  const totalUnits = useMemo(() => {
+    if (!simulatedQuote) return 0;
+    const activeTier = resolveActivePackageTier(simulatedQuote.payload);
+    return (simulatedQuote.payload.lineItems || []).reduce(
+      (acc, li) =>
+        isLineItemIncludedInTotals(li, activeTier)
+          ? acc + li.quantity * (li.unitMultiplier || 1)
+          : acc,
+      0
+    );
+  }, [simulatedQuote]);
 
   const handleExport = async (format: 'pdf' | 'png') => {
     if (!snapshot) return;
@@ -1024,14 +1106,202 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                     </div>
                   );
 
-                case 'approval':
-                  if (!showClientActions) return null;
+                case 'approval': {
+                  const activeClientApproval: ClientApprovalRecord | undefined =
+                    snapshot.clientApproval || snapshot.quoteData.clientApproval;
+                  const hasInteractiveOptions =
+                    !isInvoiceMode &&
+                    !isNoteMode &&
+                    (availablePackageTiers.length > 0 || optionalLineItems.length > 0);
+                  const optionsLocked = Boolean(activeClientApproval?.approved);
+                  const activeTierForDisplay = simulatedQuote.payload.selectedPackageTier;
+                  const visibleOptionalItems = (simulatedQuote.payload.lineItems || []).filter(
+                    (li) =>
+                      li.optional &&
+                      (!li.packageTier ||
+                        !activeTierForDisplay ||
+                        li.packageTier === activeTierForDisplay)
+                  );
+                  if (!showClientActions && !activeClientApproval?.approved && !hasInteractiveOptions) {
+                    return null;
+                  }
                   return (
                     <div
                       key={sectionId}
                       data-qr-section="approval"
-                      className="liquid-glass rounded-[28px] p-4 space-y-3"
+                      className="space-y-3"
                     >
+                      {hasInteractiveOptions && (
+                        <div
+                          data-testid="public-addons-configurator"
+                          className="liquid-glass rounded-[28px] p-4 sm:p-5 space-y-3.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <div className="w-8 h-8 rounded-2xl bg-sky-500/12 border border-sky-500/20 flex items-center justify-center text-sky-700 dark:text-sky-300">
+                                <Layers className="w-4 h-4" />
+                              </div>
+                              <div>
+                                <p className="text-xs font-bold text-slate-900 dark:text-white">
+                                  Configure Your Package &amp; Optional Add-Ons
+                                </p>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  {optionsLocked
+                                    ? 'Configuration locked with signed client approval.'
+                                    : 'Switch tiers or toggle optional services to see instant live pricing before signing.'}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <p className="text-[10px] uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400">
+                                Live Configured Total
+                              </p>
+                              <p
+                                data-testid="public-configurator-live-total"
+                                className="text-base font-display font-bold font-mono-num text-sky-700 dark:text-sky-300"
+                              >
+                                {formatMoney(simulatedQuote.grandTotal, simulatedQuote.currency)}
+                              </p>
+                            </div>
+                          </div>
+
+                          {availablePackageTiers.length > 0 && (
+                            <div className="space-y-1.5">
+                              <p className="text-[10.5px] uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400">
+                                Select Package Tier
+                              </p>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {availablePackageTiers.map((tier) => {
+                                  const isSelected = activeTierForDisplay === tier;
+                                  return (
+                                    <button
+                                      key={tier}
+                                      type="button"
+                                      disabled={optionsLocked}
+                                      data-testid={`public-tier-btn-${tier}`}
+                                      onClick={() => setClientSelectedTier(tier)}
+                                      className={`px-4 py-2 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-65 disabled:cursor-not-allowed ${
+                                        isSelected
+                                          ? 'liquid-btn-primary'
+                                          : 'liquid-btn-ghost text-slate-700 dark:text-slate-200'
+                                      }`}
+                                    >
+                                      {optionsLocked && isSelected && <Lock className="w-3 h-3" />}
+                                      <span>{tier}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {visibleOptionalItems.length > 0 && (
+                            <div className="space-y-2">
+                              <p className="text-[10.5px] uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400">
+                                Optional Add-Ons
+                              </p>
+                              <div className="grid sm:grid-cols-2 gap-2">
+                                {visibleOptionalItems.map((item) => {
+                                  const checked = item.selected !== false;
+                                  const itemDisplayAmount =
+                                    calculateLineItemLkr(item).netLkr * simulatedQuote.exchangeRate;
+                                  return (
+                                    <label
+                                      key={item.id}
+                                      data-testid={`public-addon-card-${item.id}`}
+                                      className={`flex items-start justify-between gap-3 p-3 rounded-2xl border transition-all ${
+                                        optionsLocked ? 'cursor-not-allowed opacity-80' : 'cursor-pointer'
+                                      } ${
+                                        checked
+                                          ? 'bg-sky-500/[0.08] border-sky-500/30 dark:bg-sky-400/[0.1]'
+                                          : 'bg-white/55 dark:bg-slate-900/45 border-slate-900/10 dark:border-white/10'
+                                      }`}
+                                    >
+                                      <div className="flex items-start gap-2.5 min-w-0">
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          disabled={optionsLocked}
+                                          data-testid={`public-addon-toggle-${item.id}`}
+                                          onChange={(e) =>
+                                            setClientOptionalSelection((prev) => ({
+                                              ...prev,
+                                              [item.id]: e.target.checked,
+                                            }))
+                                          }
+                                          className="mt-0.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                                        />
+                                        <div className="min-w-0">
+                                          <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                            {item.name}
+                                          </p>
+                                          {item.description && (
+                                            <p className="text-[10.5px] text-slate-500 dark:text-slate-400 line-clamp-1">
+                                              {item.description}
+                                            </p>
+                                          )}
+                                        </div>
+                                      </div>
+                                      <span className="text-[11px] font-mono-num font-semibold text-sky-700 dark:text-sky-300 shrink-0">
+                                        +{formatMoney(itemDisplayAmount, simulatedQuote.currency)}
+                                      </span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {(showClientActions || activeClientApproval?.approved) && (
+                        <div className="liquid-glass rounded-[28px] p-4 space-y-3">
+                      {activeClientApproval?.approved && (
+                        <div
+                          data-testid="public-client-approved-badge"
+                          className="rounded-2xl p-3.5 bg-emerald-500/[0.1] border border-emerald-500/25 flex flex-wrap items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-9 h-9 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                              <CheckCircle2 className="w-4.5 h-4.5 text-emerald-700 dark:text-emerald-300" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-600 text-white">
+                                  Client Approved
+                                </span>
+                                <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                  {activeClientApproval.signerName}
+                                  {activeClientApproval.signerTitle
+                                    ? ` · ${activeClientApproval.signerTitle}`
+                                    : ''}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 font-mono-num">
+                                Signed {new Date(activeClientApproval.approvedAt).toLocaleString()}
+                                {activeClientApproval.selectedPackageTier
+                                  ? ` · Tier: ${activeClientApproval.selectedPackageTier}`
+                                  : ''}
+                                {typeof activeClientApproval.lockedGrandTotal === 'number'
+                                  ? ` · Locked Total: ${formatMoney(activeClientApproval.lockedGrandTotal, simulatedQuote.currency)}`
+                                  : ''}
+                              </p>
+                            </div>
+                          </div>
+                          {activeClientApproval.signatureDataUrl && (
+                            <div className="rounded-xl bg-white/95 border border-slate-200/80 px-3 py-1.5 shadow-sm">
+                              <img
+                                src={activeClientApproval.signatureDataUrl}
+                                alt={`Signature of ${activeClientApproval.signerName}`}
+                                className="h-9 max-w-[140px] object-contain"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {showClientActions && (
+                      <div className="space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="text-xs">
                           <p className="font-semibold text-slate-800 dark:text-slate-100">
@@ -1039,23 +1309,38 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                               ? `Confirm settlement or inquire about Invoice #${simulatedQuote.quoteNumber}`
                               : isNoteMode
                                 ? `Acknowledge or inquire about Notice #${simulatedQuote.quoteNumber}`
-                                : `Ready to proceed with Quote #${simulatedQuote.quoteNumber}?`}
+                                : activeClientApproval?.approved
+                                  ? `Quotation #${simulatedQuote.quoteNumber} has been digitally signed`
+                                  : `Ready to proceed with Quote #${simulatedQuote.quoteNumber}?`}
                           </p>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400">
                             {isInvoiceMode
                               ? 'Send remittance reference confirmation or request a billing clarification directly.'
                               : isNoteMode
                                 ? 'Confirm receipt of this official announcement or contact Wings Enterprises directly.'
-                                : 'Confirm order approval or request a quantity/price adjustment directly with sales.'}
+                                : activeClientApproval?.approved
+                                  ? 'This approval is locked. You may still contact sales or download your copy.'
+                                  : 'Accept and sign online immediately, or send a quick message to sales.'}
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
+                          {!isInvoiceMode && !isNoteMode && !activeClientApproval?.approved && (
+                            <button
+                              type="button"
+                              data-testid="public-accept-sign-btn"
+                              onClick={() => setSignModalOpen(true)}
+                              className={`liquid-btn-primary px-4 py-2 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 cursor-pointer`}
+                            >
+                              <PenTool className="w-3.5 h-3.5" />
+                              <span>Accept &amp; Sign Quote</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() =>
                               setClientActionMode((m) => (m === 'approve' ? null : 'approve'))
                             }
-                            className={`liquid-btn-primary px-4 py-2 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 cursor-pointer`}
+                            className={`${!isInvoiceMode && !isNoteMode && !activeClientApproval?.approved ? 'liquid-btn-ghost' : 'liquid-btn-primary'} px-4 py-2 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 cursor-pointer`}
                           >
                             <ThumbsUp className="w-3.5 h-3.5" />
                             <span>
@@ -1063,7 +1348,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                                 ? 'Confirm Payment'
                                 : isNoteMode
                                   ? 'Acknowledge Receipt'
-                                  : 'Approve Quote'}
+                                  : 'Send PO / Note'}
                             </span>
                           </button>
                           <button
@@ -1190,8 +1475,13 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                           </div>
                         </div>
                       )}
+                      </div>
+                      )}
+                        </div>
+                      )}
                     </div>
                   );
+                }
 
                 case 'document':
                   return (
@@ -1557,6 +1847,50 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
         </div>
       </main>
       <PdfExportProgressOverlay state={exportProgress} isDark={isDark} />
+      <ClientSignQuoteModal
+        open={signModalOpen}
+        shareId={snapshot.shareId}
+        quoteNumber={simulatedQuote.quoteNumber}
+        companyName={simulatedQuote.payload.companyName || 'Wings Enterprises'}
+        formattedTotal={formatMoney(simulatedQuote.grandTotal, simulatedQuote.currency)}
+        selectedPackageTier={simulatedQuote.payload.selectedPackageTier}
+        selectedOptionalItemIds={
+          optionalLineItems.length > 0 ? selectedOptionalItemIds : undefined
+        }
+        lockedGrandTotal={simulatedQuote.grandTotal}
+        lockedGrandTotalLkr={simulatedQuote.grandTotalLkr}
+        onClose={() => setSignModalOpen(false)}
+        onApproved={(approval) => {
+          setSnapshot((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  clientApproval: approval,
+                  quoteData: {
+                    ...prev.quoteData,
+                    status: 'Approved',
+                    clientApproval: approval,
+                    grandTotal:
+                      typeof approval.lockedGrandTotal === 'number'
+                        ? approval.lockedGrandTotal
+                        : simulatedQuote.grandTotal,
+                    grandTotalLkr:
+                      typeof approval.lockedGrandTotalLkr === 'number'
+                        ? approval.lockedGrandTotalLkr
+                        : simulatedQuote.grandTotalLkr,
+                    payload: {
+                      ...prev.quoteData.payload,
+                      ...(approval.selectedPackageTier
+                        ? { selectedPackageTier: approval.selectedPackageTier }
+                        : {}),
+                    },
+                  },
+                }
+              : prev
+          );
+          setExportNotice(`Quotation #${simulatedQuote.quoteNumber} approved and signed by ${approval.signerName}.`);
+        }}
+      />
     </div>
   );
 };

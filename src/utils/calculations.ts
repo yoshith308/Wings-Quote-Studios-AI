@@ -1,4 +1,42 @@
-import type { CurrencyCode, QuotationLineItem, QuotationPayload } from '../types';
+import type { CurrencyCode, PackageTierName, QuotationLineItem, QuotationPayload } from '../types';
+
+export const PACKAGE_TIER_ORDER: PackageTierName[] = ['Standard', 'Pro', 'Enterprise'];
+
+export function extractAvailablePackageTiers(
+  lineItems: Pick<QuotationLineItem, 'packageTier'>[]
+): PackageTierName[] {
+  const present = new Set<PackageTierName>();
+  for (const item of lineItems) {
+    if (item.packageTier && PACKAGE_TIER_ORDER.includes(item.packageTier)) {
+      present.add(item.packageTier);
+    }
+  }
+  return PACKAGE_TIER_ORDER.filter((tier) => present.has(tier));
+}
+
+export function resolveActivePackageTier(
+  payload: Pick<QuotationPayload, 'lineItems' | 'selectedPackageTier'>
+): PackageTierName | undefined {
+  const tiers = extractAvailablePackageTiers(payload.lineItems);
+  if (tiers.length === 0) return undefined;
+  if (payload.selectedPackageTier && tiers.includes(payload.selectedPackageTier)) {
+    return payload.selectedPackageTier;
+  }
+  return tiers[0];
+}
+
+export function isLineItemIncludedInTotals(
+  item: Pick<QuotationLineItem, 'optional' | 'selected' | 'packageTier'>,
+  activeTier?: PackageTierName
+): boolean {
+  if (item.packageTier && activeTier && item.packageTier !== activeTier) {
+    return false;
+  }
+  if (item.optional && item.selected === false) {
+    return false;
+  }
+  return true;
+}
 
 export const CURRENCY_META: Record<CurrencyCode, { symbol: string; label: string; decimals: number }> = {
   LKR: { symbol: 'Rs.', label: 'Sri Lankan Rupee (LKR)', decimals: 2 },
@@ -65,15 +103,17 @@ export function calculateQuotationTotals(
   payload: Pick<
     QuotationPayload,
     'lineItems' | 'taxRatePercent' | 'vatEnabled' | 'freightChargeLkr' | 'globalDiscountPercent'
-  >,
+  > & { selectedPackageTier?: PackageTierName },
   exchangeRate: number = 1
 ): QuotationTotals {
   const safeRate = Number.isFinite(exchangeRate) && exchangeRate > 0 ? exchangeRate : 1;
+  const activeTier = resolveActivePackageTier(payload);
 
   let grossSubtotalLkr = 0;
   let lineDiscountTotalLkr = 0;
 
   for (const item of payload.lineItems) {
+    if (!isLineItemIncludedInTotals(item, activeTier)) continue;
     const line = calculateLineItemLkr(item);
     grossSubtotalLkr += line.grossLkr;
     lineDiscountTotalLkr += line.discountLkr;

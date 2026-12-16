@@ -579,6 +579,91 @@ async function fetchPublicSnapshotFromFirestoreRest(
   }
 }
 
+async function persistClientApprovalToFirestoreRest(
+  shareId: string,
+  approval: {
+    approved: true;
+    signerName: string;
+    signerTitle: string;
+    signatureDataUrl: string;
+    approvedAt: string;
+    selectedPackageTier?: 'Standard' | 'Pro' | 'Enterprise';
+    selectedOptionalItemIds?: string[];
+    lockedGrandTotal?: number;
+    lockedGrandTotalLkr?: number;
+  }
+): Promise<boolean> {
+  const { projectId, firestoreDatabaseId } = getFirebaseRuntimeConfig();
+  if (!projectId) return false;
+  const dbId = firestoreDatabaseId || '(default)';
+  const docName = `projects/${projectId}/databases/${dbId}/documents/public_quotes/${shareId}`;
+  const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents:commit`;
+  const approvalFields: Record<string, unknown> = {
+    approved: { booleanValue: true },
+    signerName: { stringValue: approval.signerName },
+    signerTitle: { stringValue: approval.signerTitle },
+    signatureDataUrl: { stringValue: approval.signatureDataUrl },
+    approvedAt: { stringValue: approval.approvedAt },
+  };
+  if (approval.selectedPackageTier) {
+    approvalFields.selectedPackageTier = { stringValue: approval.selectedPackageTier };
+  }
+  if (Array.isArray(approval.selectedOptionalItemIds)) {
+    approvalFields.selectedOptionalItemIds = {
+      arrayValue: {
+        values: approval.selectedOptionalItemIds.slice(0, 60).map((id) => ({ stringValue: id })),
+      },
+    };
+  }
+  if (typeof approval.lockedGrandTotal === 'number' && Number.isFinite(approval.lockedGrandTotal)) {
+    approvalFields.lockedGrandTotal = { doubleValue: approval.lockedGrandTotal };
+  }
+  if (
+    typeof approval.lockedGrandTotalLkr === 'number' &&
+    Number.isFinite(approval.lockedGrandTotalLkr)
+  ) {
+    approvalFields.lockedGrandTotalLkr = { doubleValue: approval.lockedGrandTotalLkr };
+  }
+  try {
+    const resp = await fetch(commitUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(5000),
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: docName,
+              fields: {
+                clientApproval: {
+                  mapValue: {
+                    fields: approvalFields,
+                  },
+                },
+              },
+            },
+            updateMask: {
+              fieldPaths: ['clientApproval'],
+            },
+            updateTransforms: [
+              {
+                fieldPath: 'updatedAt',
+                setToServerValue: 'REQUEST_TIME',
+              },
+            ],
+            currentDocument: {
+              exists: true,
+            },
+          },
+        ],
+      }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
 function createNodemailerTransport(cfg: NormalizedSmtpConfig, overridePort?: number) {
   const port = overridePort ?? cfg.port;
   return nodemailer.createTransport({
@@ -689,7 +774,9 @@ export function createApiApp(): express.Express {
   for (const largeRoute of [
     '/api/ai/analyze-letterhead',
     '/api/ai/analyze-template',
+    '/api/ai/extract-quote-from-image',
     '/api/ai/rfq-extract',
+    '/api/ai/voice-to-quote',
     '/api/ai/transcribe',
     '/api/ai/transcribe-voice-memo',
     '/api/public-quotes',
@@ -1394,6 +1481,9 @@ export function createApiApp(): express.Express {
         quoteData: safeQuoteData,
         ...(sanitizedPreset ? { presetData: sanitizedPreset } : {}),
         ...(safeVerificationConfig ? { verificationConfig: safeVerificationConfig } : {}),
+        ...(existing && isPlainObject(existing.clientApproval)
+          ? { clientApproval: existing.clientApproval }
+          : {}),
         createdAt:
           existing && typeof existing.createdAt === 'string'
             ? existing.createdAt
@@ -1505,16 +1595,139 @@ export function createApiApp(): express.Express {
     }
   });
 
-  app.get('/api/public-quotes/:shareId', (req, res) => {
+  app.get('/api/public-quotes/:shareId', async (req, res) => {
     const shareId = String(req.params.shareId || '').trim();
     if (!SHARE_ID_RE.test(shareId)) {
       return res.status(400).json({ error: 'Invalid shareId format.' });
     }
     const found = publicQuotesMap.get(shareId);
-    if (!found) {
+    if (found) {
+      return res.json(stripInternalSnapshotFields(found));
+    }
+    const remote = await fetchPublicSnapshotFromFirestoreRest(shareId);
+    if (!remote) {
       return res.status(404).json({ error: 'Quotation snapshot not found.' });
     }
-    return res.json(stripInternalSnapshotFields(found));
+    return res.json(remote);
+  });
+
+  const CLIENT_SIG_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+
+  app.post('/api/public-quotes/:shareId/approve', async (req, res) => {
+    try {
+      const shareId = String(req.params.shareId || '').trim();
+      if (!SHARE_ID_RE.test(shareId)) {
+        return res.status(400).json({ error: 'Invalid shareId format.' });
+      }
+      const body = req.body as Record<string, unknown> | undefined;
+      if (!isPlainObject(body)) {
+        return res.status(400).json({ error: 'Invalid approval payload.' });
+      }
+
+      const signerName =
+        typeof body.signerName === 'string' ? body.signerName.trim().slice(0, 120) : '';
+      const signerTitle =
+        typeof body.signerTitle === 'string' ? body.signerTitle.trim().slice(0, 120) : '';
+      const signatureDataUrl =
+        typeof body.signatureDataUrl === 'string' ? body.signatureDataUrl.trim() : '';
+
+      if (signerName.length < 2) {
+        return res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
+      }
+      if (
+        signatureDataUrl.length < 30 ||
+        signatureDataUrl.length > 180_000 ||
+        !CLIENT_SIG_DATA_URL_RE.test(signatureDataUrl)
+      ) {
+        return res
+          .status(400)
+          .json({ error: 'Please draw a valid signature before submitting your approval.' });
+      }
+
+      const existingLocal = publicQuotesMap.get(shareId);
+      const existingRemote = existingLocal ? null : await fetchPublicSnapshotFromFirestoreRest(shareId);
+      const existing = existingLocal || existingRemote;
+      if (!existing || !isPlainObject(existing)) {
+        return res.status(404).json({ error: 'Quotation snapshot not found or revoked.' });
+      }
+
+      const existingApproval = isPlainObject(existing.clientApproval)
+        ? existing.clientApproval
+        : isPlainObject(existing.quoteData) && isPlainObject(existing.quoteData.clientApproval)
+          ? existing.quoteData.clientApproval
+          : null;
+
+      if (existingApproval && existingApproval.approved === true) {
+        return res.status(409).json({
+          error: 'This quotation has already been accepted and signed. Duplicate submissions are locked.',
+          clientApproval: existingApproval,
+        });
+      }
+
+      const rawTier = typeof body.selectedPackageTier === 'string' ? body.selectedPackageTier.trim() : '';
+      const selectedPackageTier =
+        rawTier === 'Standard' || rawTier === 'Pro' || rawTier === 'Enterprise'
+          ? (rawTier as 'Standard' | 'Pro' | 'Enterprise')
+          : undefined;
+      const selectedOptionalItemIds = Array.isArray(body.selectedOptionalItemIds)
+        ? body.selectedOptionalItemIds
+            .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            .map((v) => v.trim().slice(0, 64))
+            .slice(0, 60)
+        : undefined;
+      const lockedGrandTotal =
+        typeof body.lockedGrandTotal === 'number' &&
+        Number.isFinite(body.lockedGrandTotal) &&
+        body.lockedGrandTotal >= 0
+          ? Number(body.lockedGrandTotal.toFixed(2))
+          : undefined;
+      const lockedGrandTotalLkr =
+        typeof body.lockedGrandTotalLkr === 'number' &&
+        Number.isFinite(body.lockedGrandTotalLkr) &&
+        body.lockedGrandTotalLkr >= 0
+          ? Number(body.lockedGrandTotalLkr.toFixed(2))
+          : undefined;
+
+      const nowIso = new Date().toISOString();
+      const clientApproval = {
+        approved: true as const,
+        signerName,
+        signerTitle,
+        signatureDataUrl,
+        approvedAt: nowIso,
+        ...(selectedPackageTier ? { selectedPackageTier } : {}),
+        ...(selectedOptionalItemIds ? { selectedOptionalItemIds } : {}),
+        ...(lockedGrandTotal !== undefined ? { lockedGrandTotal } : {}),
+        ...(lockedGrandTotalLkr !== undefined ? { lockedGrandTotalLkr } : {}),
+      };
+
+      const firestoreUpdated = await persistClientApprovalToFirestoreRest(shareId, clientApproval);
+
+      const updatedQuoteData = isPlainObject(existing.quoteData)
+        ? { ...existing.quoteData, status: 'Approved', clientApproval }
+        : existing.quoteData;
+
+      const updatedSnapshot: Record<string, unknown> = {
+        ...existing,
+        shareId,
+        quoteData: updatedQuoteData,
+        clientApproval,
+        updatedAt: nowIso,
+      };
+
+      publicQuotesMap.set(shareId, updatedSnapshot);
+      persistPublicQuotesMirror();
+
+      return res.json({
+        ok: true,
+        shareId,
+        clientApproval,
+        firestoreSynced: firestoreUpdated,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to record quotation approval';
+      return res.status(500).json({ error: msg });
+    }
   });
 
   app.delete('/api/public-quotes/:shareId', async (req, res) => {
@@ -2471,32 +2684,184 @@ Return structured JSON with estimatedMarginPercent (0-100), riskScore (0-100 whe
   app.post('/api/ai/quote-margin-risk', requireAuth, handleDealAudit);
   app.post('/api/ai/deal-audit', requireAuth, handleDealAudit);
 
-  // Voice-to-Quote Natural Dictation Converter (/api/ai/voice-to-quote)
-  app.post('/api/ai/voice-to-quote', requireAuth, async (req, res) => {
+  // AI Photo / Screenshot / Sketch -> Instant Quotation Scanner (/api/ai/extract-quote-from-image)
+  const ALLOWED_SCAN_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
+  app.post('/api/ai/extract-quote-from-image', requireAuth, async (req, res) => {
     try {
-      const { transcript = '', items = [], customers = [] } = req.body as {
-        transcript: string;
-        items: { id: string; name: string; sku: string; unitPrice: number; unit: string }[];
-        customers: { id: string; businessName: string }[];
+      const { imageBase64 = '', mimeType = 'image/png', hintText = '' } = req.body as {
+        imageBase64?: string;
+        mimeType?: string;
+        hintText?: string;
       };
-
-      if (!transcript.trim()) {
-        return res.status(400).json({ error: 'Spoken transcript is required.' });
+      const cleanMime = String(mimeType || 'image/png').toLowerCase().trim();
+      if (!ALLOWED_SCAN_IMAGE_MIME.has(cleanMime)) {
+        return res.status(400).json({ error: 'Only PNG, JPG, and WebP images are supported.' });
+      }
+      const rawBase64 = String(imageBase64 || '').includes(',')
+        ? String(imageBase64).split(',')[1]
+        : String(imageBase64 || '').trim();
+      if (!rawBase64 || rawBase64.length < 40) {
+        return res.status(400).json({ error: 'Please upload a valid image, bill, screenshot, or sketch.' });
+      }
+      if (rawBase64.length > 10_500_000) {
+        return res.status(413).json({ error: 'Image is too large. Please upload an image under 8 MB.' });
       }
 
       const response = await runWithKeyRotation((ai) =>
         ai.models.generateContent({
           model: 'gemini-4-hydrogen',
-          contents: `Convert this spoken industrial sales dictation into structured quotation line items, customer selection, payment terms, and delivery notes.
-Spoken Transcript: "${transcript}"
-Available Catalog Items: ${JSON.stringify(items.slice(0, 50))}
-Available CRM Customers: ${JSON.stringify(customers.slice(0, 30))}
-Match existing catalogItemId/customerId whenever possible; infer realistic industrial glove SKU/unit/price if not listed.`,
+          contents: {
+            parts: [
+              { inlineData: { mimeType: cleanMime, data: rawBase64 } },
+              {
+                text: `You are an industrial manufacturing & B2B quotation OCR specialist.
+Carefully read this uploaded photo, handwritten item list, WhatsApp price-list screenshot, supplier bill, or rough sketch.
+Extract all products/items into clean professional English JSON:
+- customerName: buyer/company name if visible (otherwise empty string)
+- notes: delivery notes, currency hints, validity, or special instructions if visible (otherwise empty string)
+- items: array of extracted items, each with:
+  - description: clear, professional English item title/description (never blank)
+  - quantity: positive number (default 1 if unspecified)
+  - unitPrice: numeric unit price in LKR (convert if clearly marked, or 0 if not shown)
+  - sku: product code / SKU if visible (otherwise short generated code like IMG-01)
+${hintText.trim() ? `Additional user context: ${hintText.trim().slice(0, 400)}` : ''}`,
+              },
+            ],
+          },
           config: {
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
               properties: {
+                customerName: { type: Type.STRING },
+                notes: { type: Type.STRING },
+                items: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      description: { type: Type.STRING },
+                      quantity: { type: Type.NUMBER },
+                      unitPrice: { type: Type.NUMBER },
+                      sku: { type: Type.STRING },
+                    },
+                    required: ['description', 'quantity', 'unitPrice'],
+                  },
+                },
+              },
+              required: ['items'],
+            },
+          },
+        })
+      );
+
+      const parsed = parseModelJson<{
+        customerName?: string;
+        notes?: string;
+        items?: Array<{ description?: string; quantity?: number; unitPrice?: number; sku?: string }>;
+      }>(response.text, { items: [] });
+
+      const cleanItems = (Array.isArray(parsed.items) ? parsed.items : [])
+        .map((it, idx) => ({
+          description: String(it?.description || '').trim().slice(0, 220),
+          quantity:
+            Number.isFinite(Number(it?.quantity)) && Number(it?.quantity) > 0
+              ? Number(it?.quantity)
+              : 1,
+          unitPrice:
+            Number.isFinite(Number(it?.unitPrice)) && Number(it?.unitPrice) >= 0
+              ? Number(it?.unitPrice)
+              : 0,
+          sku: String(it?.sku || `SCAN-${String(idx + 1).padStart(2, '0')}`).trim().slice(0, 48),
+        }))
+        .filter((it) => it.description.length > 0);
+
+      return res.json({
+        customerName: typeof parsed.customerName === 'string' ? parsed.customerName.trim().slice(0, 160) : '',
+        notes: typeof parsed.notes === 'string' ? parsed.notes.trim().slice(0, 600) : '',
+        items: cleanItems,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Image quote extraction failed';
+      return res.status(500).json({ error: msg });
+    }
+  });
+
+  // Sinhala, Singlish & English Voice-to-Quote Converter (/api/ai/voice-to-quote)
+  const ALLOWED_VOICE_MIME = new Set([
+    'audio/webm',
+    'audio/mp4',
+    'audio/mpeg',
+    'audio/ogg',
+    'audio/wav',
+    'audio/x-m4a',
+  ]);
+  app.post('/api/ai/voice-to-quote', requireAuth, async (req, res) => {
+    try {
+      const {
+        transcript = '',
+        audioBase64 = '',
+        mimeType = 'audio/webm',
+        language = 'en-US',
+        items = [],
+        customers = [],
+      } = req.body as {
+        transcript?: string;
+        audioBase64?: string;
+        mimeType?: string;
+        language?: 'en-US' | 'si-LK' | 'singlish' | string;
+        items?: { id: string; name: string; sku: string; unitPrice: number; unit: string }[];
+        customers?: { id: string; businessName: string }[];
+      };
+
+      const cleanTranscript = String(transcript || '').trim();
+      const rawAudio = String(audioBase64 || '').includes(',')
+        ? String(audioBase64).split(',')[1]
+        : String(audioBase64 || '').trim();
+
+      if (!cleanTranscript && !rawAudio) {
+        return res.status(400).json({ error: 'Spoken transcript or recorded audio is required.' });
+      }
+
+      const normalizedMime = String(mimeType || 'audio/webm').split(';')[0].toLowerCase().trim();
+      if (rawAudio && !ALLOWED_VOICE_MIME.has(normalizedMime)) {
+        return res.status(400).json({ error: 'Unsupported audio recording format.' });
+      }
+
+      const languageHint =
+        language === 'si-LK'
+          ? 'Sinhala (si-LK). Translate all spoken Sinhala numbers, product names, discounts, and client names into crisp, professional English.'
+          : language === 'singlish'
+            ? 'Singlish (mixed Sinhala written/spoken in English script + English business terms, e.g., "gloves 500 pairs danna, discount 10% denna"). Translate cleanly into professional English.'
+            : 'English (en-US). Structure cleanly into professional English quotation fields.';
+
+      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+      if (rawAudio) {
+        parts.push({ inlineData: { mimeType: normalizedMime, data: rawAudio } });
+      }
+      parts.push({
+        text: `Convert this spoken industrial sales dictation into clean, professional ENGLISH quotation line items, customer selection, payment terms, and delivery notes.
+Spoken Language Mode: ${languageHint}
+${cleanTranscript ? `Spoken Transcript: "${cleanTranscript.slice(0, 4000)}"` : 'Listen carefully to the attached voice recording, transcribe it internally, and translate/structure everything into professional English.'}
+Available Catalog Items: ${JSON.stringify((Array.isArray(items) ? items : []).slice(0, 50))}
+Available CRM Customers: ${JSON.stringify((Array.isArray(customers) ? customers : []).slice(0, 30))}
+Rules:
+1. Always output product names, units, paymentTerms, and notes in polished professional English (even if spoken in Sinhala or Singlish).
+2. Auto-match existing customerId / catalogItemId whenever a client or product name sounds similar to the CRM or Catalog list.
+3. Extract exact quantities, unit prices in LKR (unitPriceLkr), and discount percentages (discountPercent, 0-100).
+4. Include a clean English transcriptSummary of what was understood.`,
+      });
+
+      const response = await runWithKeyRotation((ai) =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: { parts },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                transcriptSummary: { type: Type.STRING },
                 matchedCustomerId: { type: Type.STRING },
                 customerName: { type: Type.STRING },
                 paymentTerms: { type: Type.STRING },
@@ -2524,10 +2889,93 @@ Match existing catalogItemId/customerId whenever possible; infer realistic indus
         })
       );
 
-      res.json(parseModelJson(response.text, { lineItems: [] }));
+      return res.json(parseModelJson(response.text, { lineItems: [] }));
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Voice-to-Quote conversion failed';
-      res.status(500).json({ error: msg });
+      return res.status(500).json({ error: msg });
+    }
+  });
+
+  // AI Deal & Win-Rate Strategist (/api/ai/deal-strategist) — accepts strictly anonymized aggregate metrics
+  app.post('/api/ai/deal-strategist', requireAuth, async (req, res) => {
+    try {
+      const { metrics } = req.body as { metrics?: Record<string, unknown> };
+      if (!isPlainObject(metrics)) {
+        return res.status(400).json({ error: 'Aggregate sales metrics payload is required.' });
+      }
+
+      const response = await runWithKeyRotation((ai) =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: `You are an enterprise B2B pricing & sales win-rate strategist for an industrial manufacturing & distribution business (base currency LKR).
+Analyze these strictly anonymized aggregate quotation metrics (no PII is included):
+${JSON.stringify(metrics)}
+
+Produce:
+- headlineSummary: 2-sentence executive summary of current win-rate health and pipeline velocity.
+- winRateAssessment: concise label ("Strong", "Healthy", "Needs Focus", or "Early Pipeline").
+- recommendations: array of 3 to 5 concise, high-impact, actionable pricing, packaging, follow-up, or discount recommendations tailored directly to these numbers. Each recommendation must include:
+  - title: crisp 4-8 word heading
+  - impact: "High" | "Medium" | "Quick Win"
+  - rationale: 1-2 concrete sentences referencing the metrics
+  - actionStep: 1 direct next action the sales team can take today in Wings Quote Studio`,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                headlineSummary: { type: Type.STRING },
+                winRateAssessment: { type: Type.STRING },
+                recommendations: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING },
+                      impact: { type: Type.STRING },
+                      rationale: { type: Type.STRING },
+                      actionStep: { type: Type.STRING },
+                    },
+                    required: ['title', 'impact', 'rationale', 'actionStep'],
+                  },
+                },
+              },
+              required: ['headlineSummary', 'winRateAssessment', 'recommendations'],
+            },
+          },
+        })
+      );
+
+      const parsed = parseModelJson<{
+        headlineSummary?: string;
+        winRateAssessment?: string;
+        recommendations?: Array<{
+          title?: string;
+          impact?: string;
+          rationale?: string;
+          actionStep?: string;
+        }>;
+      }>(response.text, {
+        headlineSummary: '',
+        winRateAssessment: 'Healthy',
+        recommendations: [],
+      });
+
+      if (!parsed.headlineSummary || !Array.isArray(parsed.recommendations) || parsed.recommendations.length === 0) {
+        return res.status(503).json({
+          error: 'AI Deal Strategist returned an incomplete response. Please try again.',
+        });
+      }
+
+      return res.json({
+        headlineSummary: parsed.headlineSummary,
+        winRateAssessment: parsed.winRateAssessment || 'Healthy',
+        recommendations: parsed.recommendations.slice(0, 5),
+      });
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message : 'Unable to generate AI sales insights right now.';
+      return res.status(503).json({ error: msg });
     }
   });
 

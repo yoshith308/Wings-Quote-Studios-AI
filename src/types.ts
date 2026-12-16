@@ -3,6 +3,7 @@ export type CurrencyCode = 'LKR' | 'USD' | 'EUR' | 'GBP' | 'AED' | 'INR' | 'SGD'
 export type NavTab =
   | 'builder'
   | 'quotations'
+  | 'pipeline'
   | 'catalog'
   | 'crm'
   | 'presets'
@@ -10,7 +11,17 @@ export type NavTab =
   | 'studio3d'
   | 'settings';
 
-export type QuotationStatus = 'Draft' | 'Sent' | 'Approved' | 'Declined' | 'Rejected';
+export type QuotationStatus =
+  | 'Draft'
+  | 'Sent'
+  | 'Approved'
+  | 'In Progress'
+  | 'Delivered'
+  | 'Paid'
+  | 'Declined'
+  | 'Rejected';
+
+export type PackageTierName = 'Standard' | 'Pro' | 'Enterprise';
 
 export type AssetType = 'logo' | 'watermark' | 'border' | 'signature' | 'letterhead' | 'seal';
 
@@ -415,6 +426,9 @@ export interface QuotationLineItem {
   unitPriceLkr: number;
   discountPercent: number;
   imageDataUrl?: string;
+  optional?: boolean;
+  selected?: boolean;
+  packageTier?: PackageTierName;
 }
 
 export type VoiceMemoTargetType = 'line_item' | 'customer_request';
@@ -446,6 +460,85 @@ export interface SignatureConfig {
   transform: ElementTransform;
 }
 
+export type DocumentSubtype = 'standard' | 'tax_invoice' | 'proforma_invoice' | 'delivery_note';
+
+export interface ClientApprovalRecord {
+  approved: true;
+  signerName: string;
+  signerTitle: string;
+  signatureDataUrl: string;
+  approvedAt: string;
+  selectedPackageTier?: PackageTierName;
+  selectedOptionalItemIds?: string[];
+  lockedGrandTotal?: number;
+  lockedGrandTotalLkr?: number;
+}
+
+export interface QuotationRevision {
+  revisionNumber: number;
+  savedAt: string;
+  grandTotal: number;
+  grandTotalLkr: number;
+  currency: CurrencyCode;
+  lineItems: QuotationLineItem[];
+  taxRatePercent: number;
+  vatEnabled: boolean;
+  freightChargeLkr: number;
+  globalDiscountPercent: number;
+  notes?: string;
+  paymentTerms?: string;
+  validUntil?: string;
+  summaryNote?: string;
+}
+
+export type WorkspaceAuditActionType =
+  | 'user_approved'
+  | 'user_declined'
+  | 'user_blocked'
+  | 'user_unblocked'
+  | 'user_role_updated'
+  | 'user_removed'
+  | 'quotation_deleted'
+  | 'quotation_converted'
+  | 'client_quote_accepted'
+  | 'audit_log_reset';
+
+export type AuditLogResetPreset =
+  | '7_days'
+  | '14_days'
+  | '30_days'
+  | '60_days'
+  | '90_days'
+  | '180_days'
+  | '365_days'
+  | 'custom'
+  | 'never';
+
+export type AuditLogResetMode = 'full_cycle_reset' | 'rolling_expiry';
+
+export interface AuditLogRetentionPolicy {
+  id: 'audit_log_retention';
+  autoResetEnabled: boolean;
+  preset: AuditLogResetPreset;
+  retentionDays: number;
+  resetMode: AuditLogResetMode;
+  lastResetAt: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceAuditLogEntry {
+  id: string;
+  action: WorkspaceAuditActionType;
+  actorUid: string;
+  actorEmail: string;
+  actorName: string;
+  targetId: string;
+  targetLabel: string;
+  details: string;
+  createdAt: string;
+}
+
 export interface QuotationPayload {
   title: string;
   issueDate: string;
@@ -462,6 +555,7 @@ export interface QuotationPayload {
   companyEmail: string;
   companyTaxNumber: string;
   lineItems: QuotationLineItem[];
+  selectedPackageTier?: PackageTierName;
   taxRatePercent: number;
   vatEnabled: boolean;
   freightChargeLkr: number;
@@ -477,6 +571,7 @@ export interface QuotationPayload {
   preparedByName?: string;
   preparedByPhone?: string;
   documentMode?: DocumentMode;
+  documentSubtype?: DocumentSubtype;
   invoiceNumber?: string;
   invoiceDueDate?: string;
   invoicePoNumber?: string;
@@ -510,6 +605,10 @@ export interface Quotation {
   payload: QuotationPayload;
   grandTotal: number; // Computed total in chosen currency
   grandTotalLkr: number; // Computed total in LKR base
+  revisionNumber?: number;
+  revisions?: QuotationRevision[];
+  clientApproval?: ClientApprovalRecord;
+  convertedFromQuoteNumber?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -521,6 +620,7 @@ export interface PublicQuoteSnapshot {
   quoteData: Quotation;
   presetData: TemplatePreset;
   verificationConfig: QrVerificationConfig;
+  clientApproval?: ClientApprovalRecord;
   createdAt?: string;
   updatedAt?: string;
 }

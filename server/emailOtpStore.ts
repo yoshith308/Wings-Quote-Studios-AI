@@ -804,6 +804,9 @@ export function buildEmailOtpMessage(params: {
           <table role="presentation" cellpadding="0" cellspacing="0" align="center" style="margin:0 auto;border-collapse:separate;border-spacing:6px 0;">
             <tr>${digitTilesHtml}</tr>
           </table>
+          <div style="margin-top:11px;font-size:11.5px;line-height:1.4;color:#475569;text-align:center;">
+            <span style="margin-right:6px;">Quick copy:</span><span style="display:inline-block;user-select:all;-webkit-user-select:all;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;letter-spacing:0.14em;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,0.75);border:1px solid rgba(15,23,42,0.1);color:#0f172a;">${safeCode}</span>
+          </div>
         </div>
         ${optionalLinkHtml}
         <p style="margin:18px 0 6px;font-size:12px;line-height:1.55;color:#475569;">This verification session is valid for <strong>10 minutes</strong> and can only be used once.</p>

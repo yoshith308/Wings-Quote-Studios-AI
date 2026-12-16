@@ -504,6 +504,162 @@ export function formatVerificationChannelBadge(
   };
 }
 
+/**
+ * Extracts the first 6-digit verification code from raw clipboard text,
+ * tolerating spaces, tabs, newlines, hyphens, or surrounding email text.
+ */
+export function extractSixDigitOtp(raw: string | null | undefined): string {
+  const text = String(raw || '');
+  if (!text) return '';
+  const compact = text.replace(/[\s-]+/g, '');
+  const groupedMatch = compact.match(/\d{6}/);
+  if (groupedMatch) return groupedMatch[0];
+  return text.replace(/\D/g, '').slice(0, 6);
+}
+
+export const AUTH_SYNC_CHANNEL_NAME = 'wings-auth-sync';
+export const AUTH_SYNC_STORAGE_KEY = 'wings_auth_sync_event_v1';
+
+export interface CrossTabEmailVerifiedEvent {
+  type: 'wings_email_verified';
+  uid: string;
+  email?: string;
+  verifiedAt: string;
+  nonce: string;
+}
+
+export function parseCrossTabEmailVerifiedEvent(
+  raw: unknown
+): CrossTabEmailVerifiedEvent | null {
+  let obj: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const candidate = obj as Record<string, unknown>;
+  if (candidate.type !== 'wings_email_verified') return null;
+  const uid = typeof candidate.uid === 'string' ? candidate.uid.trim() : '';
+  if (!uid) return null;
+  const email =
+    typeof candidate.email === 'string' && candidate.email.trim()
+      ? candidate.email.trim().slice(0, 180)
+      : undefined;
+  const verifiedAt =
+    typeof candidate.verifiedAt === 'string' && candidate.verifiedAt.trim()
+      ? candidate.verifiedAt.trim()
+      : new Date().toISOString();
+  const nonce =
+    typeof candidate.nonce === 'string' && candidate.nonce.trim()
+      ? candidate.nonce.trim()
+      : `${uid}:${verifiedAt}`;
+  return {
+    type: 'wings_email_verified',
+    uid,
+    ...(email ? { email } : {}),
+    verifiedAt,
+    nonce,
+  };
+}
+
+/**
+ * Broadcasts email verification completion across same-origin tabs using
+ * BroadcastChannel('wings-auth-sync') plus a localStorage storage-event fallback.
+ */
+export function broadcastEmailVerifiedAcrossTabs(payload: {
+  uid: string;
+  email?: string;
+  verifiedAt?: string;
+}): void {
+  const uid = String(payload.uid || '').trim();
+  if (!uid || typeof window === 'undefined') return;
+
+  const event: CrossTabEmailVerifiedEvent = {
+    type: 'wings_email_verified',
+    uid,
+    ...(payload.email ? { email: String(payload.email).trim().slice(0, 180) } : {}),
+    verifiedAt: payload.verifiedAt || new Date().toISOString(),
+    nonce: `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
+  };
+
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel(AUTH_SYNC_CHANNEL_NAME);
+      channel.postMessage(event);
+      channel.close();
+    }
+  } catch {
+    // Ignore restricted contexts where BroadcastChannel is unavailable
+  }
+
+  try {
+    window.localStorage.setItem(AUTH_SYNC_STORAGE_KEY, JSON.stringify(event));
+  } catch {
+    // Ignore storage quota or sandboxed iframe restrictions
+  }
+}
+
+/**
+ * Subscribes to cross-tab email verification completion broadcasts for a specific UID.
+ */
+export function subscribeEmailVerifiedAcrossTabs(
+  expectedUid: string,
+  onVerified: (event: CrossTabEmailVerifiedEvent) => void
+): () => void {
+  const cleanUid = String(expectedUid || '').trim();
+  if (!cleanUid || typeof window === 'undefined') {
+    return () => undefined;
+  }
+
+  let handled = false;
+  const dispatchIfMatch = (raw: unknown) => {
+    if (handled) return;
+    const parsed = parseCrossTabEmailVerifiedEvent(raw);
+    if (!parsed || parsed.uid !== cleanUid) return;
+    handled = true;
+    onVerified(parsed);
+  };
+
+  let channel: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel(AUTH_SYNC_CHANNEL_NAME);
+      channel.onmessage = (ev: MessageEvent) => {
+        dispatchIfMatch(ev.data);
+      };
+    }
+  } catch {
+    channel = null;
+  }
+
+  const handleStorage = (ev: StorageEvent) => {
+    if (ev.key !== AUTH_SYNC_STORAGE_KEY || !ev.newValue) return;
+    dispatchIfMatch(ev.newValue);
+  };
+
+  try {
+    window.addEventListener('storage', handleStorage);
+  } catch {
+    // Ignore restricted contexts
+  }
+
+  return () => {
+    try {
+      channel?.close();
+    } catch {
+      // Ignore
+    }
+    try {
+      window.removeEventListener('storage', handleStorage);
+    } catch {
+      // Ignore
+    }
+  };
+}
+
 
 
 

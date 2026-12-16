@@ -341,21 +341,46 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidClientApproval(ca) {
+      return ca is map
+        && ca.keys().hasAll(['approved', 'signerName', 'signerTitle', 'signatureDataUrl', 'approvedAt'])
+        && ca.keys().hasOnly([
+          'approved', 'signerName', 'signerTitle', 'signatureDataUrl', 'approvedAt',
+          'selectedPackageTier', 'selectedOptionalItemIds', 'lockedGrandTotal', 'lockedGrandTotalLkr'
+        ])
+        && ca.approved == true
+        && ca.signerName is string && ca.signerName.size() >= 1 && ca.signerName.size() <= 120
+        && ca.signerTitle is string && ca.signerTitle.size() <= 120
+        && ca.signatureDataUrl is string && ca.signatureDataUrl.size() >= 30 && ca.signatureDataUrl.size() <= 180000
+        && ca.signatureDataUrl.matches('^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$')
+        && ca.approvedAt is string && ca.approvedAt.size() >= 10 && ca.approvedAt.size() <= 64
+        && (!('selectedPackageTier' in ca) || ca.selectedPackageTier in ['Standard', 'Pro', 'Enterprise'])
+        && (!('selectedOptionalItemIds' in ca) || (ca.selectedOptionalItemIds is list && ca.selectedOptionalItemIds.size() <= 60))
+        && isOptionalNumber(ca, 'lockedGrandTotal')
+        && isOptionalNumber(ca, 'lockedGrandTotalLkr');
+    }
+
     function isValidQuotation(data, userId, quotationId) {
       return data.keys().hasAll(['id', 'ownerId', 'quoteNumber', 'status', 'currency', 'payload', 'grandTotal', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'id', 'ownerId', 'quoteNumber', 'status', 'currency', 'customerId',
-          'presetId', 'publicShareId', 'payload', 'grandTotal', 'createdAt', 'updatedAt'
+          'presetId', 'publicShareId', 'payload', 'grandTotal',
+          'revisionNumber', 'revisions', 'clientApproval', 'convertedFromQuoteNumber',
+          'createdAt', 'updatedAt'
         ])
         && data.id == quotationId
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
         && data.quoteNumber is string && data.quoteNumber.size() >= 1 && data.quoteNumber.size() <= 64
-        && data.status in ['Draft', 'Sent', 'Approved', 'Declined', 'Rejected']
+        && data.status in ['Draft', 'Sent', 'Approved', 'In Progress', 'Delivered', 'Paid', 'Declined', 'Rejected']
         && data.currency is string && data.currency.size() <= 10
         && isOptionalString(data, 'customerId', 128)
         && isOptionalString(data, 'presetId', 128)
         && isOptionalString(data, 'publicShareId', 128)
+        && isOptionalString(data, 'convertedFromQuoteNumber', 64)
+        && isOptionalNumber(data, 'revisionNumber')
+        && (!('revisions' in data) || (data.revisions is list && data.revisions.size() <= 30))
+        && (!('clientApproval' in data) || isValidClientApproval(data.clientApproval))
         && data.payload is map
         && (data.grandTotal is int || data.grandTotal is float) && data.grandTotal >= 0
         && data.createdAt is timestamp
@@ -366,15 +391,68 @@ service cloud.firestore {
       return data.keys().hasAll(['shareId', 'ownerId', 'quoteNumber', 'quoteData', 'presetData', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'shareId', 'ownerId', 'quoteNumber', 'quoteData', 'presetData',
-          'verificationConfig', 'createdAt', 'updatedAt'
+          'verificationConfig', 'clientApproval', 'createdAt', 'updatedAt'
         ])
         && data.shareId == shareId
-        && data.ownerId == request.auth.uid
+        && data.ownerId is string && isValidId(data.ownerId)
         && data.quoteNumber is string && data.quoteNumber.size() >= 1 && data.quoteNumber.size() <= 64
         && data.quoteData is map
         && data.presetData is map
         && isOptionalMap(data, 'verificationConfig')
+        && (!('clientApproval' in data) || isValidClientApproval(data.clientApproval))
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceAuditLog(data, logId) {
+      return data.keys().hasAll([
+          'id', 'action', 'actorUid', 'actorEmail', 'actorName',
+          'targetId', 'targetLabel', 'details', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'action', 'actorUid', 'actorEmail', 'actorName',
+          'targetId', 'targetLabel', 'details', 'createdAt'
+        ])
+        && data.id == logId
+        && isValidId(logId)
+        && data.action in [
+          'user_approved', 'user_declined', 'user_blocked', 'user_unblocked',
+          'user_role_updated', 'user_removed',
+          'quotation_deleted', 'quotation_converted', 'client_quote_accepted',
+          'audit_log_reset'
+        ]
+        && data.actorUid == request.auth.uid
+        && isValidId(data.actorUid)
+        && data.actorEmail is string && data.actorEmail.size() <= 200
+        && data.actorName is string && data.actorName.size() <= 120
+        && data.targetId is string && data.targetId.size() <= 128
+        && data.targetLabel is string && data.targetLabel.size() <= 180
+        && data.details is string && data.details.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLogRetentionPolicy(data, settingId) {
+      return settingId == 'audit_log_retention'
+        && data.keys().hasAll([
+          'id', 'autoResetEnabled', 'preset', 'retentionDays',
+          'resetMode', 'lastResetAt', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'autoResetEnabled', 'preset', 'retentionDays',
+          'resetMode', 'lastResetAt', 'updatedBy', 'updatedAt'
+        ])
+        && data.id == 'audit_log_retention'
+        && data.autoResetEnabled is bool
+        && data.preset in [
+          '7_days', '14_days', '30_days', '60_days', '90_days',
+          '180_days', '365_days', 'custom', 'never'
+        ]
+        && data.retentionDays is int
+        && data.retentionDays >= 1
+        && data.retentionDays <= 3650
+        && data.resetMode in ['full_cycle_reset', 'rolling_expiry']
+        && data.lastResetAt is string && data.lastResetAt.size() >= 10 && data.lastResetAt.size() <= 64
+        && data.updatedBy is string && data.updatedBy.size() <= 200
         && data.updatedAt is timestamp;
     }
 
@@ -529,32 +607,48 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'quoteNumber', 'status', 'currency', 'customerId', 'presetId',
-            'publicShareId', 'payload', 'grandTotal', 'updatedAt'
+            'publicShareId', 'payload', 'grandTotal',
+            'revisionNumber', 'revisions', 'clientApproval', 'convertedFromQuoteNumber',
+            'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(quotationId) && isActiveWorkspaceOwner(userId);
       }
     }
 
-    // Public QR quotation snapshots: open read by exact shareId only, zero listing, owner-only writes
+    // Public QR quotation snapshots: open read by exact shareId only, zero listing, owner writes + one-time client e-signature approval
     match /public_quotes/{shareId} {
       allow get: if isValidId(shareId);
       allow list: if false;
       allow create: if isValidId(shareId)
         && isVerified()
         && isValidPublicQuote(incoming(), shareId)
+        && incoming().ownerId == request.auth.uid
+        && !('clientApproval' in incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(shareId)
-        && isVerified()
-        && existing().ownerId == request.auth.uid
         && isValidPublicQuote(incoming(), shareId)
         && incoming().ownerId == existing().ownerId
         && incoming().shareId == existing().shareId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'quoteNumber', 'quoteData', 'presetData', 'verificationConfig', 'updatedAt'
-        ]);
+        && (
+          (
+            isVerified()
+            && existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'quoteNumber', 'quoteData', 'presetData', 'verificationConfig', 'updatedAt'
+            ])
+          ) || (
+            !('clientApproval' in existing())
+            && ('clientApproval' in incoming())
+            && isValidClientApproval(incoming().clientApproval)
+            && incoming().quoteNumber == existing().quoteNumber
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'clientApproval', 'updatedAt'
+            ])
+          )
+        );
       allow delete: if isValidId(shareId)
         && isVerified()
         && existing().ownerId == request.auth.uid;
@@ -669,6 +763,48 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().blockedAt == request.time;
       allow delete: if isValidId(userId) && isApprovedOwner();
+    }
+
+    // Owner-only audit log for security and key quotation business actions
+    // Entries are immutable (no updates); approved owners may prune/reset logs per retention policy
+    match /workspace_audit_logs/{logId} {
+      allow get: if isValidId(logId) && isApprovedOwner();
+      allow list: if isApprovedOwner();
+      allow create: if isValidId(logId)
+        && isValidWorkspaceAuditLog(incoming(), logId)
+        && incoming().createdAt == request.time
+        && (
+          isApprovedOwner() || (
+            isApprovedUser()
+            && incoming().action in ['quotation_deleted', 'quotation_converted', 'client_quote_accepted']
+          )
+        );
+      allow update: if false;
+      allow delete: if isValidId(logId) && isApprovedOwner();
+    }
+
+    // Owner-only workspace settings (customizable Audit Log auto-reset retention policy)
+    match /workspace_settings/{settingId} {
+      allow get: if isValidId(settingId)
+        && settingId == 'audit_log_retention'
+        && isApprovedOwner();
+      allow list: if false;
+      allow create: if isValidId(settingId)
+        && settingId == 'audit_log_retention'
+        && isApprovedOwner()
+        && isValidAuditLogRetentionPolicy(incoming(), settingId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId)
+        && settingId == 'audit_log_retention'
+        && isApprovedOwner()
+        && isValidAuditLogRetentionPolicy(incoming(), settingId)
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'autoResetEnabled', 'preset', 'retentionDays', 'resetMode',
+          'lastResetAt', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
   }
 }

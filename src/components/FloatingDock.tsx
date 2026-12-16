@@ -16,6 +16,8 @@ import {
   Droplets,
   ShieldCheck,
   ArrowUpRight,
+  Search,
+  Kanban,
 } from 'lucide-react';
 import { NavTab, UserProfile } from '../types';
 import { classifyDockPointerGesture } from '../utils/tabDockEngine';
@@ -31,6 +33,7 @@ export interface DockNavItem {
 export const NAV_ITEMS: DockNavItem[] = [
   { id: 'builder', label: 'Quote Builder', shortLabel: 'Builder', icon: FileText },
   { id: 'quotations', label: 'Quotations', shortLabel: 'Quotes', icon: FolderKanban },
+  { id: 'pipeline', label: 'Sales Pipeline', shortLabel: 'Pipeline', icon: Kanban },
   { id: 'catalog', label: 'Item Catalog', shortLabel: 'Catalog', icon: Package },
   { id: 'crm', label: 'CRM Clients', shortLabel: 'CRM', icon: Users },
   { id: 'presets', label: 'A4 Presets', shortLabel: 'Presets', icon: LayoutTemplate },
@@ -47,6 +50,7 @@ interface TopHeaderProps {
   profile: UserProfile | null;
   aiOpen: boolean;
   onToggleAi: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
@@ -57,6 +61,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   profile,
   aiOpen,
   onToggleAi,
+  onOpenCommandPalette,
 }) => {
   const [scrolled, setScrolled] = useState(false);
   const { safeSrc: safeAvatarSrc, imgRef: avatarImgRef, handleImageError } = useSafeAvatarUrl(
@@ -123,6 +128,29 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
         {/* Right Controls */}
         <div className="flex items-center gap-1.5 sm:gap-2 relative z-10">
+          {/* Spotlight Command Palette Trigger (Ctrl+K / Cmd+K) */}
+          {onOpenCommandPalette && (
+            <motion.button
+              type="button"
+              data-testid="header-command-palette-btn"
+              whileHover={{ scale: 1.05, y: -1 }}
+              whileTap={{ scale: 0.94 }}
+              transition={{ type: 'spring', stiffness: 460, damping: 18 }}
+              onClick={onOpenCommandPalette}
+              className="liquid-btn-ghost px-3 py-2 rounded-full text-xs font-semibold flex items-center gap-2 text-slate-700 dark:text-slate-200 cursor-pointer"
+              title="Spotlight Search & Quick Commands (Ctrl+K / Cmd+K)"
+              aria-label="Open Spotlight Command Palette"
+            >
+              <Search className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              <span className="hidden md:inline text-slate-600 dark:text-slate-300 font-medium">
+                Search
+              </span>
+              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-mono-num font-semibold bg-slate-900/6 dark:bg-white/10 text-slate-500 dark:text-slate-300">
+                ⌘K
+              </kbd>
+            </motion.button>
+          )}
+
           {/* AI Assistant Quick Launch */}
           <motion.button
             type="button"

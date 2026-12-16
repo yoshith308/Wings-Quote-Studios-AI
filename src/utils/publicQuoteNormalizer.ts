@@ -236,6 +236,13 @@ export function normalizeQuotation(raw?: Partial<Quotation> | null): Quotation {
           ? Math.max(0, Math.min(100, Number(item.discountPercent)))
           : 0,
         imageDataUrl: item?.imageDataUrl ? String(item.imageDataUrl) : undefined,
+        ...(typeof item?.optional === 'boolean' ? { optional: item.optional } : {}),
+        ...(typeof item?.selected === 'boolean' ? { selected: item.selected } : {}),
+        ...(item?.packageTier === 'Standard' ||
+        item?.packageTier === 'Pro' ||
+        item?.packageTier === 'Enterprise'
+          ? { packageTier: item.packageTier }
+          : {}),
       }))
     : [];
 
@@ -257,6 +264,13 @@ export function normalizeQuotation(raw?: Partial<Quotation> | null): Quotation {
         : rawPayload.documentMode === 'note'
           ? 'note'
           : 'quotation',
+    documentSubtype:
+      rawPayload.documentSubtype === 'tax_invoice' ||
+      rawPayload.documentSubtype === 'proforma_invoice' ||
+      rawPayload.documentSubtype === 'delivery_note' ||
+      rawPayload.documentSubtype === 'standard'
+        ? rawPayload.documentSubtype
+        : undefined,
     invoiceNumber: rawPayload.invoiceNumber || undefined,
     invoiceDueDate: rawPayload.invoiceDueDate || undefined,
     invoicePoNumber: rawPayload.invoicePoNumber || undefined,
@@ -290,6 +304,11 @@ export function normalizeQuotation(raw?: Partial<Quotation> | null): Quotation {
     customerAddress: rawPayload.customerAddress || '',
     customerTaxNumber: rawPayload.customerTaxNumber || '',
     lineItems: safeItems,
+    ...(rawPayload.selectedPackageTier === 'Standard' ||
+    rawPayload.selectedPackageTier === 'Pro' ||
+    rawPayload.selectedPackageTier === 'Enterprise'
+      ? { selectedPackageTier: rawPayload.selectedPackageTier }
+      : {}),
     globalDiscountPercent: Number.isFinite(Number(rawPayload.globalDiscountPercent))
       ? Number(rawPayload.globalDiscountPercent)
       : 0,
@@ -340,6 +359,40 @@ export function normalizeQuotation(raw?: Partial<Quotation> | null): Quotation {
     payload: normalizedPayload,
     grandTotal: Number.isFinite(Number(q.grandTotal)) ? Number(q.grandTotal) : 0,
     grandTotalLkr: Number.isFinite(Number(q.grandTotalLkr)) ? Number(q.grandTotalLkr) : 0,
+    ...(Number.isFinite(Number(q.revisionNumber)) && Number(q.revisionNumber) >= 1
+      ? { revisionNumber: Math.floor(Number(q.revisionNumber)) }
+      : {}),
+    ...(Array.isArray(q.revisions) ? { revisions: q.revisions } : {}),
+    ...(q.clientApproval && q.clientApproval.approved === true
+      ? {
+          clientApproval: {
+            approved: true as const,
+            signerName: String(q.clientApproval.signerName || ''),
+            signerTitle: String(q.clientApproval.signerTitle || ''),
+            signatureDataUrl: String(q.clientApproval.signatureDataUrl || ''),
+            approvedAt: String(q.clientApproval.approvedAt || ''),
+            ...(q.clientApproval.selectedPackageTier === 'Standard' ||
+            q.clientApproval.selectedPackageTier === 'Pro' ||
+            q.clientApproval.selectedPackageTier === 'Enterprise'
+              ? { selectedPackageTier: q.clientApproval.selectedPackageTier }
+              : {}),
+            ...(Array.isArray(q.clientApproval.selectedOptionalItemIds)
+              ? {
+                  selectedOptionalItemIds: q.clientApproval.selectedOptionalItemIds.map(String),
+                }
+              : {}),
+            ...(Number.isFinite(Number(q.clientApproval.lockedGrandTotal))
+              ? { lockedGrandTotal: Number(q.clientApproval.lockedGrandTotal) }
+              : {}),
+            ...(Number.isFinite(Number(q.clientApproval.lockedGrandTotalLkr))
+              ? { lockedGrandTotalLkr: Number(q.clientApproval.lockedGrandTotalLkr) }
+              : {}),
+          },
+        }
+      : {}),
+    ...(q.convertedFromQuoteNumber
+      ? { convertedFromQuoteNumber: String(q.convertedFromQuoteNumber) }
+      : {}),
     createdAt: q.createdAt || new Date().toISOString(),
     updatedAt: q.updatedAt || new Date().toISOString(),
   };
@@ -373,6 +426,33 @@ export function normalizePublicQuoteSnapshot(
   const normalizedPreset = normalizePreset(raw.presetData);
   const normalizedVerification = normalizeQrVerificationConfig(raw.verificationConfig);
 
+  const resolvedApproval =
+    raw.clientApproval && raw.clientApproval.approved === true
+      ? {
+          approved: true as const,
+          signerName: String(raw.clientApproval.signerName || ''),
+          signerTitle: String(raw.clientApproval.signerTitle || ''),
+          signatureDataUrl: String(raw.clientApproval.signatureDataUrl || ''),
+          approvedAt: String(raw.clientApproval.approvedAt || ''),
+          ...(raw.clientApproval.selectedPackageTier === 'Standard' ||
+          raw.clientApproval.selectedPackageTier === 'Pro' ||
+          raw.clientApproval.selectedPackageTier === 'Enterprise'
+            ? { selectedPackageTier: raw.clientApproval.selectedPackageTier }
+            : {}),
+          ...(Array.isArray(raw.clientApproval.selectedOptionalItemIds)
+            ? {
+                selectedOptionalItemIds: raw.clientApproval.selectedOptionalItemIds.map(String),
+              }
+            : {}),
+          ...(Number.isFinite(Number(raw.clientApproval.lockedGrandTotal))
+            ? { lockedGrandTotal: Number(raw.clientApproval.lockedGrandTotal) }
+            : {}),
+          ...(Number.isFinite(Number(raw.clientApproval.lockedGrandTotalLkr))
+            ? { lockedGrandTotalLkr: Number(raw.clientApproval.lockedGrandTotalLkr) }
+            : {}),
+        }
+      : normalizedQuote.clientApproval;
+
   return {
     shareId: String(raw.shareId),
     ownerId: String(raw.ownerId || normalizedQuote.ownerId || ''),
@@ -380,9 +460,11 @@ export function normalizePublicQuoteSnapshot(
     quoteData: {
       ...normalizedQuote,
       publicShareId: String(raw.shareId),
+      ...(resolvedApproval ? { clientApproval: resolvedApproval } : {}),
     },
     presetData: normalizedPreset,
     verificationConfig: normalizedVerification,
+    ...(resolvedApproval ? { clientApproval: resolvedApproval } : {}),
     createdAt: raw.createdAt || new Date().toISOString(),
     updatedAt: raw.updatedAt || new Date().toISOString(),
   };

@@ -555,6 +555,8 @@ test('Dual Email Verification embeds 6-digit code (primary) + optional signed on
   assert.match(msg.html, /@keyframes wingsBackdropDrift/);
   assert.doesNotMatch(msg.html, /wings-wash-a|wings-wash-b/i);
   assert.doesNotMatch(msg.html, /position\s*:\s*(absolute|relative)|z-index/i);
+  assert.match(msg.html, /Quick copy:/);
+  assert.match(msg.html, /user-select:all;-webkit-user-select:all;[^>]*>729416<\/span>/);
   assert.match(msg.html, /Wings Enterprises/);
   assert.match(msg.html, /Your 6-Digit Verification Code/);
   assert.match(msg.html, /Prefer a single click instead of typing the code\?/);

@@ -129,13 +129,17 @@
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "quoteNumber": { "type": "string", "maxLength": 64 },
-        "status": { "type": "string", "enum": ["Draft", "Sent", "Approved", "Declined", "Rejected"] },
+        "status": { "type": "string", "enum": ["Draft", "Sent", "Approved", "In Progress", "Delivered", "Paid", "Declined", "Rejected"] },
         "currency": { "type": "string", "maxLength": 10 },
         "customerId": { "type": "string", "maxLength": 128 },
         "presetId": { "type": "string", "maxLength": 128 },
         "publicShareId": { "type": "string", "maxLength": 128 },
         "payload": { "type": "object" },
         "grandTotal": { "type": "number" },
+        "revisionNumber": { "type": "number" },
+        "revisions": { "type": "array" },
+        "clientApproval": { "type": "object" },
+        "convertedFromQuoteNumber": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -143,7 +147,7 @@
     },
     "PublicQuote": {
       "title": "PublicQuote",
-      "description": "Public read-only snapshot of a published quotation accessible via direct QR share ID without authentication.",
+      "description": "Public read-only snapshot of a published quotation accessible via direct QR share ID without authentication, with one-time client e-signature approval.",
       "type": "object",
       "properties": {
         "shareId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -152,6 +156,7 @@
         "quoteData": { "type": "object" },
         "presetData": { "type": "object" },
         "verificationConfig": { "type": "object" },
+        "clientApproval": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -230,6 +235,56 @@
         "securityDetails": { "type": "object" }
       },
       "required": ["uid", "email", "displayName", "blockedBy", "blockedAt", "reason"]
+    },
+    "WorkspaceAuditLog": {
+      "title": "WorkspaceAuditLog",
+      "description": "Immutable owner-readable audit trail recording key security and business events across the workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": {
+          "type": "string",
+          "enum": [
+            "user_approved",
+            "user_declined",
+            "user_blocked",
+            "user_unblocked",
+            "user_role_updated",
+            "user_removed",
+            "quotation_deleted",
+            "quotation_converted",
+            "client_quote_accepted",
+            "audit_log_reset"
+          ]
+        },
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetLabel": { "type": "string", "maxLength": 180 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "action", "actorUid", "actorEmail", "actorName", "targetId", "targetLabel", "details", "createdAt"]
+    },
+    "AuditLogRetentionPolicy": {
+      "title": "AuditLogRetentionPolicy",
+      "description": "Owner-configurable retention and automatic reset schedule for the Owner Activity & Audit Log (defaults to 1 month / 30 days).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["audit_log_retention"], "maxLength": 64 },
+        "autoResetEnabled": { "type": "boolean" },
+        "preset": {
+          "type": "string",
+          "enum": ["7_days", "14_days", "30_days", "60_days", "90_days", "180_days", "365_days", "custom", "never"]
+        },
+        "retentionDays": { "type": "integer", "description": "Retention interval in days (1 to 3650)." },
+        "resetMode": { "type": "string", "enum": ["full_cycle_reset", "rolling_expiry"] },
+        "lastResetAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedBy": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "autoResetEnabled", "preset", "retentionDays", "resetMode", "lastResetAt", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -276,6 +331,14 @@
     "/blocked_users/{userId}": {
       "schema": { "$ref": "#/entities/BlockedUser" },
       "description": "Blocked accounts whose access requests were declined or revoked by a workspace owner."
+    },
+    "/workspace_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/WorkspaceAuditLog" },
+      "description": "Owner-only workspace security & business audit log with customizable automatic retention resets."
+    },
+    "/workspace_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AuditLogRetentionPolicy" },
+      "description": "Owner-only workspace settings including customizable Owner Activity & Audit Log auto-reset policy."
     }
   }
 }
