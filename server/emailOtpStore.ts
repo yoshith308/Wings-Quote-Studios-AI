@@ -784,24 +784,19 @@ export function buildEmailOtpMessage(params: {
 
   const html = `
     <style>
-      @keyframes gentleDriftA {
-        0%, 100% { transform: translate3d(0px, 0px, 0) scale(1); }
-        50% { transform: translate3d(14px, 10px, 0) scale(1.06); }
+      @keyframes wingsBackdropDrift {
+        0%, 100% { background-position: 0% 0%, 100% 100%, 50% 50%; }
+        50% { background-position: 100% 25%, 0% 75%, 50% 50%; }
       }
-      @keyframes gentleDriftB {
-        0%, 100% { transform: translate3d(0px, 0px, 0) scale(1); }
-        50% { transform: translate3d(-14px, -10px, 0) scale(1.05); }
+      .wings-email-stage {
+        animation: wingsBackdropDrift 18s ease-in-out infinite;
       }
-      .wings-wash-a { animation: gentleDriftA 18s ease-in-out infinite; }
-      .wings-wash-b { animation: gentleDriftB 22s ease-in-out infinite; }
       @media (prefers-reduced-motion: reduce) {
-        .wings-wash-a, .wings-wash-b { animation: none !important; }
+        .wings-email-stage { animation: none !important; }
       }
     </style>
-    <div style="position:relative;overflow:hidden;max-width:520px;margin:0 auto;padding:28px 18px;border-radius:28px;background-color:#eaf2fb;background-image:radial-gradient(circle at 14% 16%,rgba(125,211,252,0.58) 0%,transparent 55%),radial-gradient(circle at 86% 86%,rgba(165,180,252,0.48) 0%,rgba(244,182,214,0.22) 38%,transparent 62%),linear-gradient(150deg,#f5f9ff 0%,#eaf2fb 55%,#f3f0ff 100%);font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
-      <div class="wings-wash-a" aria-hidden="true" style="position:absolute;top:-54px;left:-42px;width:240px;height:240px;border-radius:999px;background:radial-gradient(circle,rgba(125,211,252,0.46) 0%,rgba(125,211,252,0) 70%);pointer-events:none;z-index:0;"></div>
-      <div class="wings-wash-b" aria-hidden="true" style="position:absolute;bottom:-62px;right:-46px;width:260px;height:260px;border-radius:999px;background:radial-gradient(circle,rgba(165,180,252,0.42) 0%,rgba(244,182,214,0.18) 42%,rgba(165,180,252,0) 72%);pointer-events:none;z-index:0;"></div>
-      <div style="position:relative;z-index:1;max-width:430px;margin:0 auto;border-radius:24px;padding:26px 24px 22px;background:linear-gradient(155deg,rgba(255,255,255,0.68) 0%,rgba(255,255,255,0.44) 52%,rgba(255,255,255,0.60) 100%);backdrop-filter:blur(18px) saturate(180%) brightness(1.03);-webkit-backdrop-filter:blur(18px) saturate(180%) brightness(1.03);border:1px solid rgba(255,255,255,0.88);box-shadow:0 20px 46px rgba(15,23,42,0.09),0 4px 12px rgba(15,23,42,0.04),inset 0 1.5px 0 rgba(255,255,255,0.98),inset 1px 0 0 rgba(255,255,255,0.65),inset 0 -1px 2px rgba(125,211,252,0.25);text-align:left;">
+    <div class="wings-email-stage" style="max-width:520px;margin:0 auto;padding:28px 18px;border-radius:28px;background-color:#eaf2fb;background-image:radial-gradient(circle at 14% 16%,rgba(125,211,252,0.58) 0%,transparent 55%),radial-gradient(circle at 86% 86%,rgba(165,180,252,0.48) 0%,rgba(244,182,214,0.22) 38%,transparent 62%),linear-gradient(150deg,#f5f9ff 0%,#eaf2fb 55%,#f3f0ff 100%);background-size:160% 160%;background-position:0% 0%,100% 100%,50% 50%;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+      <div style="max-width:430px;margin:0 auto;border-radius:24px;padding:26px 24px 22px;background:linear-gradient(155deg,rgba(255,255,255,0.68) 0%,rgba(255,255,255,0.44) 52%,rgba(255,255,255,0.60) 100%);backdrop-filter:blur(18px) saturate(180%) brightness(1.03);-webkit-backdrop-filter:blur(18px) saturate(180%) brightness(1.03);border:1px solid rgba(255,255,255,0.88);box-shadow:0 20px 46px rgba(15,23,42,0.09),0 4px 12px rgba(15,23,42,0.04),inset 0 1.5px 0 rgba(255,255,255,0.98),inset 1px 0 0 rgba(255,255,255,0.65),inset 0 -1px 2px rgba(125,211,252,0.25);text-align:left;">
         <p style="margin:0 0 8px;font-size:11px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:#0284c7;">Wings Enterprises</p>
         <h1 style="margin:0 0 10px;font-size:20px;font-weight:700;letter-spacing:-0.02em;line-height:1.3;color:#0f172a;">Your 6-Digit Verification Code</h1>
         <p style="margin:0 0 18px;font-size:14px;line-height:1.55;color:#334155;">Hello ${safeName}, enter the one-time code below to verify your email address:</p>

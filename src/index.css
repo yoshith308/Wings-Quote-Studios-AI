@@ -293,9 +293,50 @@
   border: 1px solid var(--glass-edge-dark);
   box-shadow: var(--glass-shadow);
   transition:
-    box-shadow var(--spring-press-duration) var(--spring),
-    border-color var(--spring-press-duration) var(--spring),
-    transform var(--spring-press-duration) var(--spring);
+    box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 260ms ease,
+    transform 380ms cubic-bezier(0.22, 1.36, 0.36, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .liquid-glass:not(.fixed):not(.absolute):not(.sticky):not([role='dialog']):not([aria-modal='true']):hover {
+    transform: translateY(-2px) scale(1.008);
+    box-shadow:
+      0 14px 40px rgba(15, 23, 42, 0.14),
+      inset 1px 1px 0 var(--glass-border-top),
+      inset -1px -1px 0 var(--glass-border-bottom),
+      0 0 0 0.5px var(--glass-edge-dark);
+  }
+
+  .dark .liquid-glass:not(.fixed):not(.absolute):not(.sticky):not([role='dialog']):not([aria-modal='true']):hover {
+    box-shadow:
+      0 16px 44px rgba(0, 0, 0, 0.46),
+      inset 1px 1px 0 var(--glass-border-top),
+      inset -1px -1px 0 var(--glass-border-bottom),
+      0 0 0 0.5px var(--glass-edge-dark);
+  }
+
+  .liquid-glass .liquid-glass:not(.fixed):not(.absolute):not(.sticky):hover,
+  .liquid-glass-strong .liquid-glass:not(.fixed):not(.absolute):not(.sticky):hover {
+    transform: translateY(-1px) scale(1.012);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.72),
+      0 8px 22px rgba(15, 23, 42, 0.09);
+  }
+
+  .dark .liquid-glass .liquid-glass:not(.fixed):not(.absolute):not(.sticky):hover,
+  .dark .liquid-glass-strong .liquid-glass:not(.fixed):not(.absolute):not(.sticky):hover {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      0 8px 24px rgba(0, 0, 0, 0.34);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .liquid-glass:hover,
+  .liquid-glass-strong:hover {
+    transform: none !important;
+  }
 }
 
 /* iOS 27 Strict Rule: Never stack glass on glass (prevents nested Backdrop Root collapse on Vercel/Cloud Run) */
@@ -419,9 +460,9 @@ html.lg-refract-ready:not(.no-refraction) .lg-refract-edge {
   border: 1px solid var(--glass-border-outer);
   box-shadow: var(--glass-shadow);
   transition:
-    box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 220ms ease,
-    transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 260ms ease,
+    transform 380ms cubic-bezier(0.22, 1.36, 0.36, 1);
 }
 
 .dark .liquid-glass-strong {

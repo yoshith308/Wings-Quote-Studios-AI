@@ -552,8 +552,9 @@ test('Dual Email Verification embeds 6-digit code (primary) + optional signed on
   const trayIdx = msg.html.indexOf('aria-label="729416"');
   const buttonIdx = msg.html.indexOf('Or Verify with One Click');
   assert.ok(trayIdx > 0 && buttonIdx > trayIdx);
-  assert.match(msg.html, /@keyframes gentleDriftA/);
-  assert.match(msg.html, /@keyframes gentleDriftB/);
+  assert.match(msg.html, /@keyframes wingsBackdropDrift/);
+  assert.doesNotMatch(msg.html, /wings-wash-a|wings-wash-b/i);
+  assert.doesNotMatch(msg.html, /position\s*:\s*(absolute|relative)|z-index/i);
   assert.match(msg.html, /Wings Enterprises/);
   assert.match(msg.html, /Your 6-Digit Verification Code/);
   assert.match(msg.html, /Prefer a single click instead of typing the code\?/);
