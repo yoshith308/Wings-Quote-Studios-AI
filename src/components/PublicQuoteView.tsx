@@ -44,6 +44,7 @@ import type {
 } from '../types';
 import { fetchPublicQuoteSnapshot } from '../services/dataManager';
 import { exportQuotationPreview } from '../utils/exportEngine';
+import { copyTextSafely } from '../utils/safeClipboard';
 import { readJsonResponse } from '../utils/safeFetchJson';
 import {
   calculateLineItemLkr,
@@ -1584,9 +1585,12 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                void navigator.clipboard.writeText(fingerprintHash);
-                                setCopiedHash(true);
-                                setTimeout(() => setCopiedHash(false), 1800);
+                                void copyTextSafely(fingerprintHash).then((copied) => {
+                                  if (copied) {
+                                    setCopiedHash(true);
+                                    setTimeout(() => setCopiedHash(false), 1800);
+                                  }
+                                });
                               }}
                               title="Copy Document Verification Fingerprint"
                               className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-slate-900/5 dark:bg-white/10 text-[10.5px] font-mono-num text-slate-600 dark:text-sky-200 hover:bg-sky-500/15 cursor-pointer transition-transform hover:scale-105 active:scale-95"

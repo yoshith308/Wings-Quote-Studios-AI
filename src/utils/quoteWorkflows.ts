@@ -1,6 +1,7 @@
 import type {
   ClientApprovalRecord,
   DocumentSubtype,
+  PackageTierName,
   Quotation,
   QuotationLineItem,
   QuotationRevision,
@@ -586,4 +587,80 @@ export function applyClientApprovalToQuotation(
     updatedAt: nowIso,
   };
 }
+
+const VALID_CLIENT_APPROVAL_TIERS = new Set<PackageTierName>([
+  'Standard',
+  'Pro',
+  'Enterprise',
+]);
+
+/**
+ * Sanitizes a ClientApprovalRecord for Firestore persistence and hydration,
+ * preserving all core signature fields plus optional locked-approval audit metadata
+ * permitted by `isValidClientApproval` in firestore.rules.
+ */
+export function sanitizeClientApprovalRecord(
+  raw: unknown
+): ClientApprovalRecord | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const rec = raw as Record<string, unknown>;
+  if (rec.approved !== true) return undefined;
+
+  const signerName = String(rec.signerName ?? '').trim().slice(0, 120);
+  const signerTitle = String(rec.signerTitle ?? '').trim().slice(0, 120);
+  const signatureDataUrl = String(rec.signatureDataUrl ?? '').slice(0, 180000);
+  const approvedAt = String(rec.approvedAt ?? '').trim().slice(0, 64);
+
+  const rawTier =
+    typeof rec.selectedPackageTier === 'string'
+      ? rec.selectedPackageTier.trim()
+      : '';
+  const selectedPackageTier = VALID_CLIENT_APPROVAL_TIERS.has(
+    rawTier as PackageTierName
+  )
+    ? (rawTier as PackageTierName)
+    : undefined;
+
+  const selectedOptionalItemIds = Array.isArray(rec.selectedOptionalItemIds)
+    ? rec.selectedOptionalItemIds
+        .map((id) => String(id ?? '').trim())
+        .filter((id) => id.length > 0)
+        .slice(0, 60)
+    : undefined;
+
+  const rawLockedGrandTotal =
+    rec.lockedGrandTotal !== undefined &&
+    rec.lockedGrandTotal !== null &&
+    rec.lockedGrandTotal !== ''
+      ? Number(rec.lockedGrandTotal)
+      : NaN;
+  const lockedGrandTotal =
+    Number.isFinite(rawLockedGrandTotal) && rawLockedGrandTotal >= 0
+      ? Number(rawLockedGrandTotal.toFixed(2))
+      : undefined;
+
+  const rawLockedGrandTotalLkr =
+    rec.lockedGrandTotalLkr !== undefined &&
+    rec.lockedGrandTotalLkr !== null &&
+    rec.lockedGrandTotalLkr !== ''
+      ? Number(rec.lockedGrandTotalLkr)
+      : NaN;
+  const lockedGrandTotalLkr =
+    Number.isFinite(rawLockedGrandTotalLkr) && rawLockedGrandTotalLkr >= 0
+      ? Number(rawLockedGrandTotalLkr.toFixed(2))
+      : undefined;
+
+  return {
+    approved: true,
+    signerName,
+    signerTitle,
+    signatureDataUrl,
+    approvedAt,
+    ...(selectedPackageTier ? { selectedPackageTier } : {}),
+    ...(selectedOptionalItemIds !== undefined ? { selectedOptionalItemIds } : {}),
+    ...(lockedGrandTotal !== undefined ? { lockedGrandTotal } : {}),
+    ...(lockedGrandTotalLkr !== undefined ? { lockedGrandTotalLkr } : {}),
+  };
+}
+
 

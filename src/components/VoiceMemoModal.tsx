@@ -27,6 +27,7 @@ import {
   validateAudioUpload,
   type VoiceMemoTarget,
 } from '../utils/voiceAnnotations';
+import { toLightweightAiCatalogItems } from '../utils/aiPayloadSanitizers';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import {
   LIQUID_BACKDROP_VARIANTS,
@@ -748,7 +749,7 @@ export const VoiceMemoModal: React.FC<VoiceMemoModalProps> = ({
                               mimeType: clip.mimeType,
                               transcript: transcript.trim(),
                               language: voiceLanguage,
-                              items: catalogItems.filter((i) => !i.deleted),
+                              items: toLightweightAiCatalogItems(catalogItems),
                               customers,
                             }),
                           });

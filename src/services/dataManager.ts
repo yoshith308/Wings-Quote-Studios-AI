@@ -60,6 +60,7 @@ import {
   normalizePublicQuoteSnapshot,
   normalizeQrVerificationConfig,
 } from '../utils/publicQuoteNormalizer';
+import { sanitizeClientApprovalRecord } from '../utils/quoteWorkflows';
 import {
   applyVerificationConfigToSnapshotMap,
   collectPropagatableShareIds,
@@ -1764,7 +1765,10 @@ export function subscribeUserCollections(
               ? { revisions: d.revisions as QuotationRevision[] }
               : {}),
             ...(d.clientApproval && d.clientApproval.approved === true
-              ? { clientApproval: d.clientApproval as ClientApprovalRecord }
+              ? (() => {
+                  const hydratedApproval = sanitizeClientApprovalRecord(d.clientApproval);
+                  return hydratedApproval ? { clientApproval: hydratedApproval } : {};
+                })()
               : {}),
             ...(typeof d.convertedFromQuoteNumber === 'string' && d.convertedFromQuoteNumber
               ? { convertedFromQuoteNumber: d.convertedFromQuoteNumber }
@@ -2105,15 +2109,10 @@ export async function upsertQuotationToFirestore(
       ? { revisions: stripUndefined(quotation.revisions.slice(0, 25)) }
       : {}),
     ...(quotation.clientApproval && quotation.clientApproval.approved === true
-      ? {
-          clientApproval: {
-            approved: true,
-            signerName: String(quotation.clientApproval.signerName || '').slice(0, 120),
-            signerTitle: String(quotation.clientApproval.signerTitle || '').slice(0, 120),
-            signatureDataUrl: String(quotation.clientApproval.signatureDataUrl || '').slice(0, 180000),
-            approvedAt: String(quotation.clientApproval.approvedAt || '').slice(0, 64),
-          },
-        }
+      ? (() => {
+          const sanitizedApproval = sanitizeClientApprovalRecord(quotation.clientApproval);
+          return sanitizedApproval ? { clientApproval: sanitizedApproval } : {};
+        })()
       : {}),
     ...(quotation.convertedFromQuoteNumber
       ? { convertedFromQuoteNumber: quotation.convertedFromQuoteNumber.slice(0, 64) }

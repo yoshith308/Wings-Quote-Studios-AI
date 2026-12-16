@@ -11,6 +11,7 @@ import {
   getQuoteExpiryStatus,
   isDeliveryNoteDocument,
   restoreQuotationFromRevision,
+  sanitizeClientApprovalRecord,
   sanitizeWhatsAppPhone,
 } from './quoteWorkflows';
 
@@ -330,4 +331,54 @@ test('applyClientApprovalToQuotation syncs client-selected tier, optional add-on
   assert.equal(lkrApproved.grandTotal, 145000);
   assert.equal(lkrApproved.grandTotalLkr, 145000);
 });
+
+test('sanitizeClientApprovalRecord preserves valid locked metadata and strips invalid or unknown fields', () => {
+  const full = sanitizeClientApprovalRecord({
+    approved: true,
+    signerName: '  Nimal Perera  ',
+    signerTitle: 'Director',
+    signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC',
+    approvedAt: '2026-12-16T09:00:00.000Z',
+    selectedPackageTier: 'Enterprise',
+    selectedOptionalItemIds: ['opt-1', '  ', 'opt-2'],
+    lockedGrandTotal: 1250.556,
+    lockedGrandTotalLkr: 378950.4,
+    unexpectedField: 'should-be-stripped',
+  });
+
+  assert.deepEqual(full, {
+    approved: true,
+    signerName: 'Nimal Perera',
+    signerTitle: 'Director',
+    signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC',
+    approvedAt: '2026-12-16T09:00:00.000Z',
+    selectedPackageTier: 'Enterprise',
+    selectedOptionalItemIds: ['opt-1', 'opt-2'],
+    lockedGrandTotal: 1250.56,
+    lockedGrandTotalLkr: 378950.4,
+  });
+
+  // Drops invalid tier/negative totals and caps optional IDs at 60
+  const manyIds = Array.from({ length: 75 }, (_, i) => `opt-${i + 1}`);
+  const cleaned = sanitizeClientApprovalRecord({
+    approved: true,
+    signerName: 'Saman',
+    signerTitle: '',
+    signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC',
+    approvedAt: '2026-12-16T09:00:00.000Z',
+    selectedPackageTier: 'Platinum',
+    selectedOptionalItemIds: manyIds,
+    lockedGrandTotal: -50,
+    lockedGrandTotalLkr: Number.NaN,
+  });
+  assert.ok(cleaned);
+  assert.equal('selectedPackageTier' in cleaned!, false);
+  assert.equal('lockedGrandTotal' in cleaned!, false);
+  assert.equal('lockedGrandTotalLkr' in cleaned!, false);
+  assert.equal(cleaned!.selectedOptionalItemIds?.length, 60);
+
+  // Unapproved records return undefined
+  assert.equal(sanitizeClientApprovalRecord({ approved: false }), undefined);
+});
+
 

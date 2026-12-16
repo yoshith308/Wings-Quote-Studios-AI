@@ -21,6 +21,10 @@ import {
 import type { CatalogItem, Customer, Quotation, QuotationLineItem } from '../types';
 import { createSafeId } from '../utils/calculations';
 import { compressImageFileForAiScan } from '../utils/imageCompression';
+import {
+  toLightweightAiCatalogItems,
+  validateVoiceAudioBlobSize,
+} from '../utils/aiPayloadSanitizers';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import {
   LIQUID_BACKDROP_VARIANTS,
@@ -368,6 +372,15 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
         const durationSec = Math.max(1, Math.round((Date.now() - audioStartRef.current) / 1000));
         stream.getTracks().forEach((t) => t.stop());
         mediaStreamRef.current = null;
+        const sizeCheck = validateVoiceAudioBlobSize(blob.size);
+        if (!sizeCheck.valid) {
+          setRecordedAudio(null);
+          setError(
+            sizeCheck.error ||
+              'Voice recording exceeds the 2.8 MB upload limit. Please record a shorter clip or use live speech dictation / text input instead.'
+          );
+          return;
+        }
         const reader = new FileReader();
         reader.onloadend = () => {
           const dataUrl = String(reader.result || '');
@@ -407,7 +420,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
           audioBase64: recordedAudio?.base64 || '',
           mimeType: recordedAudio?.mimeType || 'audio/webm',
           language: voiceLang,
-          items: catalogItems.filter((i) => !i.deleted),
+          items: toLightweightAiCatalogItems(catalogItems),
           customers,
         }),
       });
@@ -515,7 +528,7 @@ export const AiQuoteToolsModal: React.FC<AiQuoteToolsModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           brief,
-          items: catalogItems.filter((i) => !i.deleted),
+          items: toLightweightAiCatalogItems(catalogItems),
           customers,
         }),
       });
