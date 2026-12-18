@@ -135,7 +135,7 @@ export function resolvePortalHeaderBranding(
     ? mode === 'invoice'
       ? 'Official Live Invoice Verification'
       : mode === 'note'
-        ? 'Official Live Notice Verification'
+        ? 'Official Live Note Verification'
         : DEFAULT_QR_VERIFICATION.portalTitle
     : rawTitle;
 
@@ -143,7 +143,7 @@ export function resolvePortalHeaderBranding(
     ? mode === 'invoice'
       ? 'Authentic Official Invoice'
       : mode === 'note'
-        ? 'Authentic Official Notice'
+        ? 'Authentic Official Note'
         : DEFAULT_QR_VERIFICATION.verifiedBadgeText
     : rawBadge;
 
@@ -151,7 +151,7 @@ export function resolvePortalHeaderBranding(
     ? mode === 'invoice'
       ? 'Welcome to the verified invoice portal. Ask me anything about billed items, payment terms, bank transfer details, due date, or invoice totals.'
       : mode === 'note'
-        ? 'Welcome to the verified notice portal. Ask me anything about this official announcement, referenced products, or contact details.'
+        ? 'Welcome to the verified note portal. Ask me anything about this official announcement, referenced products, or contact details.'
         : DEFAULT_QR_VERIFICATION.aiGreeting
     : rawGreeting;
 

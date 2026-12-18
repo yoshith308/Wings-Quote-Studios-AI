@@ -72,7 +72,7 @@ test('getQrPalette returns matching preset and falls back to ocean', () => {
 test('buildQrDownloadFilename sanitizes quote numbers per workspace mode', () => {
   assert.equal(buildQrDownloadFilename('WE-Q-2612-100042', 'quotation'), 'Quotation-QR-WE-Q-2612-100042.png');
   assert.equal(buildQrDownloadFilename('WE-INV/2026 99', 'invoice'), 'Invoice-QR-WE-INV-2026-99.png');
-  assert.equal(buildQrDownloadFilename('WE-NTC-01', 'note'), 'Notice-QR-WE-NTC-01.png');
+  assert.equal(buildQrDownloadFilename('WE-NTC-01', 'note'), 'Note-QR-WE-NTC-01.png');
 });
 
 test('buildQrVerificationMeta builds active public share URL and deterministic authenticity fingerprint', () => {

@@ -54,6 +54,8 @@ import {
 import {
   formatItemQtyUnitDisplay,
   resolveDefaultStatusRibbonText,
+  resolveDocumentDisplayTitle,
+  resolveDocumentFooterDisclaimer,
   resolveItemVisibility,
   resolveNoticeTypographyClasses,
   resolveTextAlignmentClass,
@@ -67,10 +69,42 @@ import {
 } from '../utils/quoteShareState';
 import {
   computeAutoLayoutMetrics,
+  computeNoticeItemsReserveLines,
   paginateNoteContent,
   resolveCertificateBadge,
 } from '../utils/documentPagination';
+import { resolveProductThumbnailDimensions } from '../utils/documentSettings';
+import {
+  parseInlineNoteFormatting,
+  parseNoteBlock,
+  type NoteInlineSegment,
+} from '../utils/noteFormatting';
 import { isDeliveryNoteDocument } from '../utils/quoteWorkflows';
+
+function renderNoteInlineSegments(
+  segments: NoteInlineSegment[],
+  keyPrefix: string,
+  strongColor: string
+): React.ReactNode {
+  return segments.map((seg, idx) => {
+    const key = `${keyPrefix}-s${idx}`;
+    if (seg.type === 'bold') {
+      return (
+        <strong key={key} className="font-semibold" style={{ color: strongColor }}>
+          {seg.text}
+        </strong>
+      );
+    }
+    if (seg.type === 'italic') {
+      return (
+        <em key={key} className="italic">
+          {seg.text}
+        </em>
+      );
+    }
+    return <React.Fragment key={key}>{seg.text}</React.Fragment>;
+  });
+}
 
 export type DraggableCanvasElement = 'logo' | 'watermark' | 'signature' | 'seal' | 'bottomBorder';
 
@@ -632,16 +666,47 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
 
   const tScale = isNoteMode ? baseTScale : autoLayout.effectiveTypographyScale;
   const cellPadY = autoLayout.cellPadClass;
+  const thumbDims = resolveProductThumbnailDimensions(
+    mergedConfig.productThumbnailSize,
+    tScale
+  );
 
-  // Multi-page pagination for standalone extended Note / Notice documents (reserves space for Notice Items + signature)
+  // Multi-page pagination for standalone extended Note / Notice documents (dynamically calibrated to actual A4 Page 1 blocks)
   const notePages = useMemo(() => {
     if (!isNoteMode) return [];
     const usableWidthPx = 794 - horizontalPadPx * 2;
-    const charsPerLine = Math.max(48, Math.floor(usableWidthPx / (7.6 * tScale)));
-    const firstPageMaxLines = Math.max(12, Math.floor(23 / tScale));
-    const continuationPageMaxLines = Math.max(18, Math.floor(37 / tScale));
-    const noticeItemsReserve = Math.min(14, (quotation.payload.lineItems?.length || 0) * 3);
-    const sigReserve = (mergedConfig.showSignatureBlock ? 8 : 4) + noticeItemsReserve;
+    const charsPerLine = Math.max(52, Math.floor(usableWidthPx / (7.2 * tScale)));
+    const hasSubjectBanner = Boolean(quotation.payload.noteSubject || noticeCategoryBadge);
+    const hasSalutation = Boolean(quotation.payload.noteSalutation?.trim());
+    const spacingFactor =
+      mergedConfig.noticeLineSpacing === 'compact'
+        ? 1.08
+        : mergedConfig.noticeLineSpacing === 'relaxed'
+          ? 0.86
+          : 1;
+    const baseFirstPageLines =
+      44 -
+      (showNoticeRecipient ? 5 : 0) -
+      (hasSubjectBanner ? 3 : 0) -
+      (hasSalutation ? 1 : 0);
+    const firstPageMaxLines = Math.max(
+      14,
+      Math.floor((baseFirstPageLines * spacingFactor) / tScale)
+    );
+    const continuationPageMaxLines = Math.max(
+      20,
+      Math.floor((48 * spacingFactor) / tScale)
+    );
+    const itemCount = quotation.payload.lineItems?.length || 0;
+    const noticeItemsReserve = computeNoticeItemsReserveLines(
+      itemCount,
+      noticeItemsLayout,
+      itemVis.showProductThumbnails,
+      thumbDims.size
+    );
+    const signOffReserve = quotation.payload.noteSignOff?.trim() ? 1 : 0;
+    const sigReserve =
+      (mergedConfig.showSignatureBlock ? 4 : 2) + signOffReserve + noticeItemsReserve;
     return paginateNoteContent(
       quotation.payload.noteBody || quotation.payload.notes || '',
       {
@@ -655,10 +720,19 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
     isNoteMode,
     horizontalPadPx,
     tScale,
+    showNoticeRecipient,
+    noticeCategoryBadge,
+    noticeItemsLayout,
+    itemVis.showProductThumbnails,
+    thumbDims.size,
+    mergedConfig.noticeLineSpacing,
+    mergedConfig.showSignatureBlock,
+    quotation.payload.noteSubject,
+    quotation.payload.noteSalutation,
     quotation.payload.noteBody,
     quotation.payload.notes,
+    quotation.payload.noteSignOff,
     quotation.payload.lineItems?.length,
-    mergedConfig.showSignatureBlock,
   ]);
 
   const handleSectionDragEnd = (event: DragEndEvent) => {
@@ -681,11 +755,11 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                   className="font-display font-bold"
                   style={{ color: accent, fontSize: `${24 * tScale}px` }}
                 >
-                  {isInvoiceMode
-                    ? quotation.payload.title || 'INVOICE'
-                    : isNoteMode
-                      ? quotation.payload.title || 'OFFICIAL NOTICE'
-                      : quotation.payload.title || mergedConfig.documentTitle || 'QUOTATION'}
+                  {resolveDocumentDisplayTitle(
+                    activeDocumentMode,
+                    quotation.payload.title,
+                    mergedConfig.documentTitle
+                  )}
                 </h1>
                 {mergedConfig.showVatNumber && quotation.payload.vatEnabled && companyTax && (
                   <p
@@ -711,9 +785,9 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                 ) : isNoteMode ? (
                   <>
                     <p className="font-semibold">
-                      Notice Ref #: {quotation.payload.noteReference || quotation.quoteNumber}
+                      Note Ref #: {quotation.payload.noteReference || quotation.quoteNumber}
                     </p>
-                    <p>Notice Date: {quotation.payload.issueDate}</p>
+                    <p>Note Date: {quotation.payload.issueDate}</p>
                   </>
                 ) : (
                   <>
@@ -862,11 +936,11 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                       color: mergedConfig.headerBannerStyle === 'top-band' ? '#7dd3fc' : accent,
                     }}
                   >
-                    {isInvoiceMode
-                      ? quotation.payload.title || 'INVOICE'
-                      : isNoteMode
-                        ? quotation.payload.title || 'OFFICIAL NOTICE'
-                        : quotation.payload.title || mergedConfig.documentTitle || 'QUOTATION'}
+                    {resolveDocumentDisplayTitle(
+                      activeDocumentMode,
+                      quotation.payload.title,
+                      mergedConfig.documentTitle
+                    )}
                   </div>
                 </div>
                 <div
@@ -912,13 +986,13 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                   ) : isNoteMode ? (
                     <>
                       <p>
-                        <span className="opacity-70">Notice Ref #: </span>
+                        <span className="opacity-70">Note Ref #: </span>
                         <span className="font-semibold">
                           {quotation.payload.noteReference || quotation.quoteNumber}
                         </span>
                       </p>
                       <p>
-                        <span className="opacity-70">Notice Date: </span>
+                        <span className="opacity-70">Note Date: </span>
                         <span>{quotation.payload.issueDate}</span>
                       </p>
                       {showHeaderCurrency && (
@@ -1441,11 +1515,13 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
       }
 
       case 'footer': {
-        const footerText =
-          mergedConfig.showFooterDisclaimer &&
-          (quotation.payload.footerDisclaimer ||
-            mergedConfig.footerDisclaimer ||
-            pdfBranding.customFooterText);
+        const footerText = resolveDocumentFooterDisclaimer({
+          mode: activeDocumentMode,
+          showFooterDisclaimer: Boolean(mergedConfig.showFooterDisclaimer),
+          payloadFooterDisclaimer: quotation.payload.footerDisclaimer,
+          presetFooterDisclaimer: mergedConfig.footerDisclaimer,
+          customFooterText: pdfBranding.customFooterText,
+        });
         const hasQr = mergedConfig.showQrCodeFooter && Boolean(qrDataUrl);
         const showRemittance = isInvoiceMode && Boolean(mergedConfig.showInvoiceRemittanceStrip);
         if (!footerText && !hasQr && !showRemittance) return null;
@@ -1565,6 +1641,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
         data-show-unit={String(itemVis.showItemUnit)}
         data-show-total={String(itemVis.showItemLineTotal)}
         data-show-desc={String(itemVis.showItemDescription)}
+        data-thumbnail-size={thumbDims.size}
         className={`${cardRadiusClass} border border-slate-200 overflow-hidden ${autoLayout.sectionGapClass}`}
       >
         <table className="w-full text-left border-collapse">
@@ -1574,7 +1651,14 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
               style={{ backgroundColor: tableHeaderBg, fontSize: `${11 * tScale}px` }}
             >
               {itemVis.showItemNumbers && <th className={`${cellPadY} px-3 w-10`}>#</th>}
-              {itemVis.showProductThumbnails && <th className={`${cellPadY} px-2 w-14`}>Image</th>}
+              {itemVis.showProductThumbnails && (
+                <th
+                  className={`${cellPadY} px-2`}
+                  style={{ width: `${thumbDims.tableColWidthPx}px` }}
+                >
+                  Image
+                </th>
+              )}
               <th className={`${cellPadY} px-3`}>Item &amp; Specification</th>
               {itemVis.showQtyOrUnitColumn && (
                 <th className={`${cellPadY} px-3 text-right`}>{qtyUnitHeading}</th>
@@ -1637,16 +1721,29 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                       </td>
                     )}
                     {itemVis.showProductThumbnails && (
-                      <td className="py-2 px-2">
+                      <td
+                        className="py-2 px-2 align-middle"
+                        style={{ width: `${thumbDims.tableColWidthPx}px` }}
+                      >
                         {item.imageDataUrl ? (
                           <img
                             src={item.imageDataUrl}
                             alt={item.name}
                             referrerPolicy="no-referrer"
-                            className="w-10 h-10 rounded-lg object-cover border border-slate-200"
+                            className={`${thumbDims.radiusClass} object-contain bg-white border border-slate-200/90 p-0.5 shadow-[0_1px_2px_rgba(15,23,42,0.06)] shrink-0 block`}
+                            style={{
+                              width: `${thumbDims.scaledPx}px`,
+                              height: `${thumbDims.scaledPx}px`,
+                            }}
                           />
                         ) : (
-                          <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-[10px] text-slate-400 font-mono-num">
+                          <div
+                            className={`${thumbDims.radiusClass} bg-slate-100 border border-slate-200 flex items-center justify-center text-[10px] text-slate-400 font-mono-num shrink-0`}
+                            style={{
+                              width: `${thumbDims.scaledPx}px`,
+                              height: `${thumbDims.scaledPx}px`,
+                            }}
+                          >
                             SKU
                           </div>
                         )}
@@ -1753,9 +1850,11 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
             {companyName}
           </p>
           <p className="text-slate-500 truncate" style={{ fontSize: `${10 * tScale}px` }}>
-            {quotation.payload.title ||
-              mergedConfig.documentTitle ||
-              (isInvoiceMode ? 'INVOICE' : isNoteMode ? 'OFFICIAL NOTICE' : 'QUOTATION')}
+            {resolveDocumentDisplayTitle(
+              activeDocumentMode,
+              quotation.payload.title,
+              mergedConfig.documentTitle
+            )}
             {quotation.payload.noteSubject && isNoteMode ? ` · ${quotation.payload.noteSubject}` : ''}
           </p>
         </div>
@@ -2042,11 +2141,11 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                   {showNoticeRecipient && (
                     <div
                       data-testid="a4-notice-recipient-block"
-                      className={`grid grid-cols-2 gap-6 mb-5 p-4 ${cardRadiusClass} bg-slate-50/90 border border-slate-200/80 text-left`}
+                      className={`grid grid-cols-2 gap-6 mb-3.5 px-4 py-3 ${cardRadiusClass} bg-slate-50/90 border border-slate-200/80 text-left`}
                     >
                       <div>
                         <p
-                          className="font-semibold tracking-wide mb-1"
+                          className="font-semibold tracking-wide mb-0.5"
                           style={{ color: accent, fontSize: `${10.5 * tScale}px` }}
                         >
                           {labels.preparedFor === DEFAULT_SECTION_LABELS.preparedFor
@@ -2074,11 +2173,11 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                         )}
                       </div>
                       <div
-                        className="text-right text-slate-600 space-y-1"
+                        className="text-right text-slate-600 space-y-0.5"
                         style={{ fontSize: `${11.5 * tScale}px` }}
                       >
                         <p
-                          className="font-semibold tracking-wide mb-1"
+                          className="font-semibold tracking-wide mb-0.5"
                           style={{ color: accent, fontSize: `${10.5 * tScale}px` }}
                         >
                           {labels.clientContact === DEFAULT_SECTION_LABELS.clientContact
@@ -2099,14 +2198,14 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                     <div
                       data-testid="a4-notice-subject-banner"
                       data-subject-style={noticeSubjectStyle}
-                      className={`mb-5 ${textAlignClass} ${
+                      className={`mb-3.5 ${textAlignClass} ${
                         noticeSubjectStyle === 'solid-banner'
-                          ? `px-4 py-3.5 ${cardRadiusClass} text-white`
+                          ? `px-4 py-2.5 ${cardRadiusClass} text-white`
                           : noticeSubjectStyle === 'tinted-card'
-                            ? `px-4 py-3.5 ${cardRadiusClass} border`
+                            ? `px-4 py-2.5 ${cardRadiusClass} border`
                             : noticeSubjectStyle === 'minimal-underline'
-                              ? 'pb-2.5 border-b-2'
-                              : `px-4 py-3 ${cardRadiusClass} border-l-4 bg-slate-50/85`
+                              ? 'pb-2 border-b-2'
+                              : `px-4 py-2.5 ${cardRadiusClass} border-l-4 bg-slate-50/85`
                       }`}
                       style={
                         noticeSubjectStyle === 'solid-banner'
@@ -2174,7 +2273,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
 
                   {quotation.payload.noteSalutation && (
                     <p
-                      className={`font-semibold mb-3.5 ${textAlignClass}`}
+                      className={`font-semibold mb-2.5 ${textAlignClass}`}
                       style={{ color: inkColor, fontSize: `${13 * tScale}px` }}
                     >
                       {quotation.payload.noteSalutation}
@@ -2185,8 +2284,8 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                 renderContinuationHeader(slice.pageNumber, slice.totalPages)
               )}
 
-              {/* Paginated Note Body Paragraphs */}
-              <div className={`${noticeTypo.paragraphGapClass} flex-1 ${textAlignClass}`}>
+              {/* Paginated Note Body Paragraphs (Safe Markdown-Style Inline Formatting + Context-Aware Spacing) */}
+              <div className={`${textAlignClass}`}>
                 {slice.paragraphs.length === 0 && slice.isFirstPage ? (
                   <p
                     className="italic text-slate-400 py-8"
@@ -2197,15 +2296,79 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                     crisp A4 pages.
                   </p>
                 ) : (
-                  slice.paragraphs.map((para, pIdx) => (
-                    <p
-                      key={`note-p-${slice.pageNumber}-${pIdx}`}
-                      className={`${noticeTypo.lineHeightClass} whitespace-pre-wrap`}
-                      style={{ color: inkColor, fontSize: `${12.5 * tScale}px` }}
-                    >
-                      {para}
-                    </p>
-                  ))
+                  (() => {
+                    const noteDensity = mergedConfig.layoutDensity || 'balanced';
+                    const standardTopGap =
+                      noteDensity === 'compact'
+                        ? 'mt-2'
+                        : noteDensity === 'executive'
+                          ? 'mt-3.5'
+                          : 'mt-2.5';
+                    const headingTopGap = noteDensity === 'compact' ? 'mt-2.5' : 'mt-3';
+                    const parsedBlocks = slice.paragraphs.map((para) => parseNoteBlock(para));
+
+                    return parsedBlocks.map((block, pIdx) => {
+                      const prevKind = pIdx > 0 ? parsedBlocks[pIdx - 1].kind : null;
+                      const keyPrefix = `note-p-${slice.pageNumber}-${pIdx}`;
+
+                      if (block.kind === 'heading') {
+                        return (
+                          <h3
+                            key={keyPrefix}
+                            className={`font-semibold leading-snug ${pIdx === 0 ? '' : headingTopGap}`}
+                            style={{ color: inkColor, fontSize: `${12.8 * tScale}px` }}
+                          >
+                            {renderNoteInlineSegments(block.lines[0] || [], keyPrefix, inkColor)}
+                          </h3>
+                        );
+                      }
+
+                      if (block.kind === 'bullet') {
+                        const bulletTopGap =
+                          pIdx === 0
+                            ? ''
+                            : prevKind === 'heading' || prevKind === 'bullet'
+                              ? 'mt-1'
+                              : standardTopGap;
+                        return (
+                          <div
+                            key={keyPrefix}
+                            className={`flex items-start gap-2 pl-1.5 text-left ${noticeTypo.lineHeightClass} ${bulletTopGap}`}
+                            style={{ color: inkColor, fontSize: `${12.5 * tScale}px` }}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="select-none shrink-0 font-bold"
+                              style={{ color: accent }}
+                            >
+                              •
+                            </span>
+                            <span className="flex-1 min-w-0">
+                              {renderNoteInlineSegments(block.lines[0] || [], keyPrefix, inkColor)}
+                            </span>
+                          </div>
+                        );
+                      }
+
+                      const paraTopGap =
+                        pIdx === 0 ? '' : prevKind === 'heading' ? 'mt-1' : standardTopGap;
+                      const isCompactMultiLine = block.lines.length > 1;
+                      return (
+                        <p
+                          key={keyPrefix}
+                          className={`${isCompactMultiLine ? 'leading-[1.45]' : noticeTypo.lineHeightClass} ${paraTopGap}`}
+                          style={{ color: inkColor, fontSize: `${12.5 * tScale}px` }}
+                        >
+                          {block.lines.map((lineSegs, lIdx) => (
+                            <React.Fragment key={`${keyPrefix}-l${lIdx}`}>
+                              {lIdx > 0 && <br />}
+                              {renderNoteInlineSegments(lineSegs, `${keyPrefix}-l${lIdx}`, inkColor)}
+                            </React.Fragment>
+                          ))}
+                        </p>
+                      );
+                    });
+                  })()
                 )}
               </div>
 
@@ -2219,7 +2382,8 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                   data-show-unit={String(itemVis.showItemUnit)}
                   data-show-total={String(itemVis.showItemLineTotal)}
                   data-show-thumbs={String(itemVis.showProductThumbnails)}
-                  className="mt-5 text-left"
+                  data-thumbnail-size={thumbDims.size}
+                  className="mt-4 text-left"
                 >
                   {noticeItemsLayout === 'table' ? (
                     <div className="space-y-0">
@@ -2230,7 +2394,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                           className={`-mt-2 px-4 py-2.5 ${cardRadiusClass} flex items-center justify-between text-white font-semibold`}
                           style={{ backgroundColor: accent, fontSize: `${11.5 * tScale}px` }}
                         >
-                          <span>Notice Items Summary ({quotation.currency})</span>
+                          <span>Note Items Summary ({quotation.currency})</span>
                           <span className="font-mono-num font-bold" style={{ fontSize: `${13.5 * tScale}px` }}>
                             {formatMoney(totals.subtotalDisplay, quotation.currency)}
                           </span>
@@ -2245,7 +2409,7 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                         className="px-3.5 py-2 flex items-center justify-between text-white font-semibold"
                         style={{ backgroundColor: tableHeaderBg, fontSize: `${11 * tScale}px` }}
                       >
-                        <span>Notice Items &amp; Product Reference</span>
+                        <span>Note Items &amp; Product Reference</span>
                         <span className="font-mono-num opacity-90">
                           {quotation.payload.lineItems.length} Item
                           {quotation.payload.lineItems.length > 1 ? 's' : ''}
@@ -2294,10 +2458,20 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                                     src={item.imageDataUrl}
                                     alt={item.name}
                                     referrerPolicy="no-referrer"
-                                    className="w-12 h-12 rounded-xl object-cover border border-slate-200/90 shrink-0 bg-slate-50"
+                                    className={`${thumbDims.radiusClass} object-contain bg-white border border-slate-200/90 p-0.5 shadow-[0_1px_2px_rgba(15,23,42,0.06)] shrink-0`}
+                                    style={{
+                                      width: `${thumbDims.scaledPx}px`,
+                                      height: `${thumbDims.scaledPx}px`,
+                                    }}
                                   />
                                 ) : (
-                                  <div className="w-12 h-12 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-[10px] font-mono-num text-slate-400 shrink-0">
+                                  <div
+                                    className={`${thumbDims.radiusClass} bg-slate-100 border border-slate-200 flex items-center justify-center text-[10px] font-mono-num text-slate-400 shrink-0`}
+                                    style={{
+                                      width: `${thumbDims.scaledPx}px`,
+                                      height: `${thumbDims.scaledPx}px`,
+                                    }}
+                                  >
                                     IMG
                                   </div>
                                 ))}
@@ -2379,20 +2553,38 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                 </div>
               )}
 
-              {/* Closing Sign-Off, Authorized Signature & Footer on Final Page */}
+              {/* Closing Sign-Off & Authorized Signature flow naturally beneath content; Footer anchors cleanly at sheet bottom */}
               {slice.isLastPage && (
-                <div className="mt-5 space-y-3">
-                  {quotation.payload.noteSignOff && (
-                    <p
-                      className={`font-medium whitespace-pre-wrap ${textAlignClass}`}
-                      style={{ color: inkColor, fontSize: `${12.5 * tScale}px` }}
-                    >
-                      {quotation.payload.noteSignOff}
-                    </p>
+                <>
+                  {(quotation.payload.noteSignOff || mergedConfig.showSignatureBlock) && (
+                    <div className="mt-4 space-y-2.5">
+                      {quotation.payload.noteSignOff && (
+                        <p
+                          className={`font-medium leading-[1.45] ${textAlignClass}`}
+                          style={{ color: inkColor, fontSize: `${12.5 * tScale}px` }}
+                        >
+                          {quotation.payload.noteSignOff
+                            .replace(/\r\n/g, '\n')
+                            .split('\n')
+                            .map((line, lIdx) => (
+                              <React.Fragment key={`note-signoff-${lIdx}`}>
+                                {lIdx > 0 && <br />}
+                                {renderNoteInlineSegments(
+                                  parseInlineNoteFormatting(line),
+                                  `note-signoff-${lIdx}`,
+                                  inkColor
+                                )}
+                              </React.Fragment>
+                            ))}
+                        </p>
+                      )}
+                      {renderSection('signature')}
+                    </div>
                   )}
-                  {renderSection('signature')}
-                  {renderSection('footer')}
-                </div>
+                  <div className="mt-auto pt-3">
+                    {renderSection('footer')}
+                  </div>
+                </>
               )}
             </>,
             slice.isFirstPage

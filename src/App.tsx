@@ -250,7 +250,7 @@ function createFreshQuotation(
   const defaultTitle =
     longTerm?.documentTitle ||
     modePreset?.config.documentTitle ||
-    (mode === 'invoice' ? 'INVOICE' : mode === 'note' ? 'OFFICIAL NOTICE' : 'QUOTATION');
+    (mode === 'invoice' ? 'INVOICE' : mode === 'note' ? 'OFFICIAL NOTE' : 'QUOTATION');
 
   const defaultPaymentTerms =
     longTerm?.paymentTerms ||
@@ -260,13 +260,13 @@ function createFreshQuotation(
       : '50% advance upon order confirmation; balance due prior to dispatch.');
 
   const defaultFooterDisclaimer =
-    globalDefaults.layoutStyling.footerDisclaimer?.trim() ||
-    longTerm?.footerDisclaimer ||
-    modePreset?.config.footerDisclaimer ||
-    profile.pdfBranding.customFooterText ||
-    (mode === 'note'
-      ? 'Issued by Wings Enterprises Management. Please retain this official notice for your records.'
-      : 'Prices quoted in Sri Lankan Rupees (LKR) unless converted above.');
+    mode === 'note'
+      ? ''
+      : globalDefaults.layoutStyling.footerDisclaimer?.trim() ||
+        longTerm?.footerDisclaimer ||
+        modePreset?.config.footerDisclaimer ||
+        profile.pdfBranding.customFooterText ||
+        'Prices quoted in Sri Lankan Rupees (LKR) unless converted above.';
 
   const mergedOverrides = {
     ...(longTerm?.presetOverrides || {}),
@@ -311,7 +311,7 @@ function createFreshQuotation(
       freightChargeLkr: 0,
       globalDiscountPercent: 0,
       notes: '',
-      noteSubject: mode === 'note' ? 'Official Notice — Wings Enterprises' : undefined,
+      noteSubject: mode === 'note' ? 'Official Note — Wings Enterprises' : undefined,
       noteBody: mode === 'note' ? '' : undefined,
       paymentTerms: defaultPaymentTerms,
       footerDisclaimer: defaultFooterDisclaimer,
@@ -334,7 +334,7 @@ function createFreshQuotation(
             mode === 'invoice'
               ? `Initialized isolated Invoice workspace (${generatedNumber})`
               : mode === 'note'
-                ? `Initialized isolated Notice workspace (${generatedNumber})`
+                ? `Initialized isolated Note workspace (${generatedNumber})`
                 : `Initialized isolated Quotation workspace (${generatedNumber})`,
         },
       ],
@@ -2118,7 +2118,7 @@ function WingsAppContent() {
       notify(
         updatedAny > 0
           ? `Saved & applied Public QR Portal settings live across ${updatedAny} existing link${updatedAny === 1 ? '' : 's'} (URLs & QR codes unchanged)`
-          : 'Saved Public QR Portal settings — applies automatically to all Quotes, Invoices & Notices'
+          : 'Saved Public QR Portal settings — applies automatically to all Quotes, Invoices & Notes'
       );
     },
     [activeQuotation.publicShareId, isAuthenticated, notify, ownerId, profile, quotations]
@@ -2183,10 +2183,12 @@ function WingsAppContent() {
         : { ...normalized.bankDetails };
 
       const nextFooterDisclaimer =
-        !activeQuotation.payload.footerDisclaimer ||
-        activeQuotation.payload.footerDisclaimer === prevDefaults.layoutStyling.footerDisclaimer
-          ? normalized.layoutStyling.footerDisclaimer || activeQuotation.payload.footerDisclaimer
-          : activeQuotation.payload.footerDisclaimer;
+        activeMode === 'note'
+          ? activeQuotation.payload.footerDisclaimer
+          : !activeQuotation.payload.footerDisclaimer ||
+              activeQuotation.payload.footerDisclaimer === prevDefaults.layoutStyling.footerDisclaimer
+            ? normalized.layoutStyling.footerDisclaimer || activeQuotation.payload.footerDisclaimer
+            : activeQuotation.payload.footerDisclaimer;
 
       const updatedActive: Quotation = {
         ...activeQuotation,
@@ -3099,6 +3101,7 @@ function WingsAppContent() {
             densityMode={densityMode}
             onChangeDensityMode={setDensityMode}
             onOpenSettings={() => handleSelectTab('settings')}
+            onSaveDocumentDefaults={handleSaveDocumentDefaults}
             onConvertDocument={handleConvertDocument}
             externalModalTrigger={builderModalTrigger}
             onClearModalTrigger={() => setBuilderModalTrigger(null)}
@@ -3206,7 +3209,7 @@ function WingsAppContent() {
                     nextMode === 'invoice'
                       ? chosen?.config.documentTitle || 'INVOICE'
                       : nextMode === 'note'
-                        ? chosen?.config.documentTitle || 'OFFICIAL NOTICE'
+                        ? chosen?.config.documentTitle || 'OFFICIAL NOTE'
                         : chosen?.config.documentTitle || 'QUOTATION',
                   presetOverrides: {
                     ...(prev.payload.presetOverrides || {}),
@@ -3221,17 +3224,17 @@ function WingsAppContent() {
                   nextMode === 'invoice'
                     ? chosen?.config.documentTitle || 'INVOICE'
                     : nextMode === 'note'
-                      ? chosen?.config.documentTitle || 'OFFICIAL NOTICE'
+                      ? chosen?.config.documentTitle || 'OFFICIAL NOTE'
                       : chosen?.config.documentTitle || 'QUOTATION',
                 paymentTerms: chosen?.config.paymentTerms,
-                footerDisclaimer: chosen?.config.footerDisclaimer,
+                footerDisclaimer: nextMode === 'note' ? '' : chosen?.config.footerDisclaimer,
               });
               handleSelectTab('builder');
               notify(
                 nextMode === 'invoice'
                   ? 'Applied Invoice preset & opened Invoice Workspace'
                   : nextMode === 'note'
-                    ? 'Applied Notice preset & opened Notice Workspace'
+                    ? 'Applied Note preset & opened Note Workspace'
                     : 'Applied template preset to Quotation Builder'
               );
             }}

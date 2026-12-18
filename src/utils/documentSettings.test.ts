@@ -11,8 +11,10 @@ import {
   generateConfiguredDocumentNumber,
   inferValidityPreset,
   normalizeGlobalDocumentDefaults,
+  normalizeProductThumbnailSize,
   reformatDocumentNumberWithPattern,
   resolveEffectiveBankDetails,
+  resolveProductThumbnailDimensions,
 } from './documentSettings';
 import { buildDefaultPresets } from './defaultPresets';
 
@@ -175,3 +177,39 @@ test('buildMergedPresetConfig applies global Settings defaults while letting per
     'HNB Corporate'
   );
 });
+
+test('resolveProductThumbnailDimensions maps sm/md/lg/xl accurately and persists via global defaults + per-doc overrides', () => {
+  assert.equal(normalizeProductThumbnailSize(undefined), 'md');
+  assert.equal(normalizeProductThumbnailSize('invalid'), 'md');
+  assert.equal(normalizeProductThumbnailSize('xl'), 'xl');
+
+  assert.equal(resolveProductThumbnailDimensions('sm').px, 36);
+  assert.equal(resolveProductThumbnailDimensions('md').px, 52);
+  assert.equal(resolveProductThumbnailDimensions('lg').px, 76);
+  assert.equal(resolveProductThumbnailDimensions('xl').px, 104);
+  assert.equal(resolveProductThumbnailDimensions('xl').tableColWidthPx, 120);
+
+  // Smooth scaling with typographyScale
+  assert.equal(resolveProductThumbnailDimensions('lg', 1.1).scaledPx, 84);
+
+  const officialPreset = buildDefaultPresets('u1')[0];
+  const savedDefaults = normalizeGlobalDocumentDefaults({
+    layoutStyling: {
+      ...DEFAULT_GLOBAL_DOCUMENT_DEFAULTS.layoutStyling,
+      productThumbnailSize: 'lg',
+    },
+  });
+  assert.equal(savedDefaults.layoutStyling.productThumbnailSize, 'lg');
+
+  // Global default applies cleanly when doc has no override
+  const mergedDefault = buildMergedPresetConfig(officialPreset.config, savedDefaults, {});
+  assert.equal(mergedDefault.productThumbnailSize, 'lg');
+
+  // Per-document override wins without mutating saved global default
+  const mergedOverride = buildMergedPresetConfig(officialPreset.config, savedDefaults, {
+    productThumbnailSize: 'xl',
+  });
+  assert.equal(mergedOverride.productThumbnailSize, 'xl');
+  assert.equal(savedDefaults.layoutStyling.productThumbnailSize, 'lg');
+});
+

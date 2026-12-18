@@ -853,8 +853,8 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                       <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
                         <span>Document Type</span>
                         <LiquidInfoTip
-                          title="Quotation, Invoice, or Notice"
-                          content="Choose Quotation for itemized pricing offers, Commercial Invoice for billing documents, or Standalone Notice for official memos and announcements."
+                          title="Quotation, Invoice, or Note"
+                          content="Choose Quotation for itemized pricing offers, Commercial Invoice for billing documents, or Standalone Note for official memos and announcements."
                         />
                       </label>
                       <LiquidSelect
@@ -868,15 +868,18 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                             documentTitle:
                               val === 'invoice' &&
                               (editingPreset.config.documentTitle === 'QUOTATION' ||
-                                editingPreset.config.documentTitle === 'OFFICIAL NOTE')
+                                editingPreset.config.documentTitle === 'OFFICIAL NOTE' ||
+                                editingPreset.config.documentTitle === 'OFFICIAL NOTICE')
                                 ? 'INVOICE'
                                 : val === 'note' &&
                                     (editingPreset.config.documentTitle === 'QUOTATION' ||
-                                      editingPreset.config.documentTitle === 'INVOICE')
+                                      editingPreset.config.documentTitle === 'INVOICE' ||
+                                      editingPreset.config.documentTitle === 'OFFICIAL NOTICE')
                                   ? 'OFFICIAL NOTE'
                                   : val === 'quotation' &&
                                       (editingPreset.config.documentTitle === 'INVOICE' ||
-                                        editingPreset.config.documentTitle === 'OFFICIAL NOTE')
+                                        editingPreset.config.documentTitle === 'OFFICIAL NOTE' ||
+                                        editingPreset.config.documentTitle === 'OFFICIAL NOTICE')
                                     ? 'QUOTATION'
                                     : editingPreset.config.documentTitle,
                           })
@@ -884,7 +887,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                         options={[
                           { value: 'quotation', label: 'Commercial Quotation' },
                           { value: 'invoice', label: 'Commercial Invoice' },
-                          { value: 'note', label: 'Standalone Notice / Memo' },
+                          { value: 'note', label: 'Standalone Note / Memo' },
                         ]}
                       />
                     </div>
@@ -896,7 +899,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                         type="text"
                         value={editingPreset.config.documentTitle || ''}
                         onChange={(e) => updateEditConfig({ documentTitle: e.target.value })}
-                        placeholder="QUOTATION, INVOICE, or OFFICIAL NOTICE"
+                        placeholder="QUOTATION, INVOICE, or OFFICIAL NOTE"
                         className="liquid-input w-full px-3 py-2 rounded-full text-xs"
                       />
                     </div>
@@ -2335,7 +2338,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               </span>
             ) : (
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Saving updates every existing Quotation, Invoice, and Notice link live — no new URL or QR code needed.
+                Saving updates every existing Quotation, Invoice, and Note link live — no new URL or QR code needed.
               </span>
             )}
             <button
@@ -2347,7 +2350,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 try {
                   await onSaveQrVerificationConfig(qrDraft);
                   setQrSavedNote(
-                    'Saved & synced live across all existing Quotes, Invoices & Notices (URLs & QR codes unchanged).'
+                    'Saved & synced live across all existing Quotes, Invoices & Notes (URLs & QR codes unchanged).'
                   );
                   setTimeout(() => setQrSavedNote(null), 4500);
                 } finally {

@@ -322,13 +322,24 @@ export const PdfExportProgressOverlay: React.FC<PdfExportProgressOverlayProps> =
                   prefersReducedMotion
                     ? undefined
                     : isComplete
-                      ? { scale: [0.88, 1.08, 1] }
-                      : { y: [0, -2.5, 0] }
+                      ? { scale: [0.88, 1.08, 1], y: 0 }
+                      : { scale: 1, y: [0, -2.5, 0] }
                 }
                 transition={
                   isComplete
-                    ? { type: 'spring', stiffness: 420, damping: 18 }
-                    : { duration: 2.2, repeat: Infinity, ease: 'easeInOut' }
+                    ? {
+                        scale: {
+                          type: 'tween',
+                          duration: 0.44,
+                          times: [0, 0.45, 1],
+                          ease: [0.22, 1, 0.36, 1],
+                        },
+                        y: { type: 'spring', stiffness: 420, damping: 22 },
+                      }
+                    : {
+                        scale: { duration: 0.2 },
+                        y: { duration: 2.2, repeat: Infinity, ease: 'easeInOut' },
+                      }
                 }
                 className={`absolute z-20 flex flex-col items-center justify-center w-[72px] h-[72px] rounded-[22px] ${
                   isDark ? 'pdf-export-core-dark' : 'pdf-export-core-light'

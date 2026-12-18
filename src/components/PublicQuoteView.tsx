@@ -103,9 +103,9 @@ const QUICK_INVOICE_PROMPTS = [
 ];
 
 const QUICK_NOTICE_PROMPTS = [
-  'Summarize the key points of this official notice',
+  'Summarize the key points of this official note',
   'Which products or references are mentioned?',
-  'How can we contact Wings Enterprises about this notice?',
+  'How can we contact Wings Enterprises about this note?',
 ];
 
 const FALLBACK_PUBLIC_RATES: Record<CurrencyCode, number> = {
@@ -130,12 +130,12 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [unavailableTitle, setUnavailableTitle] = useState<
-    'Quotation Unavailable' | 'Invoice Unavailable' | 'Notice Unavailable'
+    'Quotation Unavailable' | 'Invoice Unavailable' | 'Note Unavailable'
   >(
     routeKind === 'invoice'
       ? 'Invoice Unavailable'
       : routeKind === 'notice'
-        ? 'Notice Unavailable'
+        ? 'Note Unavailable'
         : 'Quotation Unavailable'
   );
   const [exporting, setExporting] = useState<'pdf' | 'png' | null>(null);
@@ -227,7 +227,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
       routeKind === 'invoice'
         ? 'Invoice Unavailable'
         : routeKind === 'notice'
-          ? 'Notice Unavailable'
+          ? 'Note Unavailable'
           : 'Quotation Unavailable'
     );
 
@@ -288,14 +288,14 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           routeKind === 'invoice'
             ? 'Invoice Unavailable'
             : routeKind === 'notice'
-              ? 'Notice Unavailable'
+              ? 'Note Unavailable'
               : 'Quotation Unavailable'
         );
         setError(
           routeKind === 'invoice'
             ? 'Unable to load this verified invoice right now. Please refresh or retry.'
             : routeKind === 'notice'
-              ? 'Unable to load this verified notice right now. Please refresh or retry.'
+              ? 'Unable to load this verified note right now. Please refresh or retry.'
               : 'Unable to load this verified quotation right now. Please refresh or retry.'
         );
       })
@@ -435,7 +435,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           (routeKind === 'invoice'
             ? 'Wings-Invoice'
             : routeKind === 'notice'
-              ? 'Wings-Notice'
+              ? 'Wings-Note'
               : 'Wings-Quotation'),
         {
           format,
@@ -568,14 +568,14 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
               {routeKind === 'invoice'
                 ? 'Verifying Live Invoice'
                 : routeKind === 'notice'
-                  ? 'Verifying Live Notice'
+                  ? 'Verifying Live Note'
                   : 'Verifying Live Quotation'}
             </h1>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
               {routeKind === 'invoice'
                 ? 'Retrieving authenticated A4 invoice record…'
                 : routeKind === 'notice'
-                  ? 'Retrieving authenticated A4 notice record…'
+                  ? 'Retrieving authenticated A4 note record…'
                   : 'Retrieving authenticated A4 quotation record…'}
             </p>
           </div>
@@ -605,7 +605,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
               (routeKind === 'invoice'
                 ? 'This official invoice is no longer available or has been removed.'
                 : routeKind === 'notice'
-                  ? 'This official notice is no longer available or has been removed.'
+                  ? 'This official note is no longer available or has been removed.'
                   : 'This quotation is no longer available or has been removed.')}
           </p>
         </div>
@@ -688,7 +688,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
 
   const cleanWhatsAppDigits = (cfg.contactWhatsApp || cfg.contactPhone || '').replace(/[^0-9]/g, '');
   const buildClientResponseText = (mode: 'approve' | 'revision') => {
-    const docWord = isInvoiceMode ? 'Invoice' : isNoteMode ? 'Notice' : 'Quotation';
+    const docWord = isInvoiceMode ? 'Invoice' : isNoteMode ? 'Note' : 'Quotation';
     const header =
       mode === 'approve'
         ? isInvoiceMode
@@ -1309,7 +1309,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                             {isInvoiceMode
                               ? `Confirm settlement or inquire about Invoice #${simulatedQuote.quoteNumber}`
                               : isNoteMode
-                                ? `Acknowledge or inquire about Notice #${simulatedQuote.quoteNumber}`
+                                ? `Acknowledge or inquire about Note #${simulatedQuote.quoteNumber}`
                                 : activeClientApproval?.approved
                                   ? `Quotation #${simulatedQuote.quoteNumber} has been digitally signed`
                                   : `Ready to proceed with Quote #${simulatedQuote.quoteNumber}?`}
@@ -1371,7 +1371,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                           {cleanWhatsAppDigits && (
                             <a
                               href={`https://wa.me/${cleanWhatsAppDigits}?text=${encodeURIComponent(
-                                `Hello ${simulatedQuote.payload.companyName || 'Sales Team'}, regarding ${isInvoiceMode ? 'Invoice' : isNoteMode ? 'Official Notice' : 'Quotation'} #${simulatedQuote.quoteNumber} (${publicUrl}).`
+                                `Hello ${simulatedQuote.payload.companyName || 'Sales Team'}, regarding ${isInvoiceMode ? 'Invoice' : isNoteMode ? 'Official Note' : 'Quotation'} #${simulatedQuote.quoteNumber} (${publicUrl}).`
                               )}`}
                               target="_blank"
                               rel="noreferrer"
@@ -1419,7 +1419,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                                 isNoteMode
                                   ? clientActionMode === 'approve'
                                     ? 'Optional acknowledgment comment…'
-                                    : 'Type your question regarding this official notice…'
+                                    : 'Type your question regarding this official note…'
                                   : clientActionMode === 'approve'
                                     ? 'Delivery date preference or dispatch note…'
                                     : 'Describe requested changes (quantity, specs, lead time)…'
@@ -1458,8 +1458,8 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                                 cfg.contactEmail || simulatedQuote.payload.companyEmail || ''
                               )}?subject=${encodeURIComponent(
                                 clientActionMode === 'approve'
-                                  ? `${isInvoiceMode ? 'Payment Confirmation — Invoice' : isNoteMode ? 'Acknowledgment — Notice' : 'Order Approval — Quotation'} #${simulatedQuote.quoteNumber}`
-                                  : `Inquiry / Revision Request — ${isInvoiceMode ? 'Invoice' : isNoteMode ? 'Notice' : 'Quotation'} #${simulatedQuote.quoteNumber}`
+                                  ? `${isInvoiceMode ? 'Payment Confirmation — Invoice' : isNoteMode ? 'Acknowledgment — Note' : 'Order Approval — Quotation'} #${simulatedQuote.quoteNumber}`
+                                  : `Inquiry / Revision Request — ${isInvoiceMode ? 'Invoice' : isNoteMode ? 'Note' : 'Quotation'} #${simulatedQuote.quoteNumber}`
                               )}&body=${encodeURIComponent(buildClientResponseText(clientActionMode))}`}
                               className={`liquid-btn-ghost px-4 py-2 ${btnRadius} text-xs font-semibold inline-flex items-center gap-1.5`}
                             >
@@ -1514,7 +1514,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                               </>
                             ) : isNoteMode ? (
                               <>
-                                Read-only official notice · Issued{' '}
+                                Read-only official note · Issued{' '}
                                 <span className="font-mono-num font-semibold">
                                   {simulatedQuote.payload.issueDate}
                                 </span>
@@ -1756,11 +1756,11 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                       {isInvoiceMode
                         ? 'Live AI Invoice Concierge'
                         : isNoteMode
-                          ? 'Live AI Notice Assistant'
+                          ? 'Live AI Note Assistant'
                           : 'Live AI Quote Concierge'}
                     </h2>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Grounded strictly on {isInvoiceMode ? 'Invoice' : isNoteMode ? 'Notice' : 'Quote'} #
+                      Grounded strictly on {isInvoiceMode ? 'Invoice' : isNoteMode ? 'Note' : 'Quote'} #
                       {simulatedQuote.quoteNumber}
                     </p>
                   </div>

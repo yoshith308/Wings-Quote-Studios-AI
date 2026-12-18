@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   formatItemQtyUnitDisplay,
+  isDefaultQuotationFooterDisclaimer,
   resolveDefaultStatusRibbonText,
+  resolveDocumentDisplayTitle,
+  resolveDocumentFooterDisclaimer,
   resolveItemVisibility,
   resolveNoticeTypographyClasses,
   resolveTextAlignmentClass,
@@ -77,14 +80,106 @@ test('shouldShowHeaderCurrency hides currency in Notice mode when prices are dis
 test('resolveDefaultStatusRibbonText adapts per workspace and respects custom text', () => {
   assert.equal(resolveDefaultStatusRibbonText('quotation'), 'OFFICIAL QUOTE');
   assert.equal(resolveDefaultStatusRibbonText('invoice'), 'TAX INVOICE');
-  assert.equal(resolveDefaultStatusRibbonText('note'), 'OFFICIAL NOTICE');
+  assert.equal(resolveDefaultStatusRibbonText('note'), 'OFFICIAL NOTE');
+  assert.equal(resolveDefaultStatusRibbonText('note', 'OFFICIAL NOTICE'), 'OFFICIAL NOTE');
   assert.equal(resolveDefaultStatusRibbonText('note', 'URGENT MEMO'), 'URGENT MEMO');
 });
 
+test('resolveDocumentFooterDisclaimer suppresses Quotation validity disclaimer on Notes while preserving explicit custom Note footers and Quotation/Invoice fallbacks', () => {
+  const defaultQuoteFooter =
+    'This quotation is valid for 30 days from issue date. Goods remain property of Wings Enterprises until full settlement.';
+
+  assert.equal(isDefaultQuotationFooterDisclaimer(defaultQuoteFooter), true);
+  assert.equal(isDefaultQuotationFooterDisclaimer('Confidential internal distribution.'), false);
+
+  // Note mode never falls back to global Quotation preset or custom branding footers
+  assert.equal(
+    resolveDocumentFooterDisclaimer({
+      mode: 'note',
+      showFooterDisclaimer: true,
+      payloadFooterDisclaimer: '',
+      presetFooterDisclaimer: defaultQuoteFooter,
+      customFooterText: 'Global Wings Quote Footer',
+    }),
+    ''
+  );
+
+  // Note mode suppresses legacy default quotation validity disclaimer even if saved on payload
+  assert.equal(
+    resolveDocumentFooterDisclaimer({
+      mode: 'note',
+      showFooterDisclaimer: true,
+      payloadFooterDisclaimer: defaultQuoteFooter,
+      presetFooterDisclaimer: defaultQuoteFooter,
+      customFooterText: 'Global Wings Quote Footer',
+    }),
+    ''
+  );
+
+  // Note mode renders explicit custom Note footer disclaimer
+  assert.equal(
+    resolveDocumentFooterDisclaimer({
+      mode: 'note',
+      showFooterDisclaimer: true,
+      payloadFooterDisclaimer: 'Please acknowledge receipt to dispatch@wingsenterprises.lk.',
+      presetFooterDisclaimer: defaultQuoteFooter,
+      customFooterText: 'Global Wings Quote Footer',
+    }),
+    'Please acknowledge receipt to dispatch@wingsenterprises.lk.'
+  );
+
+  // Quotation and Invoice modes preserve normal fallback chain
+  assert.equal(
+    resolveDocumentFooterDisclaimer({
+      mode: 'quotation',
+      showFooterDisclaimer: true,
+      payloadFooterDisclaimer: '',
+      presetFooterDisclaimer: defaultQuoteFooter,
+      customFooterText: 'Custom branding footer',
+    }),
+    defaultQuoteFooter
+  );
+  assert.equal(
+    resolveDocumentFooterDisclaimer({
+      mode: 'invoice',
+      showFooterDisclaimer: true,
+      payloadFooterDisclaimer: '',
+      presetFooterDisclaimer: '',
+      customFooterText: 'Wire transfer invoice footer',
+    }),
+    'Wire transfer invoice footer'
+  );
+  assert.equal(
+    resolveDocumentFooterDisclaimer({
+      mode: 'quotation',
+      showFooterDisclaimer: false,
+      payloadFooterDisclaimer: defaultQuoteFooter,
+    }),
+    ''
+  );
+});
+
+test('resolveDocumentDisplayTitle upgrades legacy OFFICIAL NOTICE to OFFICIAL NOTE while preserving custom Note titles', () => {
+  assert.equal(resolveDocumentDisplayTitle('note', ''), 'OFFICIAL NOTE');
+  assert.equal(resolveDocumentDisplayTitle('note', 'OFFICIAL NOTICE'), 'OFFICIAL NOTE');
+  assert.equal(resolveDocumentDisplayTitle('note', 'official notice'), 'OFFICIAL NOTE');
+  assert.equal(resolveDocumentDisplayTitle('note', 'DISPATCH NOTE'), 'DISPATCH NOTE');
+  assert.equal(resolveDocumentDisplayTitle('quotation', '', 'COMMERCIAL QUOTE'), 'COMMERCIAL QUOTE');
+  assert.equal(resolveDocumentDisplayTitle('invoice', ''), 'INVOICE');
+});
+
 test('resolveNoticeTypographyClasses & resolveTextAlignmentClass map cleanly', () => {
+  const comfortable = resolveNoticeTypographyClasses('comfortable', 'balanced');
+  assert.equal(comfortable.lineHeightClass, 'leading-[1.58]');
+  assert.equal(comfortable.paragraphGapClass, 'space-y-2.5');
+
+  const compact = resolveNoticeTypographyClasses('compact', 'compact');
+  assert.equal(compact.lineHeightClass, 'leading-[1.45]');
+  assert.equal(compact.paragraphGapClass, 'space-y-2');
+
   const relaxed = resolveNoticeTypographyClasses('relaxed', 'executive');
-  assert.equal(relaxed.lineHeightClass, 'leading-[1.92]');
-  assert.equal(relaxed.paragraphGapClass, 'space-y-4.5');
+  assert.equal(relaxed.lineHeightClass, 'leading-[1.82]');
+  assert.equal(relaxed.paragraphGapClass, 'space-y-3.5');
   assert.equal(relaxed.itemRowPadClass, 'px-4 py-3.5');
 
   assert.equal(resolveTextAlignmentClass('center'), 'text-center');

@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  Check,
   Columns3,
   FileSpreadsheet,
+  Image as ImageIcon,
   LayoutGrid,
   LayoutList,
   Receipt,
@@ -9,7 +11,11 @@ import {
   Stamp,
   ScrollText,
 } from 'lucide-react';
-import type { DocumentMode, PresetLayoutConfig } from '../types';
+import type { DocumentMode, PresetLayoutConfig, ProductThumbnailSize } from '../types';
+import {
+  normalizeProductThumbnailSize,
+  PRODUCT_THUMBNAIL_SIZE_OPTIONS,
+} from '../utils/documentSettings';
 import {
   WORKSPACE_QUICK_PRESETS,
   resolveItemVisibility,
@@ -25,11 +31,13 @@ interface WorkspaceCustomizationPanelProps {
   mergedConfig: PresetLayoutConfig;
   isDarkTheme: boolean;
   onUpdateOverride: (patch: Partial<PresetLayoutConfig>, label: string) => void;
+  defaultThumbnailSize?: ProductThumbnailSize;
+  onSetDefaultThumbnailSize?: (size: ProductThumbnailSize) => Promise<void> | void;
 }
 
 const NOTICE_CATEGORY_SUGGESTIONS = [
   '',
-  'OFFICIAL NOTICE',
+  'OFFICIAL NOTE',
   'PRICE REVISION',
   'DISPATCH UPDATE',
   'URGENT ADVISORY',
@@ -79,13 +87,19 @@ export const WorkspaceCustomizationPanel: React.FC<WorkspaceCustomizationPanelPr
   mergedConfig,
   isDarkTheme,
   onUpdateOverride,
+  defaultThumbnailSize = 'md',
+  onSetDefaultThumbnailSize,
 }) => {
+  const [savingDefaultThumb, setSavingDefaultThumb] = useState(false);
   const itemVis = resolveItemVisibility(mergedConfig, mode);
   const quickPresets = WORKSPACE_QUICK_PRESETS[mode];
+  const currentThumbSize = normalizeProductThumbnailSize(mergedConfig.productThumbnailSize);
+  const savedDefaultThumbSize = normalizeProductThumbnailSize(defaultThumbnailSize);
+  const isCurrentThumbDefault = currentThumbSize === savedDefaultThumbSize;
 
   const modeTitle =
     mode === 'note'
-      ? 'Notice Studio Customizations'
+      ? 'Note Studio Customizations'
       : mode === 'invoice'
         ? 'Invoice Studio Customizations'
         : 'Quotation Studio Customizations';
@@ -153,7 +167,7 @@ export const WorkspaceCustomizationPanel: React.FC<WorkspaceCustomizationPanelPr
           <div className="flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
             <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-              1-Click {mode === 'note' ? 'Notice' : mode === 'invoice' ? 'Invoice' : 'Quote'} Layouts
+              1-Click {mode === 'note' ? 'Note' : mode === 'invoice' ? 'Invoice' : 'Quote'} Layouts
             </p>
           </div>
           <InfoTooltip
@@ -210,7 +224,7 @@ export const WorkspaceCustomizationPanel: React.FC<WorkspaceCustomizationPanelPr
         </div>
         <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
           Enable or disable Price, Qty, Unit, Line Total, Description, SKU, and Thumbnails on your{' '}
-          {mode === 'note' ? 'Notice' : mode === 'invoice' ? 'Invoice' : 'Quotation'}.
+          {mode === 'note' ? 'Note' : mode === 'invoice' ? 'Invoice' : 'Quotation'}.
         </p>
 
         <div className="grid grid-cols-2 gap-1.5">
@@ -228,6 +242,96 @@ export const WorkspaceCustomizationPanel: React.FC<WorkspaceCustomizationPanelPr
               />
             </div>
           ))}
+        </div>
+
+        {/* Item Image / Thumbnail Size Selector + 1-Click Persistent Default */}
+        <div
+          data-testid="item-thumbnail-size-control"
+          className="pt-2.5 mt-1 border-t border-slate-900/10 dark:border-sky-200/15 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <ImageIcon className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                Item Image Size
+              </span>
+            </div>
+            {onSetDefaultThumbnailSize && (
+              <button
+                type="button"
+                data-testid="set-default-thumbnail-size-btn"
+                disabled={isCurrentThumbDefault || savingDefaultThumb}
+                onClick={async () => {
+                  if (isCurrentThumbDefault || savingDefaultThumb) return;
+                  setSavingDefaultThumb(true);
+                  try {
+                    await onSetDefaultThumbnailSize(currentThumbSize);
+                  } finally {
+                    setSavingDefaultThumb(false);
+                  }
+                }}
+                title={
+                  isCurrentThumbDefault
+                    ? 'Current image size is saved as your global default across Quotes, Invoices & Notes'
+                    : 'Save this image size as your persistent default for all future Quotes, Invoices & Notes'
+                }
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold border transition-colors ${
+                  isCurrentThumbDefault
+                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 cursor-default'
+                    : 'bg-sky-500/12 hover:bg-sky-500/20 text-sky-800 dark:text-sky-200 border-sky-500/30 cursor-pointer'
+                }`}
+              >
+                {isCurrentThumbDefault ? (
+                  <>
+                    <Check className="w-3 h-3" />
+                    <span>Default</span>
+                  </>
+                ) : (
+                  <span>{savingDefaultThumb ? 'Saving…' : 'Set as Default'}</span>
+                )}
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-4 gap-1.5">
+            {PRODUCT_THUMBNAIL_SIZE_OPTIONS.map((opt) => {
+              const active = currentThumbSize === opt.size;
+              return (
+                <button
+                  key={opt.size}
+                  type="button"
+                  data-testid={`item-thumb-size-${opt.size}`}
+                  title={`${opt.label} (${opt.description})`}
+                  onClick={() =>
+                    onUpdateOverride(
+                      { productThumbnailSize: opt.size },
+                      `Item image size: ${opt.label} (${opt.px}px)`
+                    )
+                  }
+                  className={`px-2 py-1.5 rounded-xl border text-center transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
+                      : 'bg-white/60 dark:bg-slate-950/45 text-slate-700 dark:text-slate-200 border-slate-900/10 dark:border-sky-200/15 hover:border-sky-500/40'
+                  }`}
+                >
+                  <span className="block text-[11px] font-bold leading-tight">
+                    {opt.shortLabel}
+                  </span>
+                  <span
+                    className={`block text-[9px] font-mono-num leading-tight mt-0.5 ${
+                      active ? 'text-sky-100' : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {opt.px}px
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {!itemVis.showProductThumbnails && (
+            <p className="text-[10px] text-slate-500 dark:text-slate-400">
+              Enable <span className="font-semibold">Thumbnails</span> above to display item photos on this document.
+            </p>
+          )}
         </div>
       </div>
 
@@ -249,17 +353,17 @@ export const WorkspaceCustomizationPanel: React.FC<WorkspaceCustomizationPanelPr
 
         {mode === 'note' && (
           <div className="space-y-3">
-            {/* Notice Items Presentation: Cards vs Structured Table */}
+            {/* Note Items Presentation: Cards vs Structured Table */}
             <div>
               <span className="block text-[10.5px] font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-                Notice Items Display Mode
+                Note Items Display Mode
               </span>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
                   data-testid="notice-items-layout-cards"
                   onClick={() =>
-                    onUpdateOverride({ noticeItemsLayout: 'cards' }, 'Notice items card layout')
+                    onUpdateOverride({ noticeItemsLayout: 'cards' }, 'Note items card layout')
                   }
                   className={`px-2.5 py-2 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1.5 border transition-colors cursor-pointer ${
                     currentNoticeLayout === 'cards'
@@ -274,7 +378,7 @@ export const WorkspaceCustomizationPanel: React.FC<WorkspaceCustomizationPanelPr
                   type="button"
                   data-testid="notice-items-layout-table"
                   onClick={() =>
-                    onUpdateOverride({ noticeItemsLayout: 'table' }, 'Notice items table layout')
+                    onUpdateOverride({ noticeItemsLayout: 'table' }, 'Note items table layout')
                   }
                   className={`px-2.5 py-2 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1.5 border transition-colors cursor-pointer ${
                     currentNoticeLayout === 'table'
@@ -321,13 +425,13 @@ export const WorkspaceCustomizationPanel: React.FC<WorkspaceCustomizationPanelPr
               </div>
             </div>
 
-            {/* Notice Category / Priority Stamp */}
+            {/* Note Category / Priority Stamp */}
             <div className="space-y-1.5">
               <label
                 htmlFor="notice-category-badge-input"
                 className="block text-[10.5px] font-medium text-slate-600 dark:text-slate-300"
               >
-                Notice Category / Priority Stamp
+                Note Category / Priority Stamp
               </label>
               <input
                 id="notice-category-badge-input"
@@ -335,7 +439,7 @@ export const WorkspaceCustomizationPanel: React.FC<WorkspaceCustomizationPanelPr
                 type="text"
                 value={mergedConfig.noticeCategoryBadge || ''}
                 onChange={(e) =>
-                  onUpdateOverride({ noticeCategoryBadge: e.target.value }, 'Notice category stamp')
+                  onUpdateOverride({ noticeCategoryBadge: e.target.value }, 'Note category stamp')
                 }
                 placeholder="e.g. PRICE REVISION, URGENT ADVISORY, DISPATCH"
                 className="liquid-input w-full px-3 py-1.5 rounded-xl text-xs"
@@ -349,7 +453,7 @@ export const WorkspaceCustomizationPanel: React.FC<WorkspaceCustomizationPanelPr
                     onClick={() =>
                       onUpdateOverride(
                         { noticeCategoryBadge: tag },
-                        tag ? `Set stamp: ${tag}` : 'Cleared notice stamp'
+                        tag ? `Set stamp: ${tag}` : 'Cleared note stamp'
                       )
                     }
                     className={`px-2 py-0.5 rounded-md text-[9.5px] font-semibold border transition-colors cursor-pointer ${
@@ -367,7 +471,7 @@ export const WorkspaceCustomizationPanel: React.FC<WorkspaceCustomizationPanelPr
             {/* Body Line Spacing */}
             <div>
               <span className="block text-[10.5px] font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-                Notice Body Line Spacing
+                Note Body Line Spacing
               </span>
               <div className="grid grid-cols-3 gap-1.5">
                 {(

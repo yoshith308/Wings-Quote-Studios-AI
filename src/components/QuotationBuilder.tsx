@@ -157,7 +157,10 @@ import { QuotationPreviewA4, type DraggableCanvasElement } from './QuotationPrev
 import { QrLogoStylePicker } from './QrLogoStylePicker';
 import { VoiceMemoModal } from './VoiceMemoModal';
 import { WorkspaceCustomizationPanel } from './WorkspaceCustomizationPanel';
-import { resolveDefaultStatusRibbonText } from '../utils/workspaceCustomization';
+import {
+  isDefaultQuotationFooterDisclaimer,
+  resolveDefaultStatusRibbonText,
+} from '../utils/workspaceCustomization';
 import {
   appendTranscriptToText,
   countVoiceMemos,
@@ -278,6 +281,7 @@ interface QuotationBuilderProps {
   densityMode?: DensityMode;
   onChangeDensityMode?: (mode: DensityMode) => void;
   onOpenSettings?: () => void;
+  onSaveDocumentDefaults?: (next: import('../types').GlobalDocumentDefaults) => Promise<void>;
   onConvertDocument?: (quote: Quotation, target: DocumentConversionTarget) => Promise<void>;
   externalModalTrigger?: 'export' | 'qr' | null;
   onClearModalTrigger?: () => void;
@@ -367,6 +371,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   densityMode = 'comfortable',
   onChangeDensityMode,
   onOpenSettings,
+  onSaveDocumentDefaults,
   onConvertDocument,
   externalModalTrigger,
   onClearModalTrigger,
@@ -937,12 +942,12 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
       isInvoiceWorkspace
         ? 'Invoice Item Added'
         : isNoticeWorkspace
-          ? 'Notice Item Added'
+          ? 'Note Item Added'
           : 'Custom Row Added',
       isInvoiceWorkspace
         ? 'Added item to Invoice Workspace'
         : isNoticeWorkspace
-          ? 'Added item to Notice Workspace'
+          ? 'Added item to Note Workspace'
           : 'Added blank custom quotation item'
     );
   };
@@ -1005,7 +1010,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
         isInvoiceWorkspace
           ? 'Saved Invoice & synced Live QR'
           : isNoticeWorkspace
-            ? 'Saved Notice & synced Live QR'
+            ? 'Saved Note & synced Live QR'
             : 'Saved to Saved Quotations'
       );
       setTimeout(() => setSaveMessage(null), 3200);
@@ -1167,7 +1172,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
           : currentTitle
         : nextMode === 'note'
           ? isGenericDocTitle
-            ? 'OFFICIAL NOTICE'
+            ? 'OFFICIAL NOTE'
             : currentTitle
           : isGenericDocTitle
             ? 'QUOTATION'
@@ -1278,7 +1283,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
         nextMode === 'invoice'
           ? `Switched to Invoice Workspace (${ensuredInvoiceNumber}, VAT off by default)`
           : nextMode === 'note'
-            ? `Switched to Notice Workspace (${ensuredNoticeNumber})`
+            ? `Switched to Note Workspace (${ensuredNoticeNumber})`
             : `Switched back to Quotation Workspace (${ensuredQuoteNumber})`
       );
     });
@@ -1346,7 +1351,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
           ...exportOpts,
           paperSize: exportOpts.paperSize || 'a4',
           metadata: {
-            title: `${quotation.payload.title || (isNoticeWorkspace ? 'Notice' : 'Quotation')} ${quotation.quoteNumber}`,
+            title: `${quotation.payload.title || (isNoticeWorkspace ? 'Note' : 'Quotation')} ${quotation.quoteNumber}`,
             author: quotation.payload.companyName || profile.companyName,
             subject: `Prepared for ${quotation.payload.customerName || 'Client'}`,
             keywords: `${quotation.quoteNumber}, ${quotation.currency}, Wings Quote Studio`,
@@ -1414,7 +1419,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
           highResScale: 2,
           showPageNumbers: false,
           metadata: {
-            title: `${quotation.payload.title || (isNoticeWorkspace ? 'Notice' : 'Quotation')} ${quotation.quoteNumber}`,
+            title: `${quotation.payload.title || (isNoticeWorkspace ? 'Note' : 'Quotation')} ${quotation.quoteNumber}`,
             author: quotation.payload.companyName || profile.companyName,
             subject: `Prepared for ${quotation.payload.customerName || 'Client'}`,
             keywords: `${quotation.quoteNumber}, ${quotation.currency}, Wings Quote Studio`,
@@ -1742,7 +1747,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 {isInvoiceWorkspace
                   ? 'Invoice Workspace'
                   : isNoticeWorkspace
-                    ? 'Notice Workspace'
+                    ? 'Note Workspace'
                     : 'Active Quotation'}{' '}
                 · {quotation.status}
               </p>
@@ -1766,7 +1771,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               </div>
             </div>
 
-            {/* Dedicated 3-Way Workspace Mode Switcher: Quotation / Invoice Workspace / Notice Workspace */}
+            {/* Dedicated 3-Way Workspace Mode Switcher: Quotation / Invoice Workspace / Note Workspace */}
             <div className="flex items-center gap-1.5 pl-3 border-l border-slate-900/10 dark:border-sky-200/15">
               <div
                 data-testid="workspace-mode-switch"
@@ -1776,7 +1781,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   [
                     ['quotation', 'Quotation'],
                     ['invoice', 'Invoice Workspace'],
-                    ['note', 'Notice Workspace'],
+                    ['note', 'Note Workspace'],
                   ] as const
                 ).map(([modeId, modeLabel]) => {
                   const active = activeDocumentMode === modeId;
@@ -1806,7 +1811,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               </div>
               <InfoTooltip
                 title="Dedicated Workspaces"
-                content="Switch non-destructively between Quotation, Invoice Workspace (auto-generated Invoice # & PO #, VAT off by default, bank & payment terms, isolated ?invoice= QR links), and Notice Workspace (?notice= QR links)."
+                content="Switch non-destructively between Quotation, Invoice Workspace (auto-generated Invoice # & PO #, VAT off by default, bank & payment terms, isolated ?invoice= QR links), and Note Workspace (?notice= QR links)."
                 isDark={isDarkTheme}
                 testId="info-workspace-mode"
               />
@@ -1911,7 +1916,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 {isInvoiceWorkspace
                   ? 'Live Invoice QR'
                   : isNoticeWorkspace
-                    ? 'Live Notice QR'
+                    ? 'Live Note QR'
                     : 'Live QR Link'}
               </span>
             </button>
@@ -2076,7 +2081,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   : isInvoiceWorkspace
                     ? 'Save Invoice'
                     : isNoticeWorkspace
-                      ? 'Save Notice'
+                      ? 'Save Note'
                       : 'Save Quotation'}
               </span>
             </button>
@@ -2279,7 +2284,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   isInvoiceWorkspace
                     ? 'Invoice Studio Controls'
                     : isNoticeWorkspace
-                      ? 'Notice Studio Controls'
+                      ? 'Note Studio Controls'
                       : 'Quotation Studio Controls'
                 }
               >
@@ -2455,16 +2460,16 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   </form>
                 )}
 
-                {/* Document Metadata — Cleanly Tailored to Notice Workspace vs Quotation Mode */}
+                {/* Document Metadata — Cleanly Tailored to Note Workspace vs Quotation Mode */}
                 {isNoticeWorkspace ? (
                   <div data-testid="notice-workspace-fields" className="space-y-3.5">
                     <div className="p-3 rounded-2xl bg-sky-500/8 border border-sky-400/25 flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold text-sky-900 dark:text-sky-200">
-                        Standalone Notice Workspace Active
+                        Standalone Note Workspace Active
                       </span>
                       <InfoTooltip
-                        title="Dedicated Notice Workspace"
-                        content="Quotation-only fields (PO#, Lead Time, Warranty, Packing, VAT) are hidden automatically. Extended multi-paragraph notices auto-paginate cleanly across A4 pages, and QR links route to ?notice=."
+                        title="Dedicated Note Workspace"
+                        content="Quotation-only fields (PO#, Lead Time, Warranty, Packing, VAT) are hidden automatically. Extended multi-paragraph notes auto-paginate cleanly across A4 pages, and QR links route to ?notice=."
                         isDark={isDarkTheme}
                         testId="info-notice-workspace"
                       />
@@ -2473,25 +2478,29 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                          Notice Title
+                          Note Title
                         </label>
                         <input
                           type="text"
-                          value={quotation.payload.title}
+                          value={
+                            quotation.payload.title?.trim().toUpperCase() === 'OFFICIAL NOTICE'
+                              ? 'OFFICIAL NOTE'
+                              : quotation.payload.title
+                          }
                           onChange={(e) => updatePayload({ title: e.target.value })}
-                          placeholder="OFFICIAL NOTICE"
+                          placeholder="OFFICIAL NOTE"
                           className="liquid-input w-full px-3 py-2 rounded-full text-sm"
                         />
                       </div>
                       <div>
                         <div className="flex items-center justify-between mb-1">
                           <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                            Notice Reference #
+                            Note Reference #
                           </label>
                           <button
                             type="button"
                             data-testid="notice-regen-number-btn"
-                            title="Auto-generate next Notice Number using configured pattern"
+                            title="Auto-generate next Note Number using configured pattern"
                             onClick={() => {
                               const nextNum = generateConfiguredDocumentNumber(
                                 'note',
@@ -2529,17 +2538,17 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     <div>
                       <div className="flex items-center gap-1.5 mb-1">
                         <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                          Notice Issue Date
+                          Note Issue Date
                         </label>
                         <InfoTooltip
                           title="Quick Glance Calendar"
-                          content="Select the official notice date with quick month navigation, time chip, and instant Reset."
+                          content="Select the official note date with quick month navigation, time chip, and instant Reset."
                           isDark={isDarkTheme}
                           testId="info-notice-date"
                         />
                       </div>
                       <LiquidQuickGlanceDatePicker
-                        label="Notice Issue Date"
+                        label="Note Issue Date"
                         value={quotation.payload.issueDate}
                         onChange={(nextIso) => updatePayload({ issueDate: nextIso })}
                         isDark={isDarkTheme}
@@ -2549,7 +2558,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
 
                     <div>
                       <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        Notice Subject / Headline
+                        Note Subject / Headline
                       </label>
                       <input
                         type="text"
@@ -2577,11 +2586,11 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                          Notice Message Body (Auto-Paginates on A4)
+                          Note Message Body (Auto-Paginates on A4)
                         </label>
                         <InfoTooltip
                           title="Multi-Page Auto-Pagination"
-                          content="Extended paragraphs automatically flow across discrete A4 sheets with reserved space for featured Notice Items, signature, and bottom border."
+                          content="Extended paragraphs automatically flow across discrete A4 sheets with reserved space for featured Note Items, signature, and bottom border."
                           isDark={isDarkTheme}
                           testId="info-notice-body"
                         />
@@ -3607,10 +3616,10 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         <span className="text-xs font-semibold text-sky-900 dark:text-sky-200">
                           {isInvoiceWorkspace
                             ? 'Photorealistic Industrial Gloves (1-Click Add)'
-                            : 'Photorealistic Notice Product Cards'}
+                            : 'Photorealistic Note Product Cards'}
                         </span>
                         <InfoTooltip
-                          title={isInvoiceWorkspace ? 'Invoice Product Gallery' : 'Notice Featured Items'}
+                          title={isInvoiceWorkspace ? 'Invoice Product Gallery' : 'Note Featured Items'}
                           content="Add photorealistic industrial glove items with specifications, unit counts, and unit prices directly onto the A4 sheet."
                           isDark={isDarkTheme}
                           testId="info-notice-items"
@@ -3661,7 +3670,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         {isInvoiceWorkspace
                           ? 'Custom Invoice Item'
                           : isNoticeWorkspace
-                            ? 'Custom Notice Item'
+                            ? 'Custom Note Item'
                             : 'Custom Row'}
                       </span>
                     </button>
@@ -3675,7 +3684,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   />
                   {activeCatalogItems.length === 0 ? (
                     <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
-                      No catalog items found. Add products in the Catalog tab or click “{isNoticeWorkspace ? 'Custom Notice Item' : 'Custom Row'}”.
+                      No catalog items found. Add products in the Catalog tab or click “{isNoticeWorkspace ? 'Custom Note Item' : 'Custom Row'}”.
                     </p>
                   ) : (
                     <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
@@ -3754,7 +3763,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   {quotation.payload.lineItems.length === 0 ? (
                     <p className="text-xs text-center text-slate-500 dark:text-slate-400 py-6">
                       {isNoticeWorkspace
-                        ? 'No product items attached to this notice yet.'
+                        ? 'No product items attached to this note yet.'
                         : 'Your quotation has no line items yet.'}
                     </p>
                   ) : (
@@ -3778,7 +3787,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                               />
                             )}
                             <span className="text-[11px] font-mono-num font-semibold text-sky-700 dark:text-sky-300 truncate">
-                              {isNoticeWorkspace ? `Notice Item #${idx + 1}` : `Item #${idx + 1}`}
+                              {isNoticeWorkspace ? `Note Item #${idx + 1}` : `Item #${idx + 1}`}
                             </span>
                             {itemMemoCount > 0 && (
                               <button
@@ -4035,6 +4044,20 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   mergedConfig={mergedConfig}
                   isDarkTheme={isDarkTheme}
                   onUpdateOverride={updateOverride}
+                  defaultThumbnailSize={globalDefaults.layoutStyling.productThumbnailSize || 'md'}
+                  onSetDefaultThumbnailSize={
+                    onSaveDocumentDefaults
+                      ? async (size) => {
+                          await onSaveDocumentDefaults({
+                            ...globalDefaults,
+                            layoutStyling: {
+                              ...globalDefaults.layoutStyling,
+                              productThumbnailSize: size,
+                            },
+                          });
+                        }
+                      : undefined
+                  }
                 />
 
                 {/* Visibility Toggles (Fluid Liquid Glass Toggle Switches with Contextual 'i' Info Icons) */}
@@ -4066,7 +4089,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         ['showOfficialSeal', 'Official Company Stamp / Seal', 'Overlays your company stamp near the signature area.'],
                         ['showBankDetails', 'Bank & Wire Transfer Details', 'Displays corporate wire transfer and SWIFT instructions.'],
                         ['showStatusRibbon', 'Top-Right Status Stamp Ribbon', 'Adds a formal status badge in the top-right corner of Page 1.'],
-                        ['showQrCodeFooter', isInvoiceWorkspace ? 'Embed Live Invoice QR Code' : isNoticeWorkspace ? 'Embed Live Notice QR Code' : 'Embed Live Verification QR Code', isInvoiceWorkspace ? 'Embeds a scannable QR code linking directly to this live ?invoice= verification page.' : isNoticeWorkspace ? 'Embeds a scannable QR code linking directly to this live ?notice= verification page.' : 'Embeds a scannable QR code linking directly to this live ?quote= verification page.'],
+                        ['showQrCodeFooter', isInvoiceWorkspace ? 'Embed Live Invoice QR Code' : isNoticeWorkspace ? 'Embed Live Note QR Code' : 'Embed Live Verification QR Code', isInvoiceWorkspace ? 'Embeds a scannable QR code linking directly to this live ?invoice= verification page.' : isNoticeWorkspace ? 'Embeds a scannable QR code linking directly to this live ?notice= verification page.' : 'Embeds a scannable QR code linking directly to this live ?quote= verification page.'],
                         ['emptyLetterheadMode', 'Empty Letterhead Overlay Mode', 'Places content cleanly over a scanned blank company letterhead image.'],
                       ] as const
                     )
@@ -4138,7 +4161,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       }
                       placeholder={
                         isNoticeWorkspace
-                          ? 'e.g. OFFICIAL NOTICE · URGENT · CIRCULAR'
+                          ? 'e.g. OFFICIAL NOTE · URGENT · CIRCULAR'
                           : isInvoiceWorkspace
                             ? 'e.g. TAX INVOICE · ORIGINAL · COPY'
                             : 'e.g. OFFICIAL QUOTE · CONFIDENTIAL · REVISED'
@@ -4353,7 +4376,9 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                             updatePayload(
                               {
                                 presetOverrides: nextOverrides,
-                                footerDisclaimer: globalDefaults.layoutStyling.footerDisclaimer,
+                                footerDisclaimer: isNoticeWorkspace
+                                  ? ''
+                                  : globalDefaults.layoutStyling.footerDisclaimer,
                               },
                               'Reset Layout Override',
                               'Restored global layout, typography & colors from Settings'
@@ -4646,9 +4671,19 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     </label>
                     <textarea
                       rows={2}
-                      value={quotation.payload.footerDisclaimer || mergedConfig.footerDisclaimer || ''}
+                      value={
+                        isNoticeWorkspace
+                          ? isDefaultQuotationFooterDisclaimer(quotation.payload.footerDisclaimer)
+                            ? ''
+                            : quotation.payload.footerDisclaimer || ''
+                          : quotation.payload.footerDisclaimer || mergedConfig.footerDisclaimer || ''
+                      }
                       onChange={(e) => updatePayload({ footerDisclaimer: e.target.value })}
-                      placeholder="Custom footer disclaimer or legal validity clause…"
+                      placeholder={
+                        isNoticeWorkspace
+                          ? 'Optional custom footer note for this Note only (leave blank for a clean footer)…'
+                          : 'Custom footer disclaimer or legal validity clause…'
+                      }
                       className="liquid-input w-full px-2.5 py-1.5 rounded-[24px] text-xs"
                     />
                   </div>
@@ -4841,7 +4876,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         {isInvoiceWorkspace
                           ? 'Live Invoice QR Settings'
                           : isNoticeWorkspace
-                            ? 'Live Notice QR Settings'
+                            ? 'Live Note QR Settings'
                             : 'QR Code Settings'}
                       </p>
                       <InfoTooltip
@@ -4850,7 +4885,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           isInvoiceWorkspace
                             ? 'Automatically labels the QR footer "Scan for Live Invoice" and routes clients to an isolated ?invoice= verification link.'
                             : isNoticeWorkspace
-                              ? 'Automatically labels the QR footer "Scan for Live Notice" and routes clients to an isolated ?notice= verification link.'
+                              ? 'Automatically labels the QR footer "Scan for Live Note" and routes clients to an isolated ?notice= verification link.'
                               : 'Automatically labels the QR footer "Scan for Live Quote" and routes clients to an isolated ?quote= verification link.'
                         }
                         isDark={isDarkTheme}
@@ -4865,7 +4900,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         isInvoiceWorkspace
                           ? 'QR Caption (e.g. Scan for Live Invoice)'
                           : isNoticeWorkspace
-                            ? 'QR Caption (e.g. Scan for Live Notice)'
+                            ? 'QR Caption (e.g. Scan for Live Note)'
                             : 'QR Caption (e.g. Scan for Live Quote)'
                       }
                       className="liquid-input w-full px-3 py-1.5 rounded-full text-xs"
@@ -4878,7 +4913,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                         isInvoiceWorkspace
                           ? 'Leave blank to link automatically to this Live Invoice (?invoice=)'
                           : isNoticeWorkspace
-                            ? 'Leave blank to link automatically to this Live Notice (?notice=)'
+                            ? 'Leave blank to link automatically to this Live Note (?notice=)'
                             : 'Leave blank to link automatically to this Live Quote (?quote=)'
                       }
                       className="liquid-input w-full px-3 py-1.5 rounded-full text-xs"
@@ -5804,14 +5839,14 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     {isInvoiceWorkspace
                       ? 'Live Invoice Portal'
                       : isNoticeWorkspace
-                        ? 'Live Notice Portal'
+                        ? 'Live Note Portal'
                         : 'Live Quotation Portal'}
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">
                     {isInvoiceWorkspace
                       ? `Invoice #${quotation.quoteNumber}`
                       : isNoticeWorkspace
-                        ? `Notice #${quotation.payload.noteReference || quotation.quoteNumber}`
+                        ? `Note #${quotation.payload.noteReference || quotation.quoteNumber}`
                         : `Quote #${quotation.quoteNumber}`}{' '}
                     · Persistent QR Link
                   </p>
@@ -6427,7 +6462,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   </div>
 
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Saves globally and updates all existing Quotation, Invoice, and Notice links automatically — your current URLs and QR codes never change.
+                    Saves globally and updates all existing Quotation, Invoice, and Note links automatically — your current URLs and QR codes never change.
                   </p>
                   <button
                     type="button"
@@ -6469,13 +6504,13 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     {isInvoiceWorkspace
                       ? 'Preview Invoice Here'
                       : isNoticeWorkspace
-                        ? 'Preview Notice Here'
+                        ? 'Preview Note Here'
                         : 'Preview Public View'}
                   </span>
                 </button>
                 <a
                   href={`https://wa.me/?text=${encodeURIComponent(
-                    `Official ${isInvoiceWorkspace ? 'Invoice' : isNoticeWorkspace ? 'Notice' : 'Quotation'} #${quotation.quoteNumber} from ${quotation.payload.companyName}: ${qrShareUrl}`
+                    `Official ${isInvoiceWorkspace ? 'Invoice' : isNoticeWorkspace ? 'Note' : 'Quotation'} #${quotation.quoteNumber} from ${quotation.payload.companyName}: ${qrShareUrl}`
                   )}`}
                   target="_blank"
                   rel="noreferrer"
@@ -6755,7 +6790,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 {isInvoiceWorkspace
                   ? 'Quick A4 Invoice'
                   : isNoticeWorkspace
-                    ? 'Quick A4 Notice'
+                    ? 'Quick A4 Note'
                     : 'Quick A4 Document'}
               </span>
             </span>

@@ -141,19 +141,19 @@ const WORKSPACE_TABS: Array<{
   },
   {
     mode: 'note',
-    label: 'Notice Workspace',
-    shortLabel: 'Notices',
-    singularLabel: 'Notice',
+    label: 'Note Workspace',
+    shortLabel: 'Notes',
+    singularLabel: 'Note',
     prefixHint: 'WE-NTC · 900001+',
-    title: 'Notice Workspace',
-    newCta: 'New Notice',
-    emptyHeading: 'No saved official notices yet',
+    title: 'Note Workspace',
+    newCta: 'New Note',
+    emptyHeading: 'No saved official notes yet',
     emptyBody:
-      'Compose a notice or memo in the Notice Workspace and click "Save Notice" — notices stay strictly separated from financial quotes & invoices with WE-NTC 900001+ numbering.',
-    searchPlaceholder: 'Search notices by WE-NTC #, subject, or recipient…',
-    numberColumn: 'Notice #',
+      'Compose a note or memo in the Note Workspace and click "Save Note" — notes stay strictly separated from financial quotes & invoices with WE-NTC 900001+ numbering.',
+    searchPlaceholder: 'Search notes by WE-NTC #, subject, or recipient…',
+    numberColumn: 'Note #',
     dateColumn: 'Date / Type',
-    bulkPrefix: 'Wings_Bulk_Notices',
+    bulkPrefix: 'Wings_Bulk_Notes',
     icon: FileSignature,
   },
 ];
@@ -666,7 +666,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
                           </div>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                             {rowMode === 'note'
-                              ? `${q.payload.noteSubject || q.payload.title || 'Official Notice'}`
+                              ? `${q.payload.noteSubject || (q.payload.title?.trim().toUpperCase() === 'OFFICIAL NOTICE' ? 'Official Note' : q.payload.title) || 'Official Note'}`
                               : `${q.payload.lineItems.length} item(s) · ${q.currency}`}
                           </p>
                           {/* Client Approved Badge */}
@@ -758,7 +758,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
                                 ? 'Commercial Invoice'
                                 : `Due: ${q.payload.invoiceDueDate || q.payload.validUntil}`
                               : rowMode === 'note'
-                                ? 'Official Notice'
+                                ? 'Official Note'
                                 : `Valid: ${q.payload.validUntil}`}
                           </p>
                         </div>
@@ -931,7 +931,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
                                 rowMode === 'invoice'
                                   ? 'Open Live Public Invoice'
                                   : rowMode === 'note'
-                                    ? 'Open Live Public Notice'
+                                    ? 'Open Live Public Note'
                                     : 'Open Live Public Quotation'
                               }
                               aria-label={`Open public portal for ${q.quoteNumber}`}

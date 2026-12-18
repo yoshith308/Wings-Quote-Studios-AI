@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import type { QuotationLineItem } from '../types';
 import {
   computeAutoLayoutMetrics,
+  computeNoticeItemsReserveLines,
+  estimateParagraphLines,
+  groupNoteBodyBlocks,
   paginateNoteContent,
   resolveAppRouteLock,
   resolveCertificateBadge,
@@ -60,6 +63,100 @@ test('paginateNoteContent splits long standalone note cleanly across multiple A4
   const combined = pages.flatMap((p) => p.paragraphs).join(' ');
   assert.ok(combined.includes('Section 1:'));
   assert.ok(combined.includes('Section 14:'));
+});
+
+test('paginateNoteContent fits a standard full business letter with headings and bullets on 1 A4 page', () => {
+  const businessLetter = [
+    'Thank you for your recent inquiry regarding industrial hand protection gloves manufactured by **Wings Enterprises (Pvt) Ltd**.',
+    '**Samples**',
+    '- 10G Natural Cotton Knitted Gloves (650g/doz)',
+    '- 13G Nylon PU Palm-Coated Gloves — *Export Grade*',
+    '- Heavy-Duty PVC Dotted Grip Gloves',
+    '**Delivery & Quality Assurance**',
+    'All sample cartons will be dispatched via express courier within 48 hours of confirmation, accompanied by full batch quality reports and material composition sheets.',
+    '**Appreciation**',
+    'We value our ongoing partnership and look forward to supporting your upcoming quarterly procurement schedule.',
+    'Yours faithfully,\nWings Enterprises (Pvt) Ltd',
+  ].join('\n\n');
+
+  const pages = paginateNoteContent(businessLetter, {
+    charsPerLine: 86,
+    firstPageMaxLines: 36,
+    continuationPageMaxLines: 48,
+    signatureReserveLines: 5,
+  });
+
+  assert.equal(pages.length, 1, `Expected standard business letter to fit on 1 page, got ${pages.length}`);
+  assert.equal(pages[0].isFirstPage, true);
+  assert.equal(pages[0].isLastPage, true);
+  // Closing sign-off stays grouped as a single cohesive multi-line block
+  assert.equal(
+    pages[0].paragraphs[pages[0].paragraphs.length - 1],
+    'Yours faithfully,\nWings Enterprises (Pvt) Ltd'
+  );
+
+  // Standard 1-page letter + 2 compact/medium catalog items ALSO fits cleanly on 1 A4 page
+  const twoItemsReserve = computeNoticeItemsReserveLines(2, 'cards', true, 'md');
+  assert.equal(twoItemsReserve, 6);
+  const oneLgItemReserve = computeNoticeItemsReserveLines(1, 'cards', true, 'lg');
+  const oneXlItemReserve = computeNoticeItemsReserveLines(1, 'cards', true, 'xl');
+  assert.ok(oneLgItemReserve < oneXlItemReserve, 'XL thumbnails should reserve slightly more height than LG');
+
+  const pagesWithTwoItems = paginateNoteContent(businessLetter, {
+    charsPerLine: 92,
+    firstPageMaxLines: 36,
+    continuationPageMaxLines: 48,
+    signatureReserveLines: 5 + twoItemsReserve,
+  });
+  assert.equal(
+    pagesWithTwoItems.length,
+    1,
+    `Expected standard letter + 2 items to fit on 1 page, got ${pagesWithTwoItems.length}`
+  );
+});
+
+test('groupNoteBodyBlocks and estimateParagraphLines keep sign-offs grouped and use fractional spacing', () => {
+  const blocks = groupNoteBodyBlocks(
+    '**Samples**\n- Cotton Gloves\n- Nitrile Gloves\n\nYours faithfully,\nWings Enterprises'
+  );
+  assert.deepEqual(blocks, [
+    '**Samples**',
+    '- Cotton Gloves',
+    '- Nitrile Gloves',
+    'Yours faithfully,\nWings Enterprises',
+  ]);
+
+  assert.equal(estimateParagraphLines('**Samples**', 86), 1.35);
+  assert.equal(estimateParagraphLines('- Cotton Gloves', 86), 1.35);
+  assert.equal(estimateParagraphLines('Yours faithfully,\nWings Enterprises', 86), 2.55);
+});
+
+test('paginateNoteContent prevents orphaned standalone headings at the bottom of Page 1', () => {
+  const fillerPara =
+    'Wings Enterprises maintains ISO-aligned manufacturing standards across all seamless knitted safety gloves produced for industrial distribution partners across Sri Lanka and export markets.';
+  const note = [
+    fillerPara,
+    fillerPara,
+    fillerPara,
+    fillerPara,
+    fillerPara,
+    '**Appreciation**',
+    'We sincerely appreciate your prompt feedback and look forward to finalizing your annual supply agreement.',
+  ].join('\n\n');
+
+  // Calibrate firstPageMaxLines tight enough that **Appreciation** would land right at the bottom edge of Page 1
+  const pages = paginateNoteContent(note, {
+    charsPerLine: 86,
+    firstPageMaxLines: 19,
+    continuationPageMaxLines: 48,
+    signatureReserveLines: 4,
+  });
+
+  assert.equal(pages.length, 2, `Expected 2 pages, got ${pages.length}`);
+  const page1Last = pages[0].paragraphs[pages[0].paragraphs.length - 1];
+  assert.notEqual(page1Last, '**Appreciation**', 'Heading must not be left orphaned at bottom of Page 1');
+  assert.equal(pages[1].paragraphs[0], '**Appreciation**');
+  assert.ok(pages[1].paragraphs[1]?.includes('sincerely appreciate'));
 });
 
 test('resolveCertificateBadge strictly removes ISO 9001:2015 when disabled or cleared', () => {

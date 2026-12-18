@@ -116,7 +116,7 @@ export function resolveDocumentSubtypeLabel(
     return 'Tax Invoice';
   }
   if (quote.payload?.documentMode === 'note') {
-    return 'Notice';
+    return 'Note';
   }
   return 'Quotation';
 }

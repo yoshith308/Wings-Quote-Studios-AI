@@ -1,7 +1,13 @@
 import type {
   QuotationLineItem,
   PresetLayoutConfig,
+  ProductThumbnailSize,
 } from '../types';
+import {
+  isNoteBulletLine,
+  isStandaloneNoteHeading,
+  stripMarkdownSyntaxForMeasure,
+} from './noteFormatting';
 
 export interface AutoLayoutMetrics {
   effectiveDensity: 'compact' | 'balanced' | 'executive';
@@ -171,26 +177,125 @@ function splitParagraphToFitLines(
   return [paragraph.slice(0, cut).trim(), paragraph.slice(cut).trim()];
 }
 
-function estimateParagraphLines(paragraph: string, charsPerLine: number): number {
-  const trimmed = paragraph.trim();
-  if (!trimmed) return 1;
-  // Each paragraph takes visual wrapped lines + ~0.8 line vertical spacing
-  return Math.max(1, Math.ceil(trimmed.length / Math.max(24, charsPerLine))) + 1;
+/**
+ * Computes realistic vertical reserve lines for the Notice Items block on the final A4 page.
+ * Scales gently with item count and thumbnail size without over-reserving and forcing a
+ * standard 1-page letter + 1–2 items prematurely onto Page 2.
+ */
+export function computeNoticeItemsReserveLines(
+  itemCount: number,
+  layout: 'cards' | 'table' = 'cards',
+  showThumbnails: boolean = false,
+  thumbnailSize: ProductThumbnailSize = 'md'
+): number {
+  const safeCount = Math.max(0, Math.floor(Number.isFinite(itemCount) ? itemCount : 0));
+  if (safeCount === 0) return 0;
+
+  let linesPerItem: number;
+  if (showThumbnails) {
+    const baseBySize: Record<ProductThumbnailSize, number> = {
+      sm: 2.1,
+      md: 2.6,
+      lg: 3.7,
+      xl: 4.9,
+    };
+    linesPerItem = baseBySize[thumbnailSize] ?? 2.6;
+    if (layout === 'table') {
+      linesPerItem = Math.max(1.8, linesPerItem - 0.25);
+    }
+  } else {
+    linesPerItem = layout === 'table' ? 1.55 : 2.1;
+  }
+
+  // Header bar (~1 line) + compact per-item height, capped so pagination stays sane
+  return Math.min(18, Math.ceil(0.8 + safeCount * linesPerItem));
+}
+
+export function estimateParagraphLines(paragraph: string, charsPerLine: number): number {
+  const trimmed = (paragraph || '').trim();
+  if (!trimmed) return 0.5;
+  const safeCpl = Math.max(24, charsPerLine);
+  const visible = stripMarkdownSyntaxForMeasure(trimmed);
+  const subLines = visible.split('\n');
+  const visualLines = subLines.reduce(
+    (sum, line) => sum + Math.max(1, Math.ceil(line.trim().length / safeCpl)),
+    0
+  );
+
+  // Calibrated fractional vertical spacing per block type so short lines, headings,
+  // bullets, and grouped sign-offs don't inflate line counts artificially.
+  if (isStandaloneNoteHeading(trimmed)) {
+    return visualLines + 0.35;
+  }
+  if (isNoteBulletLine(trimmed)) {
+    return visualLines + 0.35;
+  }
+  if (subLines.length === 1 && visible.length <= safeCpl * 0.75) {
+    return visualLines + 0.45;
+  }
+  return visualLines + 0.55;
+}
+
+/**
+ * Splits normalized note text into logical blocks:
+ * - Blank lines (\n\n+) always separate paragraphs.
+ * - Standalone headings and bullet lines become their own blocks so they render
+ *   and paginate cleanly (and headings can stick to the content below them).
+ * - Consecutive regular lines separated by single newlines (e.g. "Yours faithfully,\nWings Enterprises")
+ *   stay tightly grouped together as one cohesive block.
+ */
+export function groupNoteBodyBlocks(normalized: string): string[] {
+  const rawChunks = normalized.split(/\n{2,}/);
+  const blocks: string[] = [];
+
+  for (const chunk of rawChunks) {
+    const lines = chunk
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (lines.length === 0) continue;
+
+    let plainGroup: string[] = [];
+    const flushPlain = () => {
+      if (plainGroup.length > 0) {
+        blocks.push(plainGroup.join('\n'));
+        plainGroup = [];
+      }
+    };
+
+    for (const line of lines) {
+      if (isStandaloneNoteHeading(line) || isNoteBulletLine(line)) {
+        flushPlain();
+        blocks.push(line);
+      } else {
+        plainGroup.push(line);
+      }
+    }
+    flushPlain();
+  }
+
+  return blocks;
 }
 
 /**
  * Pure multi-page paginator for standalone Note / Letter / Memo documents.
  * Cleanly splits extended text across discrete A4 pages while reserving room
- * for header/recipient on Page 1 and signature/footer on the final page.
+ * for header/recipient on Page 1 and signature/footer on the final page,
+ * and preventing orphaned standalone headings at the bottom of a page.
  */
 export function paginateNoteContent(
   noteBody: string,
   options: NotePaginationOptions = {}
 ): NotePageSlice[] {
-  const charsPerLine = Math.max(40, Math.round(options.charsPerLine ?? 82));
-  const firstPageMaxLines = Math.max(12, Math.round(options.firstPageMaxLines ?? 28));
-  const continuationPageMaxLines = Math.max(16, Math.round(options.continuationPageMaxLines ?? 42));
-  const signatureReserveLines = Math.max(4, Math.round(options.signatureReserveLines ?? 9));
+  const charsPerLine = Math.max(40, Math.round(options.charsPerLine ?? 86));
+  const firstPageMaxLines = Math.max(12, Math.round(options.firstPageMaxLines ?? 36));
+  const continuationPageMaxLines = Math.max(16, Math.round(options.continuationPageMaxLines ?? 48));
+  const signatureReserveLines = Math.max(
+    0,
+    Number.isFinite(options.signatureReserveLines)
+      ? Math.round(options.signatureReserveLines!)
+      : 5
+  );
 
   const normalized = (noteBody || '').replace(/\r\n/g, '\n').trim();
   if (!normalized) {
@@ -205,11 +310,7 @@ export function paginateNoteContent(
     ];
   }
 
-  const queue = normalized
-    .split(/\n{2,}/)
-    .flatMap((block) => block.split('\n'))
-    .map((p) => p.trim())
-    .filter(Boolean);
+  const queue = groupNoteBodyBlocks(normalized);
 
   const rawPages: string[][] = [];
   let currentParas: string[] = [];
@@ -224,13 +325,31 @@ export function paginateNoteContent(
     const pageLimit = getLimitForPageIndex(rawPages.length);
     const needed = estimateParagraphLines(para, charsPerLine);
 
+    // Orphan-heading guard: if this is a standalone heading and there is a following block,
+    // ensure the heading + at least the opening lines of the next block fit on this page;
+    // otherwise move the heading cleanly to the top of the next page.
+    if (
+      currentParas.length > 0 &&
+      isStandaloneNoteHeading(para) &&
+      idx + 1 < queue.length
+    ) {
+      const nextNeeded = estimateParagraphLines(queue[idx + 1], charsPerLine);
+      const minKeepWithNext = Math.min(nextNeeded, 2.5);
+      if (currentLines + needed + minKeepWithNext > pageLimit) {
+        rawPages.push(currentParas);
+        currentParas = [];
+        currentLines = 0;
+        continue;
+      }
+    }
+
     if (currentLines + needed <= pageLimit) {
       currentParas.push(para);
       currentLines += needed;
       idx += 1;
     } else if (currentLines === 0) {
       // Single paragraph is longer than an entire page — split cleanly at word/sentence boundary
-      const availableLines = Math.max(4, pageLimit - 1);
+      const availableLines = Math.max(4, Math.floor(pageLimit - 1));
       const [head, tail] = splitParagraphToFitLines(para, availableLines, charsPerLine);
       currentParas.push(head);
       rawPages.push(currentParas);
@@ -242,10 +361,19 @@ export function paginateNoteContent(
         idx += 1;
       }
     } else {
-      // If there's substantial space left (>6 lines) and paragraph is big, split smoothly
+      // If there's substantial space left (>= 6 lines) and paragraph is big, split smoothly
       const remainingLines = pageLimit - currentLines;
-      if (remainingLines >= 6 && needed > remainingLines + 3) {
-        const [head, tail] = splitParagraphToFitLines(para, remainingLines - 1, charsPerLine);
+      if (
+        !isStandaloneNoteHeading(para) &&
+        !para.includes('\n') &&
+        remainingLines >= 6 &&
+        needed > remainingLines + 3
+      ) {
+        const [head, tail] = splitParagraphToFitLines(
+          para,
+          Math.floor(remainingLines - 1),
+          charsPerLine
+        );
         if (head && tail) {
           currentParas.push(head);
           rawPages.push(currentParas);
@@ -265,8 +393,8 @@ export function paginateNoteContent(
     rawPages.push(currentParas);
   }
 
-  // Ensure the final page has breathing room for sign-off + signature + footer
-  if (rawPages.length > 0) {
+  // Ensure the final page has breathing room for sign-off + signature + footer (+ notice items)
+  if (rawPages.length > 0 && signatureReserveLines > 0) {
     const lastIdx = rawPages.length - 1;
     const lastPageLimit = getLimitForPageIndex(lastIdx);
     const lastPageUsed = rawPages[lastIdx].reduce(
@@ -274,14 +402,30 @@ export function paginateNoteContent(
       0
     );
     if (lastPageUsed > lastPageLimit - signatureReserveLines) {
-      // Push the final paragraph onto a clean closing page if last page has >=2 paragraphs,
-      // or add an intentional signature continuation page if it was completely full.
       if (rawPages[lastIdx].length > 1) {
-        const moved = rawPages[lastIdx].pop()!;
-        rawPages.push([moved]);
+        const moved = [rawPages[lastIdx].pop()!];
+        // If popping the final block exposed a standalone heading at the bottom, keep it paired!
+        while (
+          rawPages[lastIdx].length > 1 &&
+          isStandaloneNoteHeading(rawPages[lastIdx][rawPages[lastIdx].length - 1])
+        ) {
+          moved.unshift(rawPages[lastIdx].pop()!);
+        }
+        rawPages.push(moved);
       } else {
         rawPages.push([]);
       }
+    }
+  }
+
+  // Final safety sweep: ensure no page ends with an orphaned standalone heading
+  for (let i = 0; i < rawPages.length - 1; i += 1) {
+    while (
+      rawPages[i].length > 1 &&
+      isStandaloneNoteHeading(rawPages[i][rawPages[i].length - 1])
+    ) {
+      const heading = rawPages[i].pop()!;
+      rawPages[i + 1].unshift(heading);
     }
   }
 

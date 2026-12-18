@@ -158,14 +158,16 @@ test('buildPublicShareUrl generates isolated ?quote=, ?invoice=, and ?notice= UR
   assert.equal(resolvePublicShareOrigin(devOrigin), devOrigin);
 });
 
-test('resolveDynamicQrLabel transitions cleanly across Quote, Invoice, and Notice modes', () => {
+test('resolveDynamicQrLabel transitions cleanly across Quote, Invoice, and Note modes', () => {
   assert.equal(resolveDynamicQrLabel('Scan for Live Quote', 'invoice'), 'Scan for Live Invoice');
   assert.equal(resolveDynamicQrLabel('', 'invoice'), 'Scan for Live Invoice');
-  assert.equal(resolveDynamicQrLabel('Scan for Live Invoice', 'note'), 'Scan for Live Notice');
-  assert.equal(resolveDynamicQrLabel('Scan for Live Quote', 'note'), 'Scan for Live Notice');
-  assert.equal(resolveDynamicQrLabel('', 'note'), 'Scan for Live Notice');
+  assert.equal(resolveDynamicQrLabel('Scan for Live Invoice', 'note'), 'Scan for Live Note');
+  assert.equal(resolveDynamicQrLabel('Scan for Live Quote', 'note'), 'Scan for Live Note');
+  assert.equal(resolveDynamicQrLabel('Scan for Live Notice', 'note'), 'Scan for Live Note');
+  assert.equal(resolveDynamicQrLabel('', 'note'), 'Scan for Live Note');
   assert.equal(resolveDynamicQrLabel('Scan for Live Invoice', 'quotation'), 'Scan for Live Quote');
   assert.equal(resolveDynamicQrLabel('Scan for Live Notice', 'quotation'), 'Scan for Live Quote');
+  assert.equal(resolveDynamicQrLabel('Scan for Live Note', 'quotation'), 'Scan for Live Quote');
   assert.equal(resolveDynamicQrLabel('Verify Official Document', 'invoice'), 'Verify Official Document');
 });
 
@@ -187,7 +189,7 @@ test('resolvePublicUnavailableState enforces strict deletion & cross-route isola
 
   const deletedNotice = resolvePublicUnavailableState('notice', null);
   assert.equal(deletedNotice.unavailable, true);
-  assert.equal(deletedNotice.title, 'Notice Unavailable');
+  assert.equal(deletedNotice.title, 'Note Unavailable');
 
   const makeSnap = (mode: 'quotation' | 'invoice' | 'note') =>
     ({
@@ -228,7 +230,7 @@ test('resolvePublicUnavailableState enforces strict deletion & cross-route isola
   assert.equal(resolvePublicUnavailableState('invoice', quoteSnap).unavailable, true);
   assert.equal(resolvePublicUnavailableState('invoice', noticeSnap).title, 'Invoice Unavailable');
   assert.equal(resolvePublicUnavailableState('invoice', noticeSnap).unavailable, true);
-  assert.equal(resolvePublicUnavailableState('notice', invoiceSnap).title, 'Notice Unavailable');
+  assert.equal(resolvePublicUnavailableState('notice', invoiceSnap).title, 'Note Unavailable');
   assert.equal(resolvePublicUnavailableState('notice', invoiceSnap).unavailable, true);
   assert.equal(resolvePublicUnavailableState('quote', noticeSnap).title, 'Quotation Unavailable');
   assert.equal(resolvePublicUnavailableState('quote', noticeSnap).unavailable, true);

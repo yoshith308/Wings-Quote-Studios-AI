@@ -332,7 +332,7 @@ export function buildPublicShareUrl(
 }
 
 /**
- * Dynamically resolves the QR scan caption across Quotation, Invoice, and Notice modes.
+ * Dynamically resolves the QR scan caption across Quotation, Invoice, and Note modes.
  */
 export function resolveDynamicQrLabel(
   configuredLabel: string | undefined,
@@ -340,20 +340,20 @@ export function resolveDynamicQrLabel(
 ): string {
   const trimmed = (configuredLabel || '').trim();
   const isDefaultCaption =
-    !trimmed || /^scan for live (quote|invoice|notice)$/i.test(trimmed);
+    !trimmed || /^scan for (live )?(quote|invoice|notice|note)$/i.test(trimmed);
 
   if (documentMode === 'invoice') {
     return isDefaultCaption ? 'Scan for Live Invoice' : trimmed;
   }
   if (documentMode === 'note') {
-    return isDefaultCaption ? 'Scan for Live Notice' : trimmed;
+    return isDefaultCaption ? 'Scan for Live Note' : trimmed;
   }
   return isDefaultCaption ? 'Scan for Live Quote' : trimmed;
 }
 
 export interface PublicUnavailableState {
   unavailable: boolean;
-  title: 'Quotation Unavailable' | 'Invoice Unavailable' | 'Notice Unavailable';
+  title: 'Quotation Unavailable' | 'Invoice Unavailable' | 'Note Unavailable';
   message: string;
 }
 
@@ -361,8 +361,8 @@ export interface PublicUnavailableState {
  * Evaluates strict deletion & route-isolation state for public verification links:
  * - Deleted/missing `?quote=` -> `Quotation Unavailable`
  * - Deleted/missing `?invoice=` -> `Invoice Unavailable`
- * - Deleted/missing `?notice=` -> `Notice Unavailable`
- * - Cross-type mismatch across Quotation / Invoice / Notice -> Unavailable!
+ * - Deleted/missing `?notice=` -> `Note Unavailable`
+ * - Cross-type mismatch across Quotation / Invoice / Note -> Unavailable!
  */
 export function resolvePublicUnavailableState(
   routeKind: PublicRouteKind,
@@ -372,7 +372,7 @@ export function resolvePublicUnavailableState(
     routeKind === 'invoice'
       ? 'Invoice Unavailable'
       : routeKind === 'notice'
-        ? 'Notice Unavailable'
+        ? 'Note Unavailable'
         : 'Quotation Unavailable';
 
   if (!snapshot || !snapshot.quoteData) {
@@ -383,7 +383,7 @@ export function resolvePublicUnavailableState(
         routeKind === 'invoice'
           ? 'This official invoice has been removed or its live link is no longer active.'
           : routeKind === 'notice'
-            ? 'This official notice has been removed or its live link is no longer active.'
+            ? 'This official note has been removed or its live link is no longer active.'
             : 'This quotation has been removed or its live link is no longer active.',
     };
   }
@@ -405,8 +405,8 @@ export function resolvePublicUnavailableState(
   if (routeKind === 'notice' && snapshotMode !== 'note') {
     return {
       unavailable: true,
-      title: 'Notice Unavailable',
-      message: 'No active notice exists at this verification link.',
+      title: 'Note Unavailable',
+      message: 'No active note exists at this verification link.',
     };
   }
 

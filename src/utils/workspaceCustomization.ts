@@ -123,6 +123,72 @@ export function shouldShowHeaderCurrency(
 }
 
 /**
+ * Detects legacy/default Quotation validity & ownership disclaimers that should
+ * never appear on standalone Note documents unless explicitly replaced with custom Note copy.
+ */
+export function isDefaultQuotationFooterDisclaimer(text?: string | null): boolean {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return false;
+  return /this quotation is valid for/i.test(trimmed);
+}
+
+/**
+ * Resolves the A4 footer disclaimer text by workspace mode:
+ * - Note mode: NEVER falls back to global Quotation preset or branding footers, and suppresses
+ *   legacy default quotation validity disclaimers ("This quotation is valid for ..."). Renders
+ *   only an explicit custom disclaimer entered for that Note.
+ * - Quotation & Invoice modes: preserves normal payload -> preset -> custom branding fallback.
+ */
+export function resolveDocumentFooterDisclaimer(params: {
+  mode: DocumentMode;
+  showFooterDisclaimer: boolean;
+  payloadFooterDisclaimer?: string;
+  presetFooterDisclaimer?: string;
+  customFooterText?: string;
+}): string {
+  if (!params.showFooterDisclaimer) return '';
+
+  if (params.mode === 'note') {
+    const explicit = (params.payloadFooterDisclaimer || '').trim();
+    if (!explicit || isDefaultQuotationFooterDisclaimer(explicit)) {
+      return '';
+    }
+    return explicit;
+  }
+
+  return (
+    params.payloadFooterDisclaimer?.trim() ||
+    params.presetFooterDisclaimer?.trim() ||
+    params.customFooterText?.trim() ||
+    ''
+  );
+}
+
+/**
+ * Resolves the A4 document header title per workspace mode, upgrading untouched
+ * legacy 'OFFICIAL NOTICE' titles to 'OFFICIAL NOTE' while preserving custom user titles.
+ */
+export function resolveDocumentDisplayTitle(
+  mode: DocumentMode,
+  payloadTitle?: string,
+  presetTitle?: string
+): string {
+  const rawPayload = (payloadTitle || '').trim();
+  const rawPreset = (presetTitle || '').trim();
+
+  if (mode === 'invoice') {
+    return rawPayload || 'INVOICE';
+  }
+  if (mode === 'note') {
+    if (!rawPayload || rawPayload.toUpperCase() === 'OFFICIAL NOTICE') {
+      return 'OFFICIAL NOTE';
+    }
+    return rawPayload;
+  }
+  return rawPayload || rawPreset || 'QUOTATION';
+}
+
+/**
  * Returns a workspace-appropriate default status ribbon text when no custom text is set.
  */
 export function resolveDefaultStatusRibbonText(
@@ -130,9 +196,14 @@ export function resolveDefaultStatusRibbonText(
   customText?: string
 ): string {
   const trimmed = (customText || '').trim();
-  if (trimmed) return trimmed;
+  if (trimmed) {
+    if (mode === 'note' && trimmed.toUpperCase() === 'OFFICIAL NOTICE') {
+      return 'OFFICIAL NOTE';
+    }
+    return trimmed;
+  }
   if (mode === 'invoice') return 'TAX INVOICE';
-  if (mode === 'note') return 'OFFICIAL NOTICE';
+  if (mode === 'note') return 'OFFICIAL NOTE';
   return 'OFFICIAL QUOTE';
 }
 
@@ -149,17 +220,17 @@ export function resolveNoticeTypographyClasses(
 } {
   const lineHeightClass =
     lineSpacing === 'compact'
-      ? 'leading-[1.48]'
+      ? 'leading-[1.45]'
       : lineSpacing === 'relaxed'
-        ? 'leading-[1.92]'
-        : 'leading-[1.72]';
+        ? 'leading-[1.82]'
+        : 'leading-[1.58]';
 
   const paragraphGapClass =
     density === 'compact'
       ? 'space-y-2'
       : density === 'executive'
-        ? 'space-y-4.5'
-        : 'space-y-3.5';
+        ? 'space-y-3.5'
+        : 'space-y-2.5';
 
   const itemRowPadClass =
     density === 'compact'
@@ -376,7 +447,7 @@ export const WORKSPACE_QUICK_PRESETS: Record<DocumentMode, ReadonlyArray<Workspa
     },
     {
       id: 'notice-full-priced',
-      label: 'Full Priced Notice',
+      label: 'Full Priced Note',
       description: 'Show qty, unit, price, line total & summary total',
       patch: {
         noticeItemsLayout: 'table',

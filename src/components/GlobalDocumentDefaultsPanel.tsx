@@ -17,6 +17,7 @@ import type {
   GlobalDocumentDefaults,
   GlobalLayoutStyleDefaults,
   NumberPatternModeConfig,
+  ProductThumbnailSize,
   SectionLabelKey,
   ValidityPresetOption,
 } from '../types';
@@ -27,7 +28,9 @@ import {
   DEFAULT_NUMBER_GENERATOR_CONFIG,
   formatDocumentNumber,
   normalizeGlobalDocumentDefaults,
+  normalizeProductThumbnailSize,
   NUMBER_PATTERN_PRESETS,
+  PRODUCT_THUMBNAIL_SIZE_OPTIONS,
 } from '../utils/documentSettings';
 import { DEFAULT_SECTION_LABELS } from '../utils/layoutEngine';
 import { DEFAULT_BANK_DETAILS } from '../utils/publicQuoteNormalizer';
@@ -57,7 +60,7 @@ const SECTION_LABEL_FIELDS: ReadonlyArray<[SectionLabelKey, string]> = [
 const NUMBER_MODE_TABS: ReadonlyArray<{ id: DocumentMode; label: string; badge: string }> = [
   { id: 'quotation', label: 'Quotations', badge: 'Q' },
   { id: 'invoice', label: 'Invoices', badge: 'INV' },
-  { id: 'note', label: 'Notices', badge: 'NTC' },
+  { id: 'note', label: 'Notes', badge: 'NTC' },
 ];
 
 const NUMBER_TOKENS = [
@@ -116,7 +119,7 @@ export const GlobalDocumentDefaultsPanel: React.FC<GlobalDocumentDefaultsPanelPr
       setDraft(normalized);
       await onSaveDefaults(normalized);
       setSavedNote(
-        'Saved globally to database — applies to all future Quotes, Invoices & Notices and syncs active live previews without changing URLs or QR codes.'
+        'Saved globally to database — applies to all future Quotes, Invoices & Notes and syncs active live previews without changing URLs or QR codes.'
       );
       setTimeout(() => setSavedNote(null), 5000);
     } finally {
@@ -140,7 +143,7 @@ export const GlobalDocumentDefaultsPanel: React.FC<GlobalDocumentDefaultsPanelPr
             </h2>
             <LiquidInfoTip
               title="Centralized Workspace Defaults"
-              content="Configure Layout, Typography, Colors, Custom Section Headings, Bank & Wire Transfer Details, Number Generator Patterns, and Default Validity Period once. Changes persist to your database and apply permanently across all future Quotes, Invoices, and Notices while keeping per-document Builder overrides available."
+              content="Configure Layout, Typography, Colors, Custom Section Headings, Bank & Wire Transfer Details, Number Generator Patterns, and Default Validity Period once. Changes persist to your database and apply permanently across all future Quotes, Invoices, and Notes while keeping per-document Builder overrides available."
             />
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-300">
@@ -205,7 +208,7 @@ export const GlobalDocumentDefaultsPanel: React.FC<GlobalDocumentDefaultsPanelPr
           </div>
 
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            Define custom numbering formats and database-backed auto-incrementing sequences for Quotes, Invoices, and Notices. Updating patterns refreshes live previews and existing QR links in-place without changing URLs.
+            Define custom numbering formats and database-backed auto-incrementing sequences for Quotes, Invoices, and Notes. Updating patterns refreshes live previews and existing QR links in-place without changing URLs.
           </p>
 
           {/* 3-Mode Live Overview Strip */}
@@ -533,7 +536,7 @@ export const GlobalDocumentDefaultsPanel: React.FC<GlobalDocumentDefaultsPanelPr
           </div>
 
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            Global visual defaults for A4 headers, frames, typography, tables, and colors across Quotes, Invoices, and Notices.
+            Global visual defaults for A4 headers, frames, typography, tables, and colors across Quotes, Invoices, and Notes.
           </p>
 
           <div className="grid grid-cols-2 gap-3 text-xs">
@@ -655,6 +658,26 @@ export const GlobalDocumentDefaultsPanel: React.FC<GlobalDocumentDefaultsPanelPr
                   { value: 'pill-headers', label: 'Curved Pill Headers' },
                   { value: 'sharp', label: 'Crisp Architectural' },
                 ]}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <span className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                Default Catalog Item Image Size
+              </span>
+              <LiquidSelect
+                size="sm"
+                ariaLabel="Default Catalog Item Image Size"
+                value={normalizeProductThumbnailSize(draft.layoutStyling.productThumbnailSize)}
+                onChange={(val) =>
+                  updateLayout({
+                    productThumbnailSize: normalizeProductThumbnailSize(val as ProductThumbnailSize),
+                  })
+                }
+                options={PRODUCT_THUMBNAIL_SIZE_OPTIONS.map((opt) => ({
+                  value: opt.size,
+                  label: `${opt.label} (${opt.px}px)`,
+                }))}
               />
             </div>
 
@@ -809,7 +832,7 @@ export const GlobalDocumentDefaultsPanel: React.FC<GlobalDocumentDefaultsPanelPr
               </button>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300">
-              Rename standard A4 headings globally across all future Quotes, Invoices, and Notices.
+              Rename standard A4 headings globally across all future Quotes, Invoices, and Notes.
             </p>
 
             <div className="grid sm:grid-cols-2 gap-2.5">
@@ -1009,7 +1032,7 @@ export const GlobalDocumentDefaultsPanel: React.FC<GlobalDocumentDefaultsPanelPr
             </h3>
           </div>
           <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            Applies across Quotes, Invoices &amp; Notices (overridable per document)
+            Applies across Quotes, Invoices &amp; Notes (overridable per document)
           </span>
         </div>
 
@@ -1050,7 +1073,7 @@ export const GlobalDocumentDefaultsPanel: React.FC<GlobalDocumentDefaultsPanelPr
             </div>
           </div>
 
-          {/* Workspace-Specific Defaults (Notice, Invoice, Quotation) */}
+          {/* Workspace-Specific Defaults (Note, Invoice, Quotation) */}
           <div className="lg:col-span-6 space-y-3">
             <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
               Workspace-Specific Defaults
@@ -1058,11 +1081,11 @@ export const GlobalDocumentDefaultsPanel: React.FC<GlobalDocumentDefaultsPanelPr
             <div className="grid sm:grid-cols-2 gap-3 text-xs">
               <div className="space-y-1">
                 <span className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                  Notice Items Style
+                  Note Items Style
                 </span>
                 <LiquidSelect
                   size="sm"
-                  ariaLabel="Default Notice Items Style"
+                  ariaLabel="Default Note Items Style"
                   value={draft.layoutStyling.noticeItemsLayout || 'cards'}
                   onChange={(val) =>
                     updateLayout({
@@ -1078,11 +1101,11 @@ export const GlobalDocumentDefaultsPanel: React.FC<GlobalDocumentDefaultsPanelPr
 
               <div className="space-y-1">
                 <span className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                  Notice Subject Style
+                  Note Subject Style
                 </span>
                 <LiquidSelect
                   size="sm"
-                  ariaLabel="Default Notice Subject Style"
+                  ariaLabel="Default Note Subject Style"
                   value={draft.layoutStyling.noticeSubjectStyle || 'accent-left'}
                   onChange={(val) =>
                     updateLayout({
@@ -1100,11 +1123,11 @@ export const GlobalDocumentDefaultsPanel: React.FC<GlobalDocumentDefaultsPanelPr
 
               <div className="space-y-1">
                 <span className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                  Notice Line Spacing
+                  Note Line Spacing
                 </span>
                 <LiquidSelect
                   size="sm"
-                  ariaLabel="Default Notice Line Spacing"
+                  ariaLabel="Default Note Line Spacing"
                   value={draft.layoutStyling.noticeLineSpacing || 'comfortable'}
                   onChange={(val) =>
                     updateLayout({
@@ -1149,7 +1172,7 @@ export const GlobalDocumentDefaultsPanel: React.FC<GlobalDocumentDefaultsPanelPr
                 <LiquidToggleSwitch
                   checked={draft.layoutStyling.showNoticeRecipientBlock !== false}
                   onChange={(next) => updateLayout({ showNoticeRecipientBlock: next })}
-                  label="Notice Recipient Card"
+                  label="Note Recipient Card"
                   size="sm"
                 />
               </div>
@@ -1157,7 +1180,7 @@ export const GlobalDocumentDefaultsPanel: React.FC<GlobalDocumentDefaultsPanelPr
                 <LiquidToggleSwitch
                   checked={Boolean(draft.layoutStyling.showNoticeItemsTotal)}
                   onChange={(next) => updateLayout({ showNoticeItemsTotal: next })}
-                  label="Notice Total Bar"
+                  label="Note Total Bar"
                   size="sm"
                 />
               </div>

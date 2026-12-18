@@ -94,7 +94,7 @@ export const QR_PALETTE_PRESETS: ReadonlyArray<QrPalettePreset> = [
 export interface QrVerificationMeta {
   shareUrl: string;
   fingerprint: string;
-  documentLabel: 'Quotation' | 'Invoice' | 'Notice';
+  documentLabel: 'Quotation' | 'Invoice' | 'Note';
   scanCaption: string;
   downloadFilename: string;
 }
@@ -112,7 +112,7 @@ export function buildQrDownloadFilename(
     .replace(/[^a-zA-Z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '') || 'document';
   const prefix =
-    documentMode === 'invoice' ? 'Invoice-QR' : documentMode === 'note' ? 'Notice-QR' : 'Quotation-QR';
+    documentMode === 'invoice' ? 'Invoice-QR' : documentMode === 'note' ? 'Note-QR' : 'Quotation-QR';
   return `${prefix}-${safeNum}.png`;
 }
 
@@ -162,13 +162,13 @@ export function buildQrVerificationMeta(input: {
     input.documentMode === 'invoice'
       ? 'Invoice'
       : input.documentMode === 'note'
-        ? 'Notice'
+        ? 'Note'
         : 'Quotation';
   const scanCaption =
     input.documentMode === 'invoice'
       ? 'Scan to Verify Live Invoice'
       : input.documentMode === 'note'
-        ? 'Scan to Verify Live Notice'
+        ? 'Scan to Verify Live Note'
         : 'Scan to Verify Live Quote';
 
   return {

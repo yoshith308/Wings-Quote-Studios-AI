@@ -6,6 +6,7 @@ import type {
   NumberGeneratorConfig,
   NumberPatternModeConfig,
   PresetLayoutConfig,
+  ProductThumbnailSize,
   Quotation,
   SectionLabelsMap,
   ValidityDefaultsConfig,
@@ -13,6 +14,96 @@ import type {
 } from '../types';
 import { DEFAULT_SECTION_LABELS } from './layoutEngine';
 import { DEFAULT_BANK_DETAILS } from './publicQuoteNormalizer';
+
+export interface ProductThumbnailDimensionSpec {
+  size: ProductThumbnailSize;
+  shortLabel: string;
+  label: string;
+  px: number;
+  scaledPx: number;
+  tableColWidthPx: number;
+  radiusClass: string;
+}
+
+export const PRODUCT_THUMBNAIL_SIZE_OPTIONS: ReadonlyArray<{
+  size: ProductThumbnailSize;
+  shortLabel: string;
+  label: string;
+  px: number;
+  radiusClass: string;
+  description: string;
+}> = [
+  {
+    size: 'sm',
+    shortLabel: 'SM',
+    label: 'Small',
+    px: 36,
+    radiusClass: 'rounded-lg',
+    description: 'Compact 36×36px',
+  },
+  {
+    size: 'md',
+    shortLabel: 'MD',
+    label: 'Medium',
+    px: 52,
+    radiusClass: 'rounded-xl',
+    description: 'Balanced 52×52px',
+  },
+  {
+    size: 'lg',
+    shortLabel: 'LG',
+    label: 'Large',
+    px: 76,
+    radiusClass: 'rounded-xl',
+    description: 'Visual Reference 76×76px',
+  },
+  {
+    size: 'xl',
+    shortLabel: 'XL',
+    label: 'Extra Large',
+    px: 104,
+    radiusClass: 'rounded-2xl',
+    description: 'Showcase 104×104px',
+  },
+];
+
+export function normalizeProductThumbnailSize(raw?: unknown): ProductThumbnailSize {
+  if (raw === 'sm' || raw === 'md' || raw === 'lg' || raw === 'xl') {
+    return raw;
+  }
+  return 'md';
+}
+
+/**
+ * Resolves exact A4 pixel dimensions and table column width for catalog item thumbnails.
+ * - 'sm' -> 36px (Compact)
+ * - 'md' -> 52px (Balanced / Default)
+ * - 'lg' -> 76px (Large)
+ * - 'xl' -> 104px (Extra Large)
+ */
+export function resolveProductThumbnailDimensions(
+  size?: ProductThumbnailSize | null,
+  typographyScale: number = 1
+): ProductThumbnailDimensionSpec {
+  const normalized = normalizeProductThumbnailSize(size);
+  const spec =
+    PRODUCT_THUMBNAIL_SIZE_OPTIONS.find((opt) => opt.size === normalized) ||
+    PRODUCT_THUMBNAIL_SIZE_OPTIONS[1];
+  const safeScale =
+    Number.isFinite(typographyScale) && typographyScale > 0
+      ? Math.min(1.15, Math.max(0.85, typographyScale))
+      : 1;
+  const scaledPx = Math.round(spec.px * safeScale);
+  return {
+    size: spec.size,
+    shortLabel: spec.shortLabel,
+    label: spec.label,
+    px: spec.px,
+    scaledPx,
+    tableColWidthPx: scaledPx + 16,
+    radiusClass: spec.radiusClass,
+  };
+}
 
 export const DEFAULT_NUMBER_GENERATOR_CONFIG: NumberGeneratorConfig = {
   quotation: {
@@ -71,6 +162,7 @@ export const DEFAULT_LAYOUT_STYLE_DEFAULTS: GlobalLayoutStyleDefaults = {
   showBankDetails: false,
   showItemNumbers: true,
   showProductThumbnails: false,
+  productThumbnailSize: 'md',
   showSkuColumn: true,
   showItemDescription: true,
   showItemQuantity: true,
@@ -172,6 +264,7 @@ export function normalizeGlobalDocumentDefaults(
     layoutStyling: {
       ...DEFAULT_LAYOUT_STYLE_DEFAULTS,
       ...rawLayout,
+      productThumbnailSize: normalizeProductThumbnailSize(rawLayout.productThumbnailSize),
       typographyScale:
         Number.isFinite(typographyScale) && typographyScale >= 0.8 && typographyScale <= 1.3
           ? typographyScale
@@ -475,6 +568,7 @@ export function buildMergedPresetConfig(
     ...(typeof style.showProductThumbnails === 'boolean' && style.showProductThumbnails
       ? { showProductThumbnails: true }
       : {}),
+    productThumbnailSize: normalizeProductThumbnailSize(style.productThumbnailSize),
     ...(typeof style.showSkuColumn === 'boolean' ? { showSkuColumn: style.showSkuColumn } : {}),
     ...(typeof style.showItemDescription === 'boolean'
       ? { showItemDescription: style.showItemDescription }
@@ -612,6 +706,8 @@ export function hasPerDocumentOverrides(
     'typographyScale',
     'paperPaddingPx',
     'showItemNumbers',
+    'showProductThumbnails',
+    'productThumbnailSize',
     'showSkuColumn',
     'showItemDescription',
     'showItemQuantity',

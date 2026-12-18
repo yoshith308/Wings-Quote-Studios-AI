@@ -766,7 +766,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </h2>
             <LiquidInfoTip
               title="Dynamic Workspace Spacing Tokens"
-              content="Switches container padding, card padding, toolbar margins, and grid gaps across the Quotation, Invoice, and Notice Builder using global CSS variables."
+              content="Switches container padding, card padding, toolbar margins, and grid gaps across the Quotation, Invoice, and Note Builder using global CSS variables."
             />
           </div>
           <span
@@ -1322,7 +1322,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            All Quotation, Invoice, and Notice QR links automatically resolve to a live, verified server URL (never an unpublished 404 preview host). You can optionally point QR codes to your own Vercel or custom company domain below.
+            All Quotation, Invoice, and Note QR links automatically resolve to a live, verified server URL (never an unpublished 404 preview host). You can optionally point QR codes to your own Vercel or custom company domain below.
           </p>
 
           <div className="rounded-2xl p-3.5 bg-white/45 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 space-y-1">

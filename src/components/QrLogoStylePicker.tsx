@@ -137,7 +137,7 @@ export const QrLogoStylePicker: React.FC<QrLogoStylePickerProps> = ({
             </h4>
             {!compact && (
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Applied across Quotation, Invoice, and Notice QR stamps &amp; high-res exports.
+                Applied across Quotation, Invoice, and Note QR stamps &amp; high-res exports.
               </p>
             )}
           </div>

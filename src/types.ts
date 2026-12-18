@@ -149,6 +149,8 @@ export type SectionLabelKey =
 
 export type SectionLabelsMap = Record<SectionLabelKey, string>;
 
+export type ProductThumbnailSize = 'sm' | 'md' | 'lg' | 'xl';
+
 export interface GlobalLayoutStyleDefaults {
   headerBannerStyle: 'split' | 'top-band' | 'frosted-card' | 'minimal-line';
   paperFrameStyle: 'none' | 'clean-line' | 'double-formal' | 'accent-bar' | 'corner-brackets';
@@ -169,6 +171,7 @@ export interface GlobalLayoutStyleDefaults {
   // Granular Item Column & Section Visibility Defaults
   showItemNumbers?: boolean;
   showProductThumbnails?: boolean;
+  productThumbnailSize?: ProductThumbnailSize;
   showSkuColumn?: boolean;
   showItemDescription?: boolean;
   showItemQuantity?: boolean;
@@ -289,6 +292,7 @@ export interface PresetLayoutConfig {
   showVatNumber: boolean;
   showDiscountColumn: boolean;
   showProductThumbnails: boolean;
+  productThumbnailSize?: ProductThumbnailSize;
   showPaymentTerms: boolean;
   showSignatureBlock: boolean;
   showFooterDisclaimer: boolean;

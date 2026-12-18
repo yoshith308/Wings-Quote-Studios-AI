@@ -137,9 +137,9 @@ test('resolvePortalHeaderBranding applies custom user portal settings across Quo
   assert.equal(defaultInv.portalTitle, 'Official Live Invoice Verification');
   assert.equal(defaultInv.verifiedBadgeText, 'Authentic Official Invoice');
 
-  const defaultNotice = resolvePortalHeaderBranding(DEFAULT_QR_VERIFICATION, 'note');
-  assert.equal(defaultNotice.portalTitle, 'Official Live Notice Verification');
-  assert.equal(defaultNotice.verifiedBadgeText, 'Authentic Official Notice');
+  const defaultNote = resolvePortalHeaderBranding(DEFAULT_QR_VERIFICATION, 'note');
+  assert.equal(defaultNote.portalTitle, 'Official Live Note Verification');
+  assert.equal(defaultNote.verifiedBadgeText, 'Authentic Official Note');
 
   const customCfg: Partial<QrVerificationConfig> = {
     ...DEFAULT_QR_VERIFICATION,
