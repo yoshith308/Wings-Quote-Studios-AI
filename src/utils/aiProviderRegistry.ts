@@ -59,8 +59,8 @@ export const AI_PROVIDER_DEFINITIONS: Record<ExternalAiProviderId, AiProviderDef
     shortLabel: 'Gemini',
     keyHint: 'AIza...',
     models: [
-      { model: 'gemini-4-hydrogen', label: 'Gemini 4 Flash' },
-      { model: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite' },
+      { model: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
+      { model: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' },
     ],
   },
   openai: {
@@ -97,8 +97,8 @@ export const WINGS_DEFAULT_MODEL_OPTION: AiModelOption = {
   provider: 'wings-default',
   providerLabel: 'Wings Built-In',
   model: 'gemini-4-hydrogen',
-  label: 'Wings Gemini (Default)',
-  subtitle: 'Built-in server Gemini · Zero setup',
+  label: 'Gemini 4 Hydrogen (Default)',
+  subtitle: 'Built-in server Gemini 4 Hydrogen · Zero setup',
 };
 
 const STORAGE_KEYS_KEY = 'wings_custom_ai_provider_keys_v1';
@@ -223,6 +223,9 @@ export function addCustomAiKey(input: {
 
   const next = [newKey, ...existing].slice(0, 12);
   saveCustomAiKeys(next);
+  if (newKey.provider === 'gemini') {
+    saveSelectedAiModelId(`${newKey.id}::gemini-4-hydrogen`);
+  }
   return { ok: true, key: newKey, keys: next };
 }
 

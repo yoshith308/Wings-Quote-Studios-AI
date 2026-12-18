@@ -7,6 +7,11 @@ export type SupportedExternalProvider =
   | 'groq'
   | 'openrouter';
 
+export interface MultiTurnChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 const PROVIDER_ENDPOINT_ALLOWLIST: Record<
   Exclude<SupportedExternalProvider, 'gemini'>,
   string
@@ -25,6 +30,22 @@ export interface CustomAiRequestHeaders {
   apiKey: string;
 }
 
+export const DEFAULT_GEMINI_TEXT_MODEL = 'gemini-4-hydrogen';
+
+const LEGACY_GEMINI_MODEL_RE =
+  /^(gemini-1\.|gemini-2\.|gemini-pro|gemini-flash|gemini-3\.1-flash-lite|default|auto)/i;
+
+/**
+ * Normalizes any missing, blank, or legacy Gemini model name to `'gemini-4-hydrogen'`.
+ */
+export function normalizeGeminiModelId(rawModel?: string): string {
+  const trimmed = String(rawModel || '').trim();
+  if (!trimmed || LEGACY_GEMINI_MODEL_RE.test(trimmed)) {
+    return DEFAULT_GEMINI_TEXT_MODEL;
+  }
+  return trimmed;
+}
+
 export function parseCustomAiHeaders(
   headers: Record<string, string | string[] | undefined>
 ): CustomAiRequestHeaders | null {
@@ -35,10 +56,10 @@ export function parseCustomAiHeaders(
   };
 
   const provider = (read('x-byok-provider') || read('x-custom-ai-provider')).toLowerCase();
-  const model = read('x-byok-model') || read('x-custom-ai-model');
+  const rawModel = read('x-byok-model') || read('x-custom-ai-model');
   const apiKey = read('x-byok-key') || read('x-custom-ai-key');
 
-  if (!provider && !model && !apiKey) {
+  if (!provider && !rawModel && !apiKey) {
     return null;
   }
 
@@ -51,6 +72,9 @@ export function parseCustomAiHeaders(
   ) {
     throw new Error('Unsupported custom AI provider.');
   }
+
+  const model = provider === 'gemini' ? normalizeGeminiModelId(rawModel) : rawModel;
+
   if (!SAFE_MODEL_RE.test(model)) {
     throw new Error('Invalid custom AI model identifier.');
   }
@@ -61,9 +85,45 @@ export function parseCustomAiHeaders(
   return { provider, model, apiKey };
 }
 
+/**
+ * Normalizes multi-turn conversation history so that:
+ * - Empty messages are stripped
+ * - Consecutive same-role messages are merged with blank lines
+ * - Conversation strictly starts with a 'user' message (required by Anthropic Claude /v1/messages)
+ * - Falls back to `fallbackUserPrompt` if no user turn exists
+ */
+export function normalizeAlternatingTurns(
+  history: MultiTurnChatMessage[] | undefined,
+  fallbackUserPrompt = 'Hello, help me prepare a quotation or official note.'
+): MultiTurnChatMessage[] {
+  const merged: MultiTurnChatMessage[] = [];
+  for (const item of history || []) {
+    const content = String(item?.content || '').trim().slice(0, 3000);
+    if (!content) continue;
+    const role: 'user' | 'assistant' = item.role === 'assistant' ? 'assistant' : 'user';
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === role) {
+      prev.content = `${prev.content}\n\n${content}`;
+    } else {
+      merged.push({ role, content });
+    }
+  }
+
+  // Drop leading assistant greeting turns so Claude /v1/messages strictly starts with 'user'
+  while (merged.length > 0 && merged[0].role !== 'user') {
+    merged.shift();
+  }
+
+  if (merged.length === 0) {
+    return [{ role: 'user', content: fallbackUserPrompt }];
+  }
+
+  return merged;
+}
+
 function sanitizeUpstreamError(provider: SupportedExternalProvider, status: number): string {
   if (status === 401 || status === 403) {
-    return `${provider.toUpperCase()} rejected the API key (HTTP ${status}). Verify your key in Settings -> AI Models & Keys.`;
+    return `${provider.toUpperCase()} rejected the API key (HTTP ${status}). Verify your key in Settings -> AI Providers & Keys.`;
   }
   if (status === 429) {
     return `${provider.toUpperCase()} rate limit or quota reached (HTTP 429). Try switching models or waiting a moment.`;
@@ -77,7 +137,8 @@ function sanitizeUpstreamError(provider: SupportedExternalProvider, status: numb
 export async function callCustomAiProviderText(params: {
   custom: CustomAiRequestHeaders;
   systemInstruction: string;
-  userPrompt: string;
+  userPrompt?: string;
+  history?: MultiTurnChatMessage[];
   jsonMode?: boolean;
   maxTokens?: number;
   highThinking?: boolean;
@@ -86,24 +147,35 @@ export async function callCustomAiProviderText(params: {
   const {
     custom,
     systemInstruction,
-    userPrompt,
+    userPrompt = 'Hello, help me prepare a quotation or official note.',
+    history,
     jsonMode = false,
     maxTokens = 1400,
     highThinking = false,
     timeoutMs = 26_000,
   } = params;
 
+  const turns = normalizeAlternatingTurns(
+    history && history.length > 0 ? history : [{ role: 'user', content: userPrompt }],
+    userPrompt
+  );
+
   if (custom.provider === 'gemini') {
+    const resolvedModel = normalizeGeminiModelId(custom.model);
     const ai = new GoogleGenAI({
       apiKey: custom.apiKey,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
     const isHydrogenOrNeon =
-      custom.model.includes('gemini-4-hydrogen') || custom.model.includes('gemini-4-neon');
+      resolvedModel.includes('gemini-4-hydrogen') || resolvedModel.includes('gemini-4-neon');
+    const geminiContents = turns.map((t) => ({
+      role: t.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: t.content }],
+    }));
     const resp = await Promise.race([
       ai.models.generateContent({
-        model: custom.model,
-        contents: userPrompt,
+        model: resolvedModel,
+        contents: geminiContents,
         config: {
           systemInstruction,
           ...(isHydrogenOrNeon
@@ -139,7 +211,7 @@ export async function callCustomAiProviderText(params: {
         model: custom.model,
         max_tokens: maxTokens,
         system: systemInstruction,
-        messages: [{ role: 'user', content: userPrompt }],
+        messages: turns.map((t) => ({ role: t.role, content: t.content })),
       }),
     });
     if (!resp.ok) {
@@ -171,7 +243,7 @@ export async function callCustomAiProviderText(params: {
     temperature: 0.25,
     messages: [
       { role: 'system', content: systemInstruction },
-      { role: 'user', content: userPrompt },
+      ...turns.map((t) => ({ role: t.role, content: t.content })),
     ],
   };
   if (jsonMode && custom.provider !== 'openrouter') {

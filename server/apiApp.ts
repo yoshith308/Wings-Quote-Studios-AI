@@ -5,7 +5,7 @@ import nodemailer from 'nodemailer';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, Modality, ThinkingLevel, Type } from '@google/genai';
 import { sanitizeSvgMarkup } from '../src/utils/svgSanitizer.js';
 import {
   parseUserAgentSummary,
@@ -15,11 +15,13 @@ import type { PublicActivityEvent, PublicActivityEventType, PublicViewTelemetry 
 import { extractClientIpAddress, resolveIpGeolocation } from './ipGeolocation.js';
 import {
   HIDDEN_PRICE_SYSTEM_GUARD,
+  PUBLIC_AI_ISOLATION_GUARD,
   preparePublicSnapshotForAi,
   stripHeavyMediaForPrompt,
 } from './aiPromptSanitizer.js';
 import {
   callCustomAiProviderText,
+  normalizeAlternatingTurns,
   parseCustomAiHeaders,
 } from './customAiProxy.js';
 import {
@@ -2265,17 +2267,26 @@ Rules:
    - Transform their raw thoughts into a crisp, well-structured formal business Note inside "noteDraft" with clear paragraph separation (double newlines \\n\\n), bold headings (**Heading**), and clean bullet points (- ).
    - Unless the user explicitly asks for the Note document itself to be written in Sinhala, format the formal Note document in polished business English while chatting/confirming with the user in their spoken language (Sinhala/Singlish/English).
    - If the user says they are ready to paste/put it into a new Note (e.g. "හරි, ඒක අලුත් Note එකකට දාන්න", "note එකට දාන්න", "use this in a new note", "paste into note", "create the note"), emit a cursorAction with type "create_formatted_note", label "Creating Official Note", and include the full finalized "noteDraft" inside BOTH top-level "noteDraft" and that cursorAction's "noteDraft".
-2. QUOTATION & INVOICE COMMANDS:
-   - If the user asks to create a new quotation or invoice, emit "new_quotation" or "new_invoice" plus any named client ("select_crm") and items ("add_item").
-   - If the user asks to build a quotation without specifying a client (and clients exist), set promptType to "select_crm".
-   - If the user asks to add items without specifying which catalog items (and items exist), set promptType to "select_items".
-   - If the user asks to export PDF, emit "open_export". If they ask to switch tabs, emit "navigate" with targetId in ["builder","quotations","pipeline","catalog","crm","presets","analytics","studio3d","settings"].
+2. STEP-BY-STEP CONVERSATIONAL QUOTATION & INVOICE BUILDING:
+   - Guide the user naturally step-by-step instead of overwhelming them:
+     * Step 1 (Client): If the user asks to create/build a quotation or invoice and hasn't confirmed a client yet (and CRM clients exist), emit "new_quotation" or "new_invoice" if requested, ask them to choose the client, and set "promptType": "select_crm". If they named a matching CRM client (e.g. "Michelin"), emit "new_quotation" (or "new_invoice") + "select_crm" with that client's id, and set "promptType": "select_items" to proceed to Step 2!
+     * Step 2 (Items): Once a client is chosen (or when the user asks to add products without specifying which ones), set "promptType": "select_items" so an inline Catalog Picker appears in the chat stream. If they named specific items & quantities, emit "add_item" actions directly.
+     * Step 3 (Review & Actions): Once items are added or when the user is ready to finish, offer next steps like saving ("save_quote"), exporting PDF ("open_export"), or sharing live QR ("open_qr") inside "cursorActions" when requested.
+   - If they ask to switch tabs, emit "navigate" with targetId in ["builder","quotations","pipeline","catalog","crm","presets","analytics","studio3d","settings"].
 3. Keep "reply" natural, crisp, and ready for Text-to-Speech (1-3 clear sentences). Never dump raw JSON or markdown symbols into "reply".`;
 
-      const transcript = (Array.isArray(messages) ? messages : [])
-        .slice(-14)
-        .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.text || '').slice(0, 1800)}`)
-        .join('\n');
+      const structuredHistory = (Array.isArray(messages) ? messages : [])
+        .slice(-16)
+        .map((m) => ({
+          role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+          content: String(m.text || '').trim().slice(0, 2200),
+        }))
+        .filter((m) => Boolean(m.content));
+
+      const normalizedTurns = normalizeAlternatingTurns(
+        structuredHistory,
+        'Hello, help me prepare a quotation or official note.'
+      );
 
       const fallbackParsed = {
         reply: 'I am ready to help draft a formal Note or build a quotation.',
@@ -2288,7 +2299,7 @@ Rules:
         const rawText = await callCustomAiProviderText({
           custom: customHeaders,
           systemInstruction,
-          userPrompt: transcript || 'Hello, help me prepare a quotation or official note.',
+          history: normalizedTurns,
           jsonMode: true,
           maxTokens: 1600,
           highThinking,
@@ -2304,6 +2315,8 @@ Rules:
           noteDraft: parsed.noteDraft && typeof parsed.noteDraft === 'object' ? parsed.noteDraft : null,
           providerUsed: customHeaders.provider,
           modelUsed: customHeaders.model,
+          provider: customHeaders.provider,
+          model: customHeaders.model,
         });
       }
 
@@ -2321,10 +2334,15 @@ Rules:
         required: ['subject', 'body'],
       };
 
+      const geminiContents = normalizedTurns.map((t) => ({
+        role: t.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: t.content }],
+      }));
+
       const response = await runWithKeyRotation((ai) =>
         ai.models.generateContent({
           model: 'gemini-4-hydrogen',
-          contents: transcript || 'Hello, help me prepare a quotation or official note.',
+          contents: geminiContents,
           config: {
             systemInstruction,
             thinkingConfig: {
@@ -2337,7 +2355,7 @@ Rules:
                 reply: { type: Type.STRING, description: 'Natural concise response to display and optionally speak.' },
                 promptType: {
                   type: Type.STRING,
-                  description: 'Either "none", "select_crm", or "select_items" to display an always-open interactive selection box.',
+                  description: 'Either "none", "select_crm", or "select_items" to display an inline interactive picker card.',
                 },
                 noteDraft: noteDraftSchema,
                 cursorActions: {
@@ -2376,6 +2394,8 @@ Rules:
         noteDraft: parsed.noteDraft && typeof parsed.noteDraft === 'object' ? parsed.noteDraft : null,
         providerUsed: 'wings-default',
         modelUsed: 'gemini-4-hydrogen',
+        provider: 'wings-default',
+        model: 'gemini-4-hydrogen',
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'AI chat failed';
@@ -2641,7 +2661,7 @@ If catalog or quotation history is still small, provide tailored baseline procur
 
       const candidateModels: { model: string; useThinking: boolean }[] = [
         { model: 'gemini-4-hydrogen', useThinking: true },
-        { model: 'gemini-3.1-flash-lite', useThinking: false },
+        { model: 'gemini-3.5-flash-lite', useThinking: false },
       ];
 
       let responseText: string | undefined;
@@ -2703,8 +2723,8 @@ If catalog or quotation history is still small, provide tailored baseline procur
   ): Promise<string> => {
     const PUBLIC_AI_TIMEOUT_MS = 22_000;
     const candidates: Array<{ model: string; useLowThinking: boolean; useTemp: boolean }> = [
-      { model: 'gemini-3.1-flash-lite', useLowThinking: false, useTemp: true },
       { model: 'gemini-4-hydrogen', useLowThinking: true, useTemp: false },
+      { model: 'gemini-3.5-flash-lite', useLowThinking: false, useTemp: true },
     ];
     let lastError: unknown = null;
     const deadline = Date.now() + PUBLIC_AI_TIMEOUT_MS;
@@ -2772,12 +2792,11 @@ If catalog or quotation history is still small, provide tailored baseline procur
         : '';
 
       const systemInstruction = `You are the official verified client support agent on the Wings Enterprises live QR Portal.
-LANGUAGE RULE: ALWAYS reply in the exact language the client writes in (fluent natural Sinhala / සිංහල, Singlish, Tamil, or English).
-Answer accurately, politely, and concisely (2-4 crisp sentences) using ONLY the verified server document data below. Never invent terms or numbers not present in the document.
+${PUBLIC_AI_ISOLATION_GUARD}
+LANGUAGE RULE: ALWAYS reply in the exact language the client writes or speaks in (fluent natural Sinhala / සිංහල, Singlish, Tamil, or English).
+Answer accurately, politely, and concisely (2-4 crisp sentences) using ONLY the strictly allowlisted public document and public footer contact details below. Never invent terms or numbers not present in the document.
 ${sanitized.pricingHidden ? `CRITICAL PRICE PRIVACY RULE: ${HIDDEN_PRICE_SYSTEM_GUARD}` : ''}
-Document Type: ${sanitized.documentMode.toUpperCase()}
-Verified Document Data: ${JSON.stringify(sanitized.safeQuoteData)}
-Preset / Terms Data: ${JSON.stringify(sanitized.safePresetData)}`;
+Allowlisted Public Document & Footer Contact: ${JSON.stringify(sanitized.allowlistedContext)}`;
 
       const reply = await generateFastPublicReply(
         systemInstruction,
@@ -2793,7 +2812,7 @@ Preset / Terms Data: ${JSON.stringify(sanitized.safePresetData)}`;
     }
   });
 
-  // Public Quote Q&A Concierge (server-side snapshot lookup only + Volume Multiplier & Currency Simulator context)
+  // Public Quote Q&A Concierge (server-side snapshot lookup only + Strict Zero-Leak Allowlist + Volume Simulator)
   app.post('/api/ai/public-quote-qa', async (req, res) => {
     try {
       const {
@@ -2802,12 +2821,14 @@ Preset / Terms Data: ${JSON.stringify(sanitized.safePresetData)}`;
         volumeMultiplier = 1,
         displayCurrency,
         history = [],
+        liveVoiceMode = false,
       } = req.body as {
         shareId?: string;
         question?: string;
         volumeMultiplier?: number;
         displayCurrency?: string;
         history?: { role: string; text: string }[];
+        liveVoiceMode?: boolean;
       };
 
       const safeShareId = String(shareId || '').trim();
@@ -2837,15 +2858,19 @@ Preset / Terms Data: ${JSON.stringify(sanitized.safePresetData)}`;
 
       const simulatorLine = sanitized.pricingHidden
         ? `CRITICAL PRICE PRIVACY RULE: ${HIDDEN_PRICE_SYSTEM_GUARD}`
-        : `Active client simulator context: Volume Multiplier = ${clampedMultiplier}x, Preview Currency = ${safeCurrency || 'Quotation Default'}. If the client asks about scaled order volumes, compute exact multiplied quantities and subtotals accurately.`;
+        : `Active client simulator context: Volume Multiplier = ${clampedMultiplier}x, Preview Currency = ${safeCurrency || 'Quotation Default'}. If the client asks about scaled order volumes, compute exact multiplied quantities and subtotals accurately from the allowlisted visible items.`;
+
+      const voiceLine = liveVoiceMode
+        ? 'LIVE VOICE MODE IS ACTIVE: Keep your reply warm, natural, and concise (1-3 spoken sentences) with zero markdown formatting so it sounds smooth when spoken aloud.'
+        : '';
 
       const systemInstruction = `You are the official verified client concierge on the Wings Quote Studio live QR portal.
-LANGUAGE RULE: ALWAYS reply in the exact language the client writes in (fluent natural Sinhala / සිංහල, Singlish, Tamil, or English).
-Answer accurately, politely, and concisely (2-4 crisp sentences) using ONLY the verified server document data below.
+${PUBLIC_AI_ISOLATION_GUARD}
+LANGUAGE RULE: ALWAYS reply in the exact language the client writes or speaks in (fluent natural Sinhala / සිංහල, Singlish, Tamil, or English).
+${voiceLine}
+Answer accurately, politely, and concisely (2-4 crisp sentences) using ONLY the strictly allowlisted public document and public footer contact details below.
 ${simulatorLine}
-Document Type: ${sanitized.documentMode.toUpperCase()}
-Verified Document Data: ${JSON.stringify(sanitized.safeQuoteData)}
-Preset / Terms Data: ${JSON.stringify(sanitized.safePresetData)}`;
+Allowlisted Public Document & Footer Contact: ${JSON.stringify(sanitized.allowlistedContext)}`;
 
       const reply = await generateFastPublicReply(
         systemInstruction,
@@ -3672,6 +3697,256 @@ Return JSON with:
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Audio transcription failed';
       res.status(500).json({ error: msg });
+    }
+  });
+
+  // =========================================================================
+  // Gemini 4 Live API Ephemeral Token Endpoints (gemini-4-live, v1beta)
+  // Server mints single-use short-lived constrained tokens; GEMINI_API_KEY
+  // is NEVER sent to the browser.
+  // =========================================================================
+  const publicLiveTokenLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 12,
+    label: 'public live voice',
+  });
+
+  const mintGeminiLiveEphemeralToken = async (params: {
+    customApiKey?: string;
+    systemInstruction: string;
+    voiceName?: string;
+  }): Promise<{ ephemeralToken: string; model: 'gemini-4-live'; apiVersion: 'v1beta' | 'v1alpha' }> => {
+    const { customApiKey, systemInstruction, voiceName = 'Zephyr' } = params;
+    const now = Date.now();
+    const expireTime = new Date(now + 20 * 60 * 1000).toISOString();
+    const newSessionExpireTime = new Date(now + 2 * 60 * 1000).toISOString();
+
+    const createWithKeyAndVersion = async (
+      apiKey: string,
+      apiVersion: 'v1beta' | 'v1alpha'
+    ): Promise<{ ephemeralToken: string; model: 'gemini-4-live'; apiVersion: 'v1beta' | 'v1alpha' }> => {
+      const liveAi = new GoogleGenAI({
+        apiKey,
+        apiVersion,
+        httpOptions: {
+          apiVersion,
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+      const token = await liveAi.authTokens.create({
+        config: {
+          uses: 1,
+          expireTime,
+          newSessionExpireTime,
+          liveConnectConstraints: {
+            model: 'gemini-4-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
+              },
+              systemInstruction,
+            },
+          },
+        },
+      });
+      if (!token?.name) {
+        throw new Error('Gemini Live ephemeral token response did not include a token name.');
+      }
+      return {
+        ephemeralToken: token.name,
+        model: 'gemini-4-live',
+        apiVersion,
+      };
+    };
+
+    const runWithVersionFallback = async (apiKey: string) => {
+      try {
+        return await createWithKeyAndVersion(apiKey, 'v1beta');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const isVersionMismatch =
+          msg.includes('404') ||
+          msg.includes('NOT_FOUND') ||
+          msg.includes('v1alpha') ||
+          msg.includes('Method not found');
+        if (!isVersionMismatch) throw err;
+        return await createWithKeyAndVersion(apiKey, 'v1alpha');
+      }
+    };
+
+    if (customApiKey) {
+      return await runWithVersionFallback(customApiKey);
+    }
+
+    const pool = getApiKeyPool();
+    if (pool.length === 0) {
+      throw new Error('GEMINI_API_KEY is not configured on the server.');
+    }
+    let lastError: unknown = null;
+    const maxAttempts = Math.max(pool.length, 2);
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const keyIdx = (activeKeyIndex + attempt) % pool.length;
+      try {
+        const result = await runWithVersionFallback(pool[keyIdx]);
+        activeKeyIndex = keyIdx;
+        return result;
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isRotatable =
+          msg.includes('429') ||
+          msg.includes('RESOURCE_EXHAUSTED') ||
+          msg.includes('503') ||
+          msg.includes('UNAVAILABLE') ||
+          msg.includes('quota');
+        if (!isRotatable) throw err;
+        activeKeyIndex = (keyIdx + 1) % pool.length;
+        if (attempt < maxAttempts - 1) {
+          await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+        }
+      }
+    }
+    throw lastError || new Error('Unable to initialize Gemini 4 Live voice session.');
+  };
+
+  // Signed-In Workspace Gemini 4 Live ephemeral token
+  app.post('/api/ai/live-token', requireAuth, async (req, res) => {
+    try {
+      const {
+        language = 'auto',
+        activeTab = 'builder',
+        customers = [],
+        items = [],
+      } = req.body as {
+        language?: string;
+        activeTab?: string;
+        customers?: Array<{ businessName?: string; contactPerson?: string }>;
+        items?: Array<{ name?: string; sku?: string; unitPrice?: number; unit?: string }>;
+      };
+
+      let customGeminiKey: string | undefined;
+      try {
+        const customHeaders = parseCustomAiHeaders(req.headers);
+        if (customHeaders?.provider === 'gemini' && customHeaders.apiKey) {
+          customGeminiKey = customHeaders.apiKey;
+        }
+      } catch {
+        // Ignore non-Gemini or malformed BYOK headers and fall back to server key pool
+      }
+
+      const safeCustomers = stripHeavyMediaForPrompt(
+        Array.isArray(customers)
+          ? customers.slice(0, 20).map((c) => ({
+              businessName: String(c?.businessName || '').slice(0, 80),
+              contactPerson: String(c?.contactPerson || '').slice(0, 60),
+            }))
+          : []
+      );
+      const safeItems = stripHeavyMediaForPrompt(
+        Array.isArray(items)
+          ? items.slice(0, 25).map((i) => ({
+              name: String(i?.name || '').slice(0, 80),
+              sku: String(i?.sku || '').slice(0, 40),
+              unitPrice: Number(i?.unitPrice) || 0,
+              unit: String(i?.unit || '').slice(0, 20),
+            }))
+          : []
+      );
+
+      const langGuide =
+        language === 'si-LK'
+          ? 'Speak naturally in warm, clear Sinhala (සිංහල) unless the user speaks English.'
+          : language === 'en-US'
+            ? 'Speak clearly in concise executive English unless the user speaks Sinhala or Tamil.'
+            : 'Automatically match the exact language the user speaks in (natural Sinhala / සිංහල, Singlish, Tamil, or English).';
+
+      const systemInstruction = `You are Wings AI Live, the real-time voice operations assistant for the Wings Enterprises Quotation, Invoice & Official Note Suite.
+${langGuide}
+Keep replies natural, warm, and concise (1-3 spoken sentences) with zero markdown or bullet syntax because you are speaking aloud.
+Guide the user step-by-step when preparing quotations, invoices, or formal official notes (confirming client, items/quantities, terms, or note subject/body).
+Active Workspace Tab: ${String(activeTab || 'builder').slice(0, 40)}
+Available CRM Clients (summary): ${JSON.stringify(safeCustomers)}
+Available Catalog Items (summary): ${JSON.stringify(safeItems)}`;
+
+      const minted = await mintGeminiLiveEphemeralToken({
+        customApiKey: customGeminiKey,
+        systemInstruction,
+        voiceName: 'Zephyr',
+      });
+
+      return res.json(minted);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to create Live voice session token.';
+      return res.status(502).json({ error: msg });
+    }
+  });
+
+  // Public QR Portal Gemini 4 Live ephemeral token (rate-limited + Strict Zero-Leak Allowlist locked server-side)
+  app.post('/api/ai/public-live-token', publicLiveTokenLimiter, async (req, res) => {
+    try {
+      const {
+        shareId = '',
+        language = 'auto',
+        volumeMultiplier = 1,
+        displayCurrency,
+      } = req.body as {
+        shareId?: string;
+        language?: string;
+        volumeMultiplier?: number;
+        displayCurrency?: string;
+      };
+
+      const safeShareId = String(shareId || '').trim();
+      if (!SHARE_ID_RE.test(safeShareId)) {
+        return res.status(400).json({ error: 'A valid published shareId is required.' });
+      }
+
+      const snapshot = await resolveServerSidePublicSnapshot(safeShareId);
+      if (!snapshot) {
+        return res.status(404).json({ error: 'Published quotation record was not found.' });
+      }
+
+      const sanitized = preparePublicSnapshotForAi(snapshot);
+      const clampedMultiplier = Math.max(0.1, Math.min(1000, Number(volumeMultiplier) || 1));
+      const safeCurrency =
+        typeof displayCurrency === 'string' ? displayCurrency.trim().slice(0, 10) : '';
+
+      const langGuide =
+        language === 'si-LK'
+          ? 'Speak naturally in polite Sinhala (සිංහල) unless the visitor speaks English.'
+          : language === 'en-US'
+            ? 'Speak clearly in polite executive English unless the visitor speaks Sinhala or Tamil.'
+            : 'ALWAYS reply in the exact language the client speaks in (fluent natural Sinhala / සිංහල, Singlish, Tamil, or English).';
+
+      const simulatorLine = sanitized.pricingHidden
+        ? `CRITICAL PRICE PRIVACY RULE: ${HIDDEN_PRICE_SYSTEM_GUARD}`
+        : `Active client simulator context: Volume Multiplier = ${clampedMultiplier}x, Preview Currency = ${safeCurrency || 'Quotation Default'}. If asked about scaled order volumes, compute exact multiplied totals from the allowlisted visible items.`;
+
+      const systemInstruction = `You are the official verified live voice concierge on the Wings Quote Studio Public QR Portal.
+${PUBLIC_AI_ISOLATION_GUARD}
+${langGuide}
+Keep your spoken replies warm, polite, and concise (1-3 crisp sentences) with zero markdown formatting.
+Answer using ONLY the strictly allowlisted public document and public footer contact details below.
+${simulatorLine}
+Allowlisted Public Document & Footer Contact: ${JSON.stringify(sanitized.allowlistedContext)}`;
+
+      const minted = await mintGeminiLiveEphemeralToken({
+        systemInstruction,
+        voiceName: 'Kore',
+      });
+
+      return res.json(minted);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to create public Live voice token.';
+      return res.status(502).json({ error: msg });
     }
   });
 

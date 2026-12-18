@@ -1,0 +1,1187 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  Mic,
+  Pause,
+  Play,
+  X,
+  Subtitles,
+  Radio,
+  Loader2,
+  Volume2,
+} from 'lucide-react';
+import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
+import { GeminiLiveVoiceSession, type LiveTokenPayload } from '../utils/geminiLiveClient';
+
+export type LiveVoiceLanguage = 'auto' | 'si-LK' | 'en-US';
+export type LiveVoicePhase =
+  | 'connecting'
+  | 'listening'
+  | 'thinking'
+  | 'speaking'
+  | 'on_hold'
+  | 'fallback_idle';
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0?: SpeechRecognitionAlternativeLike;
+}
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+interface SpeechRecognitionErrorEventLike {
+  error?: string;
+}
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onstart: (() => void) | null;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((ev: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
+}
+
+export interface LiveVoiceStageProps {
+  open: boolean;
+  mode: 'workspace' | 'public';
+  title?: string;
+  subtitle?: string;
+  language: LiveVoiceLanguage;
+  onChangeLanguage: (lang: LiveVoiceLanguage) => void;
+  onSubmitTranscript: (
+    spokenText: string,
+    language: LiveVoiceLanguage
+  ) => Promise<{ replyText: string }>;
+  fetchLiveToken?: (language: LiveVoiceLanguage) => Promise<LiveTokenPayload>;
+  onLiveTurnComplete?: (turn: { userText: string; assistantText: string }) => void;
+  onEnd: () => void;
+  floatingCard?: React.ReactNode;
+  useServerTts?: boolean;
+  useServerTranscribeFallback?: boolean;
+}
+
+export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
+  open,
+  mode,
+  title = 'Wings Live',
+  subtitle,
+  language,
+  onChangeLanguage,
+  onSubmitTranscript,
+  fetchLiveToken,
+  onLiveTurnComplete,
+  onEnd,
+  floatingCard,
+  useServerTts = false,
+  useServerTranscribeFallback = false,
+}) => {
+  const [phase, setPhase] = useState<LiveVoicePhase>('connecting');
+  const [liveEngine, setLiveEngine] = useState<'connecting' | 'gemini-4-live' | 'fallback'>(
+    'connecting'
+  );
+  const [reconnectNonce, setReconnectNonce] = useState(0);
+  const [captionsEnabled, setCaptionsEnabled] = useState(true);
+  const [userCaption, setUserCaption] = useState('');
+  const [aiCaption, setAiCaption] = useState('');
+  const [notice, setNotice] = useState('');
+  const [fallbackRecording, setFallbackRecording] = useState(false);
+
+  const activeRef = useRef(false);
+  const onHoldRef = useRef(false);
+  const phaseRef = useRef<LiveVoicePhase>('connecting');
+  const languageRef = useRef<LiveVoiceLanguage>(language);
+  const onSubmitRef = useRef(onSubmitTranscript);
+  const fetchLiveTokenRef = useRef(fetchLiveToken);
+  const onLiveTurnCompleteRef = useRef(onLiveTurnComplete);
+  const liveSessionRef = useRef<GeminiLiveVoiceSession | null>(null);
+  const liveActiveRef = useRef(false);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const restartTimerRef = useRef<number | null>(null);
+  const speechFallbackRef = useRef(false);
+
+  // Web Audio API real-time waveform & barge-in energy refs (used in fallback voice mode)
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const audioLevelRef = useRef(0);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const bargeInFramesRef = useRef(0);
+
+  // Fallback MediaRecorder refs (Workspace only when SpeechRecognition unavailable)
+  const fallbackRecorderRef = useRef<MediaRecorder | null>(null);
+  const fallbackChunksRef = useRef<Blob[]>([]);
+
+  useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
+
+  useEffect(() => {
+    onSubmitRef.current = onSubmitTranscript;
+  }, [onSubmitTranscript]);
+
+  useEffect(() => {
+    fetchLiveTokenRef.current = fetchLiveToken;
+  }, [fetchLiveToken]);
+
+  useEffect(() => {
+    onLiveTurnCompleteRef.current = onLiveTurnComplete;
+  }, [onLiveTurnComplete]);
+
+  const setPhaseSynced = useCallback((next: LiveVoicePhase) => {
+    phaseRef.current = next;
+    setPhase(next);
+  }, []);
+
+  const clearRestartTimer = useCallback(() => {
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+  }, []);
+
+  const stopRecognition = useCallback(() => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.abort();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+  }, []);
+
+  const stopTts = useCallback(() => {
+    if (activeAudioRef.current) {
+      try {
+        activeAudioRef.current.pause();
+        activeAudioRef.current.src = '';
+      } catch {
+        // ignore
+      }
+      activeAudioRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const stopFallbackRecorder = useCallback(() => {
+    if (fallbackRecorderRef.current && fallbackRecorderRef.current.state !== 'inactive') {
+      try {
+        fallbackRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    fallbackRecorderRef.current = null;
+    setFallbackRecording(false);
+  }, []);
+
+  const stopMicAnalyser = useCallback(() => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    analyserRef.current = null;
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    if (micStreamRef.current) {
+      micStreamRef.current.getTracks().forEach((t) => t.stop());
+      micStreamRef.current = null;
+    }
+    audioLevelRef.current = 0;
+  }, []);
+
+  const speakWithBrowserSynthesis = useCallback(
+    (text: string): Promise<void> =>
+      new Promise((resolve) => {
+        if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text.trim()) {
+          resolve();
+          return;
+        }
+        try {
+          window.speechSynthesis.cancel();
+          const utterance = new SpeechSynthesisUtterance(text);
+          const hasSinhala = /[\u0D80-\u0DFF]/.test(text);
+          utterance.lang =
+            languageRef.current === 'si-LK' || hasSinhala ? 'si-LK' : 'en-US';
+          utterance.rate = 1.02;
+          utterance.onend = () => resolve();
+          utterance.onerror = () => resolve();
+          window.speechSynthesis.speak(utterance);
+        } catch {
+          resolve();
+        }
+      }),
+    []
+  );
+
+  const speakReplyAloud = useCallback(
+    async (text: string): Promise<void> => {
+      const clean = text.trim();
+      if (!clean || !activeRef.current) return;
+      stopTts();
+
+      if (!useServerTts) {
+        await speakWithBrowserSynthesis(clean);
+        return;
+      }
+
+      try {
+        const resp = await authFetch('/api/ai/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: clean.slice(0, 650),
+            voiceName: 'Kore',
+          }),
+        });
+        if (!resp.ok || !activeRef.current) {
+          if (activeRef.current) await speakWithBrowserSynthesis(clean);
+          return;
+        }
+        const data = (await resp.json()) as { audioDataUrl?: string };
+        if (!data.audioDataUrl || !activeRef.current) {
+          if (activeRef.current) await speakWithBrowserSynthesis(clean);
+          return;
+        }
+        await new Promise<void>((resolve) => {
+          const audio = new Audio(data.audioDataUrl);
+          activeAudioRef.current = audio;
+          const done = () => {
+            if (activeAudioRef.current === audio) activeAudioRef.current = null;
+            resolve();
+          };
+          audio.onended = done;
+          audio.onerror = () => {
+            done();
+            if (activeRef.current) void speakWithBrowserSynthesis(clean);
+          };
+          audio.play().catch(() => {
+            done();
+            if (activeRef.current) void speakWithBrowserSynthesis(clean);
+          });
+        });
+      } catch {
+        if (activeRef.current) {
+          await speakWithBrowserSynthesis(clean);
+        }
+      }
+    },
+    [speakWithBrowserSynthesis, stopTts, useServerTts]
+  );
+
+  // Forward ref to cleanly loop listening -> thinking -> speaking -> listening
+  const startListeningRef = useRef<() => void>(() => {});
+
+  const handleUserTurn = useCallback(
+    async (spokenText: string) => {
+      const cleaned = spokenText.trim();
+      if (!cleaned || !activeRef.current) {
+        if (activeRef.current && !onHoldRef.current) {
+          startListeningRef.current();
+        }
+        return;
+      }
+
+      stopRecognition();
+      setUserCaption(cleaned);
+      setPhaseSynced('thinking');
+
+      try {
+        const { replyText } = await onSubmitRef.current(cleaned, languageRef.current);
+        if (!activeRef.current) return;
+
+        if (replyText) {
+          setAiCaption(replyText);
+          setPhaseSynced('speaking');
+          bargeInFramesRef.current = 0;
+          await speakReplyAloud(replyText);
+        }
+      } catch {
+        if (activeRef.current) {
+          setNotice('Connection paused briefly — tap the mic to try again.');
+        }
+      }
+
+      if (!activeRef.current) return;
+
+      if (onHoldRef.current) {
+        setPhaseSynced('on_hold');
+      } else if (!speechFallbackRef.current) {
+        clearRestartTimer();
+        restartTimerRef.current = window.setTimeout(() => {
+          if (activeRef.current && !onHoldRef.current) {
+            startListeningRef.current();
+          }
+        }, 240);
+      } else {
+        setPhaseSynced('fallback_idle');
+      }
+    },
+    [clearRestartTimer, setPhaseSynced, speakReplyAloud, stopRecognition]
+  );
+
+  const startListening = useCallback(() => {
+    if (!activeRef.current || onHoldRef.current) {
+      setPhaseSynced(onHoldRef.current ? 'on_hold' : 'listening');
+      return;
+    }
+
+    stopRecognition();
+    const SpeechRecCtor = getSpeechRecognitionCtor();
+    if (!SpeechRecCtor || speechFallbackRef.current) {
+      speechFallbackRef.current = true;
+      setNotice(
+        useServerTranscribeFallback
+          ? 'Tap the microphone button below to speak your next turn.'
+          : 'Live speech recognition is unavailable in this browser. Switch to Chrome or Safari, or type below.'
+      );
+      setPhaseSynced('fallback_idle');
+      return;
+    }
+
+    try {
+      const recognition = new SpeechRecCtor();
+      const browserLang =
+        typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('si')
+          ? 'si-LK'
+          : 'en-US';
+      recognition.lang =
+        languageRef.current === 'si-LK'
+          ? 'si-LK'
+          : languageRef.current === 'en-US'
+            ? 'en-US'
+            : browserLang;
+      recognition.continuous = false;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+
+      let finalTranscript = '';
+      let handled = false;
+
+      recognition.onstart = () => {
+        if (!activeRef.current) return;
+        setNotice('');
+        setPhaseSynced('listening');
+      };
+
+      recognition.onresult = (ev) => {
+        let interim = '';
+        for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
+          const res = ev.results[i];
+          const text = res?.[0]?.transcript || '';
+          if (res?.isFinal) {
+            finalTranscript += `${text} `;
+          } else {
+            interim += text;
+          }
+        }
+        const combined = `${finalTranscript}${interim}`.trim();
+        if (combined) {
+          setUserCaption(combined);
+        }
+        if (finalTranscript.trim() && !handled) {
+          handled = true;
+          void handleUserTurn(finalTranscript.trim());
+        }
+      };
+
+      recognition.onerror = (ev) => {
+        const err = ev.error || '';
+        if (err === 'no-speech' || err === 'aborted') return;
+        if (err === 'not-allowed' || err === 'service-not-allowed') {
+          setNotice('Microphone access is needed for Live Voice.');
+          onHoldRef.current = true;
+          setPhaseSynced('on_hold');
+          return;
+        }
+        speechFallbackRef.current = true;
+        setNotice(
+          useServerTranscribeFallback
+            ? 'Switched to tap-to-speak capture — press the mic button to speak.'
+            : 'Voice service paused — tap the mic button to retry.'
+        );
+        setPhaseSynced('fallback_idle');
+      };
+
+      recognition.onend = () => {
+        if (!activeRef.current || onHoldRef.current || handled) return;
+        if (finalTranscript.trim()) {
+          handled = true;
+          void handleUserTurn(finalTranscript.trim());
+          return;
+        }
+        if (phaseRef.current === 'listening' && !speechFallbackRef.current) {
+          clearRestartTimer();
+          restartTimerRef.current = window.setTimeout(() => {
+            if (activeRef.current && !onHoldRef.current && phaseRef.current === 'listening') {
+              startListeningRef.current();
+            }
+          }, 300);
+        }
+      };
+
+      recognitionRef.current = recognition;
+      setPhaseSynced('listening');
+      recognition.start();
+    } catch {
+      speechFallbackRef.current = true;
+      setPhaseSynced('fallback_idle');
+    }
+  }, [clearRestartTimer, handleUserTurn, setPhaseSynced, stopRecognition, useServerTranscribeFallback]);
+
+  useEffect(() => {
+    startListeningRef.current = startListening;
+  }, [startListening]);
+
+  const toggleFallbackCapture = useCallback(async () => {
+    if (!activeRef.current || !useServerTranscribeFallback) return;
+
+    if (fallbackRecording && fallbackRecorderRef.current) {
+      try {
+        fallbackRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+      setFallbackRecording(false);
+      return;
+    }
+
+    stopTts();
+    try {
+      const stream =
+        micStreamRef.current || (await navigator.mediaDevices.getUserMedia({ audio: true }));
+      const recorder = new MediaRecorder(stream);
+      fallbackChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) fallbackChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        setFallbackRecording(false);
+        const blob = new Blob(fallbackChunksRef.current, {
+          type: recorder.mimeType || 'audio/webm',
+        });
+        if (blob.size < 400 || !activeRef.current) return;
+        setPhaseSynced('thinking');
+        const reader = new FileReader();
+        reader.onloadend = async () => {
+          const dataUrl = String(reader.result || '');
+          try {
+            const resp = await authFetch('/api/ai/transcribe', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                audioBase64: dataUrl,
+                mimeType: blob.type || 'audio/webm',
+              }),
+            });
+            const json = await readJsonResponse<{ text?: string }>(
+              resp,
+              'Voice transcription failed'
+            );
+            if (json.text && json.text.trim()) {
+              await handleUserTurn(json.text.trim());
+            } else if (activeRef.current) {
+              setPhaseSynced('fallback_idle');
+            }
+          } catch {
+            if (activeRef.current) {
+              setNotice('Could not transcribe audio. Tap the mic to try again.');
+              setPhaseSynced('fallback_idle');
+            }
+          }
+        };
+        reader.readAsDataURL(blob);
+      };
+      fallbackRecorderRef.current = recorder;
+      recorder.start();
+      setFallbackRecording(true);
+      setPhaseSynced('listening');
+      setNotice('Listening… tap the mic button again when done speaking.');
+    } catch {
+      setNotice('Microphone permission is required for Live Voice.');
+    }
+  }, [fallbackRecording, handleUserTurn, setPhaseSynced, stopTts, useServerTranscribeFallback]);
+
+  const stopLiveSession = useCallback(() => {
+    liveActiveRef.current = false;
+    if (liveSessionRef.current) {
+      try {
+        liveSessionRef.current.close();
+      } catch {
+        // ignore
+      }
+      liveSessionRef.current = null;
+    }
+  }, []);
+
+  const handleInterruptOrTapMic = useCallback(() => {
+    if (!activeRef.current) return;
+    if (liveActiveRef.current && liveSessionRef.current) {
+      liveSessionRef.current.interruptPlayback();
+      if (onHoldRef.current) {
+        onHoldRef.current = false;
+        liveSessionRef.current.setHold(false);
+      }
+      setNotice('');
+      setPhaseSynced('listening');
+      return;
+    }
+    onHoldRef.current = false;
+    clearRestartTimer();
+    stopTts();
+    setNotice('');
+    if (speechFallbackRef.current) {
+      if (useServerTranscribeFallback) {
+        void toggleFallbackCapture();
+      } else {
+        speechFallbackRef.current = false;
+        startListening();
+      }
+    } else {
+      startListening();
+    }
+  }, [
+    clearRestartTimer,
+    setPhaseSynced,
+    startListening,
+    stopTts,
+    toggleFallbackCapture,
+    useServerTranscribeFallback,
+  ]);
+
+  const handleToggleHold = useCallback(() => {
+    if (!activeRef.current) return;
+    const nextHold = !onHoldRef.current;
+    onHoldRef.current = nextHold;
+    if (liveActiveRef.current && liveSessionRef.current) {
+      liveSessionRef.current.setHold(nextHold);
+      if (!nextHold) setNotice('');
+      return;
+    }
+    if (nextHold) {
+      clearRestartTimer();
+      stopRecognition();
+      stopFallbackRecorder();
+      stopTts();
+      setPhaseSynced('on_hold');
+    } else {
+      setNotice('');
+      startListening();
+    }
+  }, [clearRestartTimer, setPhaseSynced, startListening, stopFallbackRecorder, stopRecognition, stopTts]);
+
+  const handleEndClick = useCallback(() => {
+    stopLiveSession();
+    onEnd();
+  }, [onEnd, stopLiveSession]);
+
+  // Mount/unmount Live Voice lifecycle:
+  // 1) Primary: Real Gemini 4 Live API (`gemini-4-live`, `v1beta`) via server-minted ephemeral token
+  // 2) Graceful fallback: SpeechRecognition + `/api/ai/chat` or `/api/ai/public-quote-qa` + TTS
+  useEffect(() => {
+    if (!open) {
+      activeRef.current = false;
+      onHoldRef.current = false;
+      stopLiveSession();
+      clearRestartTimer();
+      stopRecognition();
+      stopFallbackRecorder();
+      stopTts();
+      stopMicAnalyser();
+      return;
+    }
+
+    activeRef.current = true;
+    onHoldRef.current = false;
+    speechFallbackRef.current = !getSpeechRecognitionCtor();
+    setUserCaption('');
+    setNotice('');
+    setLiveEngine(fetchLiveTokenRef.current ? 'connecting' : 'fallback');
+    setPhaseSynced(fetchLiveTokenRef.current ? 'connecting' : 'listening');
+    setAiCaption(
+      fetchLiveTokenRef.current
+        ? languageRef.current === 'si-LK'
+          ? 'Gemini 4 Live වෙත සම්බන්ධ වෙමින් පවතී…'
+          : 'Connecting to Gemini 4 Live voice…'
+        : languageRef.current === 'si-LK'
+          ? 'සවන් දෙමින් පවතී — සිංහලෙන් හෝ ඉංග්‍රීසියෙන් කතා කරන්න.'
+          : mode === 'public'
+            ? 'Listening — ask any question about this verified document in Sinhala or English.'
+            : 'Listening — speak naturally in Sinhala or English to build quotes or draft formal Notes.'
+    );
+
+    // Fallback Web Audio API AnalyserNode (only launched if Live WebSocket falls back)
+    const startFallbackVoiceLoop = () => {
+      if (!activeRef.current) return;
+      liveActiveRef.current = false;
+      setLiveEngine('fallback');
+      setAiCaption(
+        languageRef.current === 'si-LK'
+          ? 'සවන් දෙමින් පවතී — සිංහලෙන් හෝ ඉංග්‍රීසියෙන් කතා කරන්න.'
+          : mode === 'public'
+            ? 'Listening — ask any question about this verified document in Sinhala or English.'
+            : 'Listening — speak naturally in Sinhala or English to build quotes or draft formal Notes.'
+      );
+
+      const initFallbackAudioVisuals = async () => {
+        try {
+          if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            if (!activeRef.current || liveActiveRef.current) {
+              stream.getTracks().forEach((t) => t.stop());
+              return;
+            }
+            micStreamRef.current = stream;
+            const AudioCtxCtor =
+              window.AudioContext ||
+              (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+            if (AudioCtxCtor) {
+              const ctx = new AudioCtxCtor();
+              audioCtxRef.current = ctx;
+              const source = ctx.createMediaStreamSource(stream);
+              const analyser = ctx.createAnalyser();
+              analyser.fftSize = 256;
+              analyser.smoothingTimeConstant = 0.82;
+              source.connect(analyser);
+              analyserRef.current = analyser;
+            }
+          }
+        } catch {
+          // Proceed gracefully with synthetic fluid wave if mic analyser cannot attach
+        }
+      };
+      void initFallbackAudioVisuals();
+      startListening();
+    };
+
+    // Attempt real Gemini 4 Live API bidirectional connection first
+    const connectGeminiLive = async () => {
+      const fetcher = fetchLiveTokenRef.current;
+      if (!fetcher) {
+        startFallbackVoiceLoop();
+        return;
+      }
+
+      let liveSession: GeminiLiveVoiceSession | null = null;
+      let opened = false;
+      try {
+        const tokenPayload = await fetcher(languageRef.current);
+        if (!activeRef.current) return;
+
+        liveSession = new GeminiLiveVoiceSession(tokenPayload, {
+          onOpen: () => {
+            if (!activeRef.current) return;
+            opened = true;
+            liveActiveRef.current = true;
+            setLiveEngine('gemini-4-live');
+            setNotice('');
+            setPhaseSynced('listening');
+            setAiCaption(
+              languageRef.current === 'si-LK'
+                ? 'Gemini 4 Live සක්‍රීයයි — සිංහලෙන් හෝ ඉංග්‍රීසියෙන් ස්වභාවිකව කතා කරන්න.'
+                : mode === 'public'
+                  ? 'Gemini 4 Live connected — ask anything about this verified document.'
+                  : 'Gemini 4 Live connected — speak naturally in Sinhala or English.'
+            );
+          },
+          onPhaseChange: (nextPhase) => {
+            if (!activeRef.current) return;
+            setPhaseSynced(nextPhase);
+          },
+          onInputTranscript: (text) => {
+            if (!activeRef.current) return;
+            setUserCaption(text);
+          },
+          onOutputTranscript: (text) => {
+            if (!activeRef.current) return;
+            setAiCaption(text);
+          },
+          onTurnComplete: (turn) => {
+            if (!activeRef.current) return;
+            onLiveTurnCompleteRef.current?.(turn);
+          },
+          onInterrupted: () => {
+            if (!activeRef.current) return;
+            setPhaseSynced('listening');
+          },
+          onError: () => {
+            if (!activeRef.current) return;
+            if (!opened) {
+              stopLiveSession();
+              startFallbackVoiceLoop();
+            } else {
+              setNotice('Live voice connection interrupted — switching to standard voice mode.');
+              stopLiveSession();
+              startFallbackVoiceLoop();
+            }
+          },
+          onClose: () => {
+            if (!activeRef.current) return;
+            if (liveActiveRef.current) {
+              liveActiveRef.current = false;
+              liveSessionRef.current = null;
+              startFallbackVoiceLoop();
+            }
+          },
+        });
+
+        liveSessionRef.current = liveSession;
+        await liveSession.connect();
+      } catch {
+        if (!activeRef.current) return;
+        if (liveSession) {
+          try {
+            liveSession.close();
+          } catch {
+            // ignore
+          }
+        }
+        liveSessionRef.current = null;
+        liveActiveRef.current = false;
+        startFallbackVoiceLoop();
+      }
+    };
+
+    void connectGeminiLive();
+
+    // Real-time fluid bottom waveform canvas renderer (calm ocean-blue & indigo Apple Liquid Glass)
+    let t = 0;
+    const dataBuf = new Uint8Array(128);
+    const drawWave = () => {
+      if (!activeRef.current) return;
+      t += 0.032;
+
+      let targetAmp = 0.06;
+      const curPhase = phaseRef.current;
+
+      if (liveActiveRef.current && liveSessionRef.current && curPhase !== 'on_hold') {
+        const energy = liveSessionRef.current.getAudioEnergy();
+        targetAmp = Math.min(
+          1,
+          Math.max(curPhase === 'speaking' ? 0.24 : 0.14, energy * 1.15)
+        );
+      } else if (analyserRef.current && curPhase !== 'on_hold') {
+        analyserRef.current.getByteTimeDomainData(dataBuf);
+        let sumSq = 0;
+        for (let i = 0; i < dataBuf.length; i += 1) {
+          const norm = (dataBuf[i] - 128) / 128;
+          sumSq += norm * norm;
+        }
+        const rms = Math.sqrt(sumSq / dataBuf.length);
+
+        if (curPhase === 'listening') {
+          targetAmp = Math.min(1, Math.max(0.14, rms * 5.2));
+        } else if (curPhase === 'speaking') {
+          targetAmp = 0.34 + 0.16 * Math.sin(t * 2.4);
+          // Natural barge-in: sustained strong voice energy interrupts fallback TTS cleanly
+          if (rms > 0.115 && !onHoldRef.current) {
+            bargeInFramesRef.current += 1;
+            if (bargeInFramesRef.current > 14) {
+              bargeInFramesRef.current = 0;
+              handleInterruptOrTapMic();
+            }
+          } else {
+            bargeInFramesRef.current = Math.max(0, bargeInFramesRef.current - 1);
+          }
+        } else if (curPhase === 'thinking' || curPhase === 'connecting') {
+          targetAmp = 0.24 + 0.08 * Math.sin(t * 1.9);
+        }
+      } else {
+        if (curPhase === 'listening') {
+          targetAmp = 0.22 + 0.08 * Math.sin(t * 2.1);
+        } else if (curPhase === 'speaking') {
+          targetAmp = 0.36 + 0.14 * Math.sin(t * 2.8);
+        } else if (curPhase === 'thinking' || curPhase === 'connecting') {
+          targetAmp = 0.22 + 0.07 * Math.sin(t * 1.7);
+        } else {
+          targetAmp = 0.05;
+        }
+      }
+
+      audioLevelRef.current += (targetAmp - audioLevelRef.current) * 0.16;
+      const amp = audioLevelRef.current;
+
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const rect = canvas.getBoundingClientRect();
+          const w = Math.max(100, Math.round(rect.width * dpr));
+          const h = Math.max(60, Math.round(rect.height * dpr));
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
+          }
+
+          ctx.clearRect(0, 0, w, h);
+
+          // Soft ambient ocean-blue / indigo radial glow at the bottom edge (zero harsh neon)
+          const glow = ctx.createRadialGradient(
+            w * 0.5,
+            h * 1.05,
+            w * 0.04,
+            w * 0.5,
+            h * 1.05,
+            w * 0.62
+          );
+          if (curPhase === 'on_hold') {
+            glow.addColorStop(0, 'rgba(148, 163, 184, 0.22)');
+            glow.addColorStop(1, 'rgba(148, 163, 184, 0)');
+          } else if (curPhase === 'speaking') {
+            glow.addColorStop(0, `rgba(14, 165, 233, ${0.28 + amp * 0.22})`);
+            glow.addColorStop(0.55, `rgba(99, 102, 241, ${0.14 + amp * 0.12})`);
+            glow.addColorStop(1, 'rgba(99, 102, 241, 0)');
+          } else {
+            glow.addColorStop(0, `rgba(2, 132, 199, ${0.24 + amp * 0.26})`);
+            glow.addColorStop(0.55, `rgba(79, 70, 229, ${0.12 + amp * 0.14})`);
+            glow.addColorStop(1, 'rgba(79, 70, 229, 0)');
+          }
+          ctx.fillStyle = glow;
+          ctx.fillRect(0, 0, w, h);
+
+          // Draw 3 smooth layered fluid wave ribbons
+          const layers = [
+            {
+              freq: 1.8,
+              speed: 1.0,
+              heightScale: 0.34,
+              color:
+                curPhase === 'on_hold'
+                  ? 'rgba(148, 163, 184, 0.22)'
+                  : 'rgba(14, 165, 233, 0.26)',
+            },
+            {
+              freq: 2.5,
+              speed: -1.35,
+              heightScale: 0.26,
+              color:
+                curPhase === 'on_hold'
+                  ? 'rgba(148, 163, 184, 0.16)'
+                  : 'rgba(79, 70, 229, 0.22)',
+            },
+            {
+              freq: 3.2,
+              speed: 1.75,
+              heightScale: 0.18,
+              color:
+                curPhase === 'on_hold'
+                  ? 'rgba(255, 255, 255, 0.18)'
+                  : 'rgba(56, 189, 248, 0.34)',
+            },
+          ];
+
+          for (const layer of layers) {
+            ctx.beginPath();
+            ctx.moveTo(0, h);
+            const steps = 48;
+            for (let s = 0; s <= steps; s += 1) {
+              const ratio = s / steps;
+              const x = ratio * w;
+              // Taper amplitude at left/right edges so wave cradles the center organically
+              const edgeEnvelope = Math.sin(ratio * Math.PI);
+              const waveY =
+                Math.sin(ratio * Math.PI * layer.freq + t * layer.speed) *
+                h *
+                layer.heightScale *
+                (0.32 + amp * 1.25) *
+                edgeEnvelope;
+              const baseY = h * 0.72 - amp * h * 0.12 * edgeEnvelope;
+              ctx.lineTo(x, baseY - waveY);
+            }
+            ctx.lineTo(w, h);
+            ctx.closePath();
+            ctx.fillStyle = layer.color;
+            ctx.fill();
+          }
+        }
+      }
+
+      rafRef.current = window.requestAnimationFrame(drawWave);
+    };
+
+    rafRef.current = window.requestAnimationFrame(drawWave);
+
+    return () => {
+      activeRef.current = false;
+      onHoldRef.current = false;
+      stopLiveSession();
+      clearRestartTimer();
+      stopRecognition();
+      stopFallbackRecorder();
+      stopTts();
+      stopMicAnalyser();
+    };
+  }, [
+    clearRestartTimer,
+    handleInterruptOrTapMic,
+    mode,
+    open,
+    reconnectNonce,
+    setPhaseSynced,
+    startListening,
+    stopFallbackRecorder,
+    stopLiveSession,
+    stopMicAnalyser,
+    stopRecognition,
+    stopTts,
+  ]);
+
+  // Switch language smoothly (reconnects Gemini 4 Live with updated language prompt, or restarts fallback recognition)
+  const handleSelectLanguage = (nextLang: LiveVoiceLanguage) => {
+    onChangeLanguage(nextLang);
+    languageRef.current = nextLang;
+    if (!activeRef.current) return;
+    if (liveActiveRef.current) {
+      stopLiveSession();
+      setReconnectNonce((n) => n + 1);
+    } else if (!onHoldRef.current && phaseRef.current === 'listening') {
+      startListening();
+    }
+  };
+
+  const phaseText =
+    phase === 'connecting'
+      ? 'Connecting…'
+      : phase === 'listening'
+        ? 'Listening…'
+        : phase === 'thinking'
+          ? 'Thinking…'
+          : phase === 'speaking'
+            ? 'Speaking…'
+            : phase === 'on_hold'
+              ? 'On Hold'
+              : fallbackRecording
+                ? 'Listening…'
+                : 'Tap Mic';
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          data-testid={`live-voice-stage-${mode}`}
+          initial={{ opacity: 0, scale: 0.98 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.98 }}
+          transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+          className="absolute inset-0 z-40 flex flex-col justify-between overflow-hidden rounded-[inherit] bg-gradient-to-b from-white/[0.98] via-[#f4f9ff]/[0.97] to-[#eef4ff]/[0.97] dark:from-slate-950/[0.98] dark:via-slate-900/[0.97] dark:to-slate-950/[0.98] backdrop-blur-2xl"
+        >
+          {/* Minimal Gemini-Live Top Bar */}
+          <div className="px-4 pt-3.5 pb-2 flex items-center justify-between gap-2 relative z-20 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border backdrop-blur-md ${
+                  phase === 'on_hold'
+                    ? 'bg-slate-200/80 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-400/25'
+                    : phase === 'speaking'
+                      ? 'bg-sky-600/12 dark:bg-sky-400/15 text-sky-800 dark:text-sky-200 border-sky-500/25'
+                      : 'bg-white/85 dark:bg-slate-900/80 text-slate-900 dark:text-white border-slate-900/10 dark:border-white/15'
+                }`}
+              >
+                {phase === 'thinking' || phase === 'connecting' ? (
+                  <Loader2 className="w-3 h-3 animate-spin text-sky-600 dark:text-sky-400" />
+                ) : phase === 'speaking' ? (
+                  <Volume2 className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                ) : (
+                  <Radio
+                    className={`w-3 h-3 ${
+                      phase === 'on_hold'
+                        ? 'text-slate-400'
+                        : 'text-sky-600 dark:text-sky-400'
+                    }`}
+                  />
+                )}
+                <span>
+                  {liveEngine === 'gemini-4-live' ? 'Gemini 4 Live' : 'Live'} · {phaseText}
+                </span>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {/* Compact Language Pill (Auto · සිංහල · EN) */}
+              <div
+                role="group"
+                aria-label="Live Voice Language"
+                className="inline-flex items-center p-0.5 rounded-full bg-white/85 dark:bg-slate-800/85 border border-slate-900/10 dark:border-white/15"
+              >
+                {(
+                  [
+                    { id: 'auto', label: 'Auto' },
+                    { id: 'si-LK', label: 'සිංහල' },
+                    { id: 'en-US', label: 'EN' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleSelectLanguage(opt.id)}
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold transition-colors cursor-pointer ${
+                      language === opt.id
+                        ? 'bg-sky-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* CC (Live Captions) Toggle */}
+              <button
+                type="button"
+                onClick={() => setCaptionsEnabled((v) => !v)}
+                aria-label={captionsEnabled ? 'Hide live captions' : 'Show live captions'}
+                aria-pressed={captionsEnabled}
+                title={captionsEnabled ? 'Captions On' : 'Captions Off'}
+                className={`h-7 px-2 rounded-full text-[10.5px] font-bold inline-flex items-center gap-1 border transition-colors cursor-pointer ${
+                  captionsEnabled
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-transparent'
+                    : 'bg-white/80 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-900/10 dark:border-white/15'
+                }`}
+              >
+                <Subtitles className="w-3 h-3" />
+                <span>CC</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Center Open Breathing Space (Live Captions + Workspace Floating Action Card) */}
+          <div className="flex-1 flex flex-col items-center justify-center px-5 py-3 text-center relative z-20 overflow-y-auto min-h-0">
+            <div className="mb-3">
+              <p className="font-display font-bold text-base text-slate-900 dark:text-white tracking-tight">
+                {title}
+              </p>
+              {subtitle && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{subtitle}</p>
+              )}
+            </div>
+
+            {captionsEnabled ? (
+              <div className="w-full max-w-sm space-y-2.5">
+                {userCaption && (
+                  <div className="flex justify-end">
+                    <div className="max-w-[88%] rounded-2xl rounded-br-sm bg-sky-600/95 text-white px-3.5 py-2 text-xs leading-relaxed shadow-sm text-left">
+                      {userCaption}
+                    </div>
+                  </div>
+                )}
+                {aiCaption && (
+                  <div className="flex justify-start">
+                    <div className="max-w-[92%] rounded-2xl rounded-bl-sm bg-white/90 dark:bg-slate-900/85 text-slate-800 dark:text-slate-100 border border-slate-900/10 dark:border-white/15 px-3.5 py-2.5 text-xs leading-relaxed shadow-sm text-left">
+                      {aiCaption}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs">
+                Captions hidden — tap <strong>CC</strong> above to show live transcripts.
+              </p>
+            )}
+
+            {notice && (
+              <p className="mt-3 px-3 py-1.5 rounded-full bg-amber-500/12 border border-amber-500/25 text-[11px] text-amber-800 dark:text-amber-200 max-w-sm">
+                {notice}
+              </p>
+            )}
+
+            {/* Workspace-only floating card (e.g., Formal Note Draft or Step-by-Step Quote action) */}
+            {floatingCard && <div className="mt-3 w-full max-w-sm text-left">{floatingCard}</div>}
+          </div>
+
+          {/* Bottom Real-Time Fluid Audio Waveform + Gemini-Live Minimal Circular Controls */}
+          <div className="relative pt-4 pb-5 px-6 shrink-0">
+            {/* Ambient Real-Time Web Audio Waveform Canvas */}
+            <canvas
+              ref={canvasRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 w-full h-28 z-10"
+            />
+
+            <div className="relative z-20 flex items-center justify-center gap-5">
+              {/* 1. Hold / Pause */}
+              <button
+                type="button"
+                data-testid="live-voice-hold-btn"
+                onClick={handleToggleHold}
+                aria-label={phase === 'on_hold' ? 'Resume live voice' : 'Pause live voice'}
+                title={phase === 'on_hold' ? 'Resume' : 'Hold / Pause'}
+                className={`w-12 h-12 rounded-full flex items-center justify-center backdrop-blur-xl border shadow-sm transition-transform hover:scale-105 active:scale-95 cursor-pointer ${
+                  phase === 'on_hold'
+                    ? 'bg-amber-500/90 text-white border-amber-400/50'
+                    : 'bg-white/88 dark:bg-slate-900/85 text-slate-700 dark:text-slate-200 border-slate-900/12 dark:border-white/20'
+                }`}
+              >
+                {phase === 'on_hold' ? (
+                  <Play className="w-5 h-5 ml-0.5" />
+                ) : (
+                  <Pause className="w-5 h-5" />
+                )}
+              </button>
+
+              {/* 2. Interrupt / Tap-to-Speak Mic */}
+              <button
+                type="button"
+                data-testid="live-voice-mic-btn"
+                onClick={handleInterruptOrTapMic}
+                aria-label={phase === 'speaking' ? 'Interrupt and speak' : 'Tap to speak'}
+                title={phase === 'speaking' ? 'Interrupt & Speak' : 'Tap to Speak'}
+                className={`w-14 h-14 rounded-full flex items-center justify-center backdrop-blur-xl border shadow-md transition-transform hover:scale-105 active:scale-95 cursor-pointer ${
+                  phase === 'listening' || fallbackRecording
+                    ? 'bg-gradient-to-br from-sky-500 to-indigo-600 text-white border-white/60'
+                    : 'bg-white/92 dark:bg-slate-900/90 text-sky-700 dark:text-sky-300 border-sky-500/35'
+                }`}
+              >
+                <Mic className="w-6 h-6" />
+              </button>
+
+              {/* 3. End Live Session (soft crimson glass) */}
+              <button
+                type="button"
+                data-testid="live-voice-end-btn"
+                onClick={handleEndClick}
+                aria-label="End live voice session"
+                title="End Live"
+                className="w-12 h-12 rounded-full flex items-center justify-center backdrop-blur-xl bg-rose-600/90 hover:bg-rose-600 text-white border border-rose-400/45 shadow-sm transition-transform hover:scale-105 active:scale-95 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+};

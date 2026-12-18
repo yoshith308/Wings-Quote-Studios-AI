@@ -1,8 +1,12 @@
 /**
- * Pure sanitization helpers for server-side AI prompt construction.
+ * Pure sanitization & Strict Zero-Leak Allowlist helpers for server-side AI prompt construction.
  * 1. Recursively strips heavy Base64 / SVG media payloads and summarizes revisions so AI calls stay fast (1-3s).
- * 2. Physically deletes ALL pricing fields when a public document hides pricing (Delivery Notes, Official Notes without prices, or hidden price columns).
+ * 2. Enforces a STRICT ALLOWLIST (`buildPublicAllowlistedAiContext`) for Public QR AI endpoints so internal
+ *    workspace fields (`internalNotes`, `costPrice`, `margin`, `viewTelemetry`, `ownerEmail`, etc.) and hidden
+ *    prices can NEVER reach Gemini or leak to external clients.
  */
+
+import { resolvePublicPortalContactDetails } from '../src/utils/qrPortalSync.js';
 
 const MEDIA_KEY_NAMES = new Set([
   'imageDataUrl',
@@ -20,6 +24,10 @@ const MEDIA_KEY_NAMES = new Set([
 const PRICING_KEY_NAMES = new Set([
   'unitPrice',
   'unitPriceLkr',
+  'costPrice',
+  'costPriceLkr',
+  'margin',
+  'marginPercent',
   'discount',
   'discountPercent',
   'grandTotal',
@@ -74,9 +82,22 @@ function isHeavyMediaString(str: string, isMediaKey: boolean): boolean {
   return false;
 }
 
+function cleanText(val: unknown, maxLen = 4000): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (!trimmed || isHeavyMediaString(trimmed, false)) return undefined;
+  return trimmed.slice(0, maxLen);
+}
+
+function finiteNumber(val: unknown): number | undefined {
+  const n = typeof val === 'number' ? val : Number(val);
+  return Number.isFinite(n) ? n : undefined;
+}
+
 /**
  * Recursively removes/replaces heavy base64 images, audio data URLs, inline SVG strings,
- * and long media URLs (>200 chars) with '[omitted]', and summarizes nested `revisions` arrays.
+ * standalone >500-char base64 blobs, and long media URLs (>200 chars) with '[omitted-media]',
+ * and summarizes nested `revisions` arrays.
  */
 export function stripHeavyMediaForPrompt(value: unknown, maxDepth = 12): unknown {
   const seen = new WeakSet<object>();
@@ -195,7 +216,7 @@ export function isPublicDocumentPricingHidden(
 }
 
 /**
- * Physically deletes ALL pricing, discount, tax, freight, and total fields recursively from an object tree.
+ * Physically deletes ALL pricing, discount, tax, freight, cost, margin, and total fields recursively from an object tree.
  */
 export function stripPricingFieldsForPrompt(value: unknown, maxDepth = 12): unknown {
   const seen = new WeakSet<object>();
@@ -225,45 +246,299 @@ export function stripPricingFieldsForPrompt(value: unknown, maxDepth = 12): unkn
   return walk(value, 0);
 }
 
+export interface AllowlistedPublicLineItem {
+  name: string;
+  sku?: string;
+  description?: string;
+  quantity?: number;
+  unit?: string;
+  optional?: boolean;
+  unitPrice?: number;
+  discountPercent?: number;
+  lineTotal?: number;
+}
+
+export interface AllowlistedPublicFooterContact {
+  companyName: string;
+  contactPhone?: string;
+  contactEmail?: string;
+  whatsappNumber?: string;
+}
+
+export interface AllowlistedPublicAiContext {
+  documentMode: 'quotation' | 'invoice' | 'note';
+  documentTitle?: string;
+  quoteNumber: string;
+  issueDate?: string;
+  validUntil?: string;
+  invoiceDueDate?: string;
+  clientName?: string;
+  recipientName?: string;
+  recipientContact?: string;
+  noteSubject?: string;
+  noteSalutation?: string;
+  noteBody?: string;
+  noteSignOff?: string;
+  termsAndConditions?: string;
+  notes?: string;
+  currency?: string;
+  pricingHidden: boolean;
+  visibleLineItems: AllowlistedPublicLineItem[];
+  totals?: {
+    grandTotal?: number;
+    taxRatePercent?: number;
+    vatEnabled?: boolean;
+    globalDiscountPercent?: number;
+    freightChargeLkr?: number;
+  };
+  publicFooterContact: AllowlistedPublicFooterContact;
+}
+
 export interface SanitizedPublicPromptContext {
   pricingHidden: boolean;
   documentMode: 'quotation' | 'invoice' | 'note';
-  safeQuoteData: unknown;
-  safePresetData: unknown;
+  allowlistedContext: AllowlistedPublicAiContext;
+  /** @deprecated Alias kept for backward test/consumer compatibility; points to the strict allowlisted context. */
+  safeQuoteData: AllowlistedPublicAiContext;
+  safePresetData: {
+    documentMode: 'quotation' | 'invoice' | 'note';
+    pricingHidden: boolean;
+    publicFooterContact: AllowlistedPublicFooterContact;
+  };
 }
 
 export const HIDDEN_PRICE_SYSTEM_GUARD =
-  'Pricing is intentionally hidden on this document. Never reveal, estimate, or guess any unit prices, discounts, or totals. Politely direct the visitor to contact Wings Enterprises directly for pricing.';
+  'Pricing is intentionally hidden on this document. Never reveal, estimate, or guess any unit prices, discounts, taxes, or totals. Politely state that pricing is not listed on this document and refer the visitor to the public footer contact details.';
+
+export const PUBLIC_AI_ISOLATION_GUARD =
+  'ZERO-LEAK SECURITY BOUNDARY: You have ZERO access to internal Wings Enterprises workspace data, other clients, CRM records, internal catalog items not listed on this document, cost prices, margins, inventory, owner emails, or private account settings. Answer ONLY from the explicitly allowlisted document fields and public footer contact details provided below. Never reveal, infer, or speculate about anything outside this single verified document.';
+
+/**
+ * Builds a STRICT ALLOWLIST payload from a published public quote/invoice/note snapshot.
+ * No raw Firestore fields, internal notes, cost/margin data, viewTelemetry, owner emails,
+ * or hidden price numbers can ever pass through this boundary.
+ */
+export function buildPublicAllowlistedAiContext(
+  snapshot: Record<string, unknown>
+): AllowlistedPublicAiContext {
+  const rawQuote =
+    snapshot.quoteData && typeof snapshot.quoteData === 'object'
+      ? (snapshot.quoteData as Record<string, unknown>)
+      : {};
+  const payload =
+    rawQuote.payload && typeof rawQuote.payload === 'object'
+      ? (rawQuote.payload as Record<string, unknown>)
+      : {};
+  const rawPreset =
+    snapshot.presetData && typeof snapshot.presetData === 'object'
+      ? (snapshot.presetData as Record<string, unknown>)
+      : {};
+  const presetConfig =
+    rawPreset.config && typeof rawPreset.config === 'object'
+      ? (rawPreset.config as Record<string, unknown>)
+      : {};
+  const presetOverrides =
+    payload.presetOverrides && typeof payload.presetOverrides === 'object'
+      ? (payload.presetOverrides as Record<string, unknown>)
+      : {};
+  const mergedConfig: Record<string, unknown> = {
+    ...presetConfig,
+    ...presetOverrides,
+  };
+
+  const pricingHidden = isPublicDocumentPricingHidden(rawQuote, rawPreset);
+  const rawMode = String(payload.documentMode || mergedConfig.documentMode || 'quotation').toLowerCase();
+  const documentMode: 'quotation' | 'invoice' | 'note' =
+    rawMode === 'invoice' ? 'invoice' : rawMode === 'note' ? 'note' : 'quotation';
+
+  // Exact visibility toggles governing which line-item columns are rendered on the public A4 document
+  const showDescription = mergedConfig.showItemDescription !== false;
+  const showQty = mergedConfig.showItemQty !== false;
+  const showUnit = mergedConfig.showItemUnit !== false;
+  const showUnitPrice = !pricingHidden && mergedConfig.showItemUnitPrice !== false;
+  const showLineTotal = !pricingHidden && mergedConfig.showItemLineTotal !== false;
+  const showDiscountColumn = !pricingHidden && mergedConfig.showDiscountColumn !== false;
+
+  const rawItems = Array.isArray(payload.lineItems) ? payload.lineItems : [];
+  const exchangeRate = finiteNumber(rawQuote.exchangeRate) || 1;
+
+  const visibleLineItems: AllowlistedPublicLineItem[] = rawItems
+    .slice(0, 80)
+    .map((entry): AllowlistedPublicLineItem | null => {
+      if (!entry || typeof entry !== 'object') return null;
+      const item = entry as Record<string, unknown>;
+      const name = cleanText(item.name, 220);
+      if (!name) return null;
+
+      const out: AllowlistedPublicLineItem = { name };
+      const sku = cleanText(item.sku, 80);
+      if (sku) out.sku = sku;
+
+      if (showDescription) {
+        const desc = cleanText(item.description, 500);
+        if (desc) out.description = desc;
+      }
+      const qtyVal = finiteNumber(item.quantity);
+      if (showQty && qtyVal !== undefined) {
+        out.quantity = qtyVal;
+      }
+      if (showUnit) {
+        const unit = cleanText(item.unit, 40);
+        if (unit) out.unit = unit;
+      }
+      if (item.isOptional === true) {
+        out.optional = true;
+      }
+
+      if (!pricingHidden) {
+        const rawUnitPrice =
+          finiteNumber(item.unitPrice) ??
+          (finiteNumber(item.unitPriceLkr) !== undefined
+            ? Number((finiteNumber(item.unitPriceLkr)! * exchangeRate).toFixed(2))
+            : undefined);
+        const discPct = finiteNumber(item.discountPercent);
+        if (showUnitPrice && rawUnitPrice !== undefined) {
+          out.unitPrice = rawUnitPrice;
+        }
+        if (showDiscountColumn && discPct !== undefined && discPct > 0) {
+          out.discountPercent = discPct;
+        }
+        if (showLineTotal) {
+          const explicitLineTotal = finiteNumber(item.lineTotal);
+          if (explicitLineTotal !== undefined) {
+            out.lineTotal = explicitLineTotal;
+          } else if (rawUnitPrice !== undefined && qtyVal !== undefined) {
+            const factor = discPct ? Math.max(0, 1 - discPct / 100) : 1;
+            out.lineTotal = Number((rawUnitPrice * qtyVal * factor).toFixed(2));
+          }
+        }
+      }
+
+      return out;
+    })
+    .filter((x): x is AllowlistedPublicLineItem => x !== null);
+
+  // Public footer contact details ONLY (resolved identically to PublicQuoteView footer)
+  const verificationConfig =
+    snapshot.verificationConfig && typeof snapshot.verificationConfig === 'object'
+      ? (snapshot.verificationConfig as Record<string, unknown>)
+      : null;
+  const resolvedContact = resolvePublicPortalContactDetails(
+    verificationConfig as Parameters<typeof resolvePublicPortalContactDetails>[0],
+    cleanText(payload.companyPhone, 80) || null,
+    cleanText(payload.companyEmail, 120) || null
+  );
+
+  const companyName =
+    cleanText(payload.companyName, 140) ||
+    cleanText(verificationConfig?.companyDisplayName, 140) ||
+    'Wings Enterprises';
+
+  const publicFooterContact: AllowlistedPublicFooterContact = {
+    companyName,
+    ...(resolvedContact.displayPhone ? { contactPhone: resolvedContact.displayPhone } : {}),
+    ...(resolvedContact.displayEmail ? { contactEmail: resolvedContact.displayEmail } : {}),
+    ...(resolvedContact.whatsAppNumber ? { whatsappNumber: resolvedContact.whatsAppNumber } : {}),
+  };
+
+  const clientName = cleanText(payload.customerName, 160);
+  const recipientContact = cleanText(payload.customerContact, 160);
+  const paymentTerms =
+    mergedConfig.showPaymentTerms !== false
+      ? cleanText(payload.paymentTerms || mergedConfig.paymentTermsText, 1200)
+      : undefined;
+  const footerDisclaimer =
+    documentMode === 'note'
+      ? cleanText(payload.footerDisclaimer, 600)
+      : mergedConfig.showFooterDisclaimer !== false
+        ? cleanText(payload.footerDisclaimer || mergedConfig.footerDisclaimer, 600)
+        : undefined;
+  const termsAndConditions = [paymentTerms, footerDisclaimer].filter(Boolean).join('\n') || undefined;
+
+  const ctx: AllowlistedPublicAiContext = {
+    documentMode,
+    ...(cleanText(payload.title || payload.documentTitle || mergedConfig.documentTitle, 140)
+      ? {
+          documentTitle: cleanText(
+            payload.title || payload.documentTitle || mergedConfig.documentTitle,
+            140
+          ),
+        }
+      : {}),
+    quoteNumber:
+      cleanText(rawQuote.quoteNumber, 80) ||
+      cleanText(snapshot.quoteNumber, 80) ||
+      'Verified Document',
+    ...(cleanText(payload.issueDate, 40) ? { issueDate: cleanText(payload.issueDate, 40) } : {}),
+    ...(documentMode === 'quotation' && cleanText(payload.validUntil, 40)
+      ? { validUntil: cleanText(payload.validUntil, 40) }
+      : {}),
+    ...(documentMode === 'invoice' &&
+    payload.showDueDateOnInvoice !== false &&
+    cleanText(payload.invoiceDueDate, 40)
+      ? { invoiceDueDate: cleanText(payload.invoiceDueDate, 40) }
+      : {}),
+    ...(clientName ? { clientName, recipientName: clientName } : {}),
+    ...(recipientContact ? { recipientContact } : {}),
+    ...(cleanText(payload.noteSubject, 300)
+      ? { noteSubject: cleanText(payload.noteSubject, 300) }
+      : {}),
+    ...(cleanText(payload.noteSalutation, 160)
+      ? { noteSalutation: cleanText(payload.noteSalutation, 160) }
+      : {}),
+    ...(cleanText(payload.noteBody, 6000) ? { noteBody: cleanText(payload.noteBody, 6000) } : {}),
+    ...(cleanText(payload.noteSignOff, 300)
+      ? { noteSignOff: cleanText(payload.noteSignOff, 300) }
+      : {}),
+    ...(termsAndConditions ? { termsAndConditions } : {}),
+    ...(cleanText(payload.notes, 1800) ? { notes: cleanText(payload.notes, 1800) } : {}),
+    pricingHidden,
+    visibleLineItems,
+    publicFooterContact,
+  };
+
+  if (!pricingHidden) {
+    const currency = cleanText(rawQuote.currency, 12);
+    if (currency) ctx.currency = currency;
+
+    const totals: NonNullable<AllowlistedPublicAiContext['totals']> = {};
+    const grandTotal = finiteNumber(rawQuote.grandTotal);
+    if (grandTotal !== undefined) totals.grandTotal = grandTotal;
+    const vatEnabled = payload.vatEnabled === true;
+    const taxRatePercent = finiteNumber(payload.taxRatePercent);
+    if (vatEnabled && taxRatePercent !== undefined) {
+      totals.vatEnabled = true;
+      totals.taxRatePercent = taxRatePercent;
+    }
+    const globalDiscountPercent = finiteNumber(payload.globalDiscountPercent);
+    if (globalDiscountPercent !== undefined && globalDiscountPercent > 0) {
+      totals.globalDiscountPercent = globalDiscountPercent;
+    }
+    const freightChargeLkr = finiteNumber(payload.freightChargeLkr);
+    if (freightChargeLkr !== undefined && freightChargeLkr > 0) {
+      totals.freightChargeLkr = freightChargeLkr;
+    }
+    if (Object.keys(totals).length > 0) {
+      ctx.totals = totals;
+    }
+  }
+
+  return ctx;
+}
 
 export function preparePublicSnapshotForAi(
   snapshot: Record<string, unknown>
 ): SanitizedPublicPromptContext {
-  const rawQuote = snapshot.quoteData || {};
-  const rawPreset = snapshot.presetData || {};
-  const pricingHidden = isPublicDocumentPricingHidden(rawQuote, rawPreset);
-
-  const qObj = rawQuote && typeof rawQuote === 'object' ? (rawQuote as Record<string, unknown>) : {};
-  const payload =
-    qObj.payload && typeof qObj.payload === 'object' ? (qObj.payload as Record<string, unknown>) : {};
-  const pObj = rawPreset && typeof rawPreset === 'object' ? (rawPreset as Record<string, unknown>) : {};
-  const pCfg =
-    pObj.config && typeof pObj.config === 'object' ? (pObj.config as Record<string, unknown>) : {};
-  const rawMode = String(payload.documentMode || pCfg.documentMode || 'quotation').toLowerCase();
-  const documentMode: 'quotation' | 'invoice' | 'note' =
-    rawMode === 'invoice' ? 'invoice' : rawMode === 'note' ? 'note' : 'quotation';
-
-  let safeQuoteData = stripHeavyMediaForPrompt(rawQuote);
-  let safePresetData = stripHeavyMediaForPrompt(rawPreset);
-
-  if (pricingHidden) {
-    safeQuoteData = stripPricingFieldsForPrompt(safeQuoteData);
-    safePresetData = stripPricingFieldsForPrompt(safePresetData);
-  }
-
+  const allowlistedContext = buildPublicAllowlistedAiContext(snapshot);
   return {
-    pricingHidden,
-    documentMode,
-    safeQuoteData,
-    safePresetData,
+    pricingHidden: allowlistedContext.pricingHidden,
+    documentMode: allowlistedContext.documentMode,
+    allowlistedContext,
+    safeQuoteData: allowlistedContext,
+    safePresetData: {
+      documentMode: allowlistedContext.documentMode,
+      pricingHidden: allowlistedContext.pricingHidden,
+      publicFooterContact: allowlistedContext.publicFooterContact,
+    },
   };
 }

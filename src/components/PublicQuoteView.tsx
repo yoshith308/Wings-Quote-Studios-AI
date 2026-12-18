@@ -33,7 +33,9 @@ import {
   PenTool,
   Layers,
   Lock,
+  Radio,
 } from 'lucide-react';
+import { LiveVoiceStage, type LiveVoiceLanguage } from './LiveVoiceStage';
 import type {
   ClientApprovalRecord,
   CurrencyCode,
@@ -160,6 +162,13 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
   const [clientOptionalSelection, setClientOptionalSelection] = useState<Record<string, boolean>>({});
 
   const [messages, setMessages] = useState<AgentMessage[]>([]);
+  const messagesRef = useRef<AgentMessage[]>([]);
+  const [publicLiveOpen, setPublicLiveOpen] = useState(false);
+  const [publicLiveLang, setPublicLiveLang] = useState<LiveVoiceLanguage>('auto');
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
   const [question, setQuestion] = useState('');
   const [asking, setAsking] = useState(false);
 
@@ -563,17 +572,24 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     setTimeout(() => setExportNotice(null), 3000);
   };
 
-  const handleAsk = async (promptText?: string) => {
+  const handleAsk = async (
+    promptText?: string,
+    opts?: { fromLiveVoice?: boolean }
+  ): Promise<{ replyText: string }> => {
     const q = (promptText ?? question).trim();
-    if (!q || !snapshot || !simulatedQuote || asking) return;
+    if (!q || !snapshot || !simulatedQuote) return { replyText: '' };
+    if (asking && !opts?.fromLiveVoice) return { replyText: '' };
     const userMsg: AgentMessage = {
       id: `u_${Date.now()}`,
       role: 'user',
       text: q,
     };
-    const nextHistory = [...messages, userMsg];
+    const nextHistory = [...messagesRef.current, userMsg];
+    messagesRef.current = nextHistory;
     setMessages(nextHistory);
-    setQuestion('');
+    if (!opts?.fromLiveVoice) {
+      setQuestion('');
+    }
     setAsking(true);
     trackPublicActivity('ai_question_asked', q.slice(0, 96));
 
@@ -607,7 +623,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           : `Please refer to Official Note #${simulatedQuote.quoteNumber}${subj ? ` — ${subj}` : ''} above, or reach out to ${simulatedQuote.payload.companyName || 'Wings Enterprises'} for clarification.`;
       }
       if (pricingHiddenOnDoc) {
-        return `Please refer to verified document #${simulatedQuote.quoteNumber} above (${simulatedQuote.payload.lineItems.length} item(s)). Pricing is not displayed on this document — please contact ${simulatedQuote.payload.companyName || 'Wings Enterprises'} directly for commercial details.`;
+        return `Please refer to verified document #${simulatedQuote.quoteNumber} above (${simulatedQuote.payload.lineItems.length} item(s)). Pricing is not listed on this document — please contact ${simulatedQuote.payload.companyName || 'Wings Enterprises'} using the contact details in the portal footer.`;
       }
       return `Instant summary (${volumeMultiplier}× volume): Net Total is ${formatMoney(simulatedQuote.grandTotal, previewCurrency)} across ${simulatedQuote.payload.lineItems.length} line item(s), valid until ${simulatedQuote.payload.validUntil}.`;
     };
@@ -625,6 +641,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           question: q,
           volumeMultiplier,
           displayCurrency: previewCurrency,
+          liveVoiceMode: Boolean(opts?.fromLiveVoice),
           history: nextHistory.slice(-8).map((m) => ({ role: m.role, text: m.text })),
         }),
       });
@@ -632,24 +649,26 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
         resp,
         'AI concierge could not answer right now'
       );
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a_${Date.now()}`,
-          role: 'assistant',
-          text: data.reply || data.error || buildSafeFallback(false),
-        },
-      ]);
+      const replyText = data.reply || data.error || buildSafeFallback(false);
+      const assistantMsg: AgentMessage = {
+        id: `a_${Date.now()}`,
+        role: 'assistant',
+        text: replyText,
+      };
+      messagesRef.current = [...messagesRef.current, assistantMsg];
+      setMessages((prev) => [...prev, assistantMsg]);
+      return { replyText };
     } catch (err) {
       const isAbort = err instanceof DOMException && err.name === 'AbortError';
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a_${Date.now()}`,
-          role: 'assistant',
-          text: buildSafeFallback(isAbort),
-        },
-      ]);
+      const fallback = buildSafeFallback(isAbort);
+      const assistantMsg: AgentMessage = {
+        id: `a_${Date.now()}`,
+        role: 'assistant',
+        text: fallback,
+      };
+      messagesRef.current = [...messagesRef.current, assistantMsg];
+      setMessages((prev) => [...prev, assistantMsg]);
+      return { replyText: fallback };
     } finally {
       window.clearTimeout(timeoutId);
       setAsking(false);
@@ -1875,27 +1894,110 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           {/* Client-Facing Verified AI Concierge */}
           {cfg.enablePublicAiAgent && (
             <aside className="xl:col-span-4 xl:sticky xl:top-24">
-              <div className="liquid-glass-strong rounded-[30px] overflow-hidden flex flex-col max-h-[760px]">
-                <div className="px-5 py-4 border-b border-slate-900/10 dark:border-sky-200/15 flex items-center gap-3">
-                  <div
-                    className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0"
-                    style={{ backgroundColor: cfg.accentColor || '#0284c7' }}
+              <div className="relative liquid-glass-strong rounded-[30px] overflow-hidden flex flex-col min-h-[460px] max-h-[760px]">
+                {/* Real Gemini 4 Live API Voice Stage for Public QR Visitors (strict Zero-Leak Allowlist locked server-side) */}
+                <LiveVoiceStage
+                  open={publicLiveOpen}
+                  mode="public"
+                  title={
+                    isInvoiceMode
+                      ? 'Live Invoice Voice'
+                      : isNoteMode
+                        ? 'Live Note Voice'
+                        : 'Live Quote Voice'
+                  }
+                  subtitle={`${isInvoiceMode ? 'Invoice' : isNoteMode ? 'Note' : 'Quote'} #${simulatedQuote.quoteNumber} · Gemini 4 Live`}
+                  language={publicLiveLang}
+                  onChangeLanguage={setPublicLiveLang}
+                  fetchLiveToken={async (lang) => {
+                    const resp = await fetch('/api/ai/public-live-token', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        shareId: snapshot.shareId,
+                        language: lang,
+                        volumeMultiplier,
+                        displayCurrency: simulatedQuote.currency,
+                      }),
+                    });
+                    if (!resp.ok) {
+                      throw new Error(`Public Live token failed (${resp.status})`);
+                    }
+                    const payload = (await resp.json()) as {
+                      ephemeralToken?: string;
+                      model?: string;
+                      apiVersion?: string;
+                    };
+                    if (!payload.ephemeralToken) {
+                      throw new Error('Missing ephemeral token');
+                    }
+                    return {
+                      ephemeralToken: payload.ephemeralToken,
+                      model: payload.model || 'gemini-4-live',
+                      apiVersion: payload.apiVersion || 'v1beta',
+                    };
+                  }}
+                  onLiveTurnComplete={({ userText, assistantText }) => {
+                    const additions: AgentMessage[] = [];
+                    if (userText) {
+                      additions.push({
+                        id: `u_live_${Date.now()}`,
+                        role: 'user',
+                        text: userText,
+                      });
+                      trackPublicActivity('ai_question_asked', userText.slice(0, 96));
+                    }
+                    if (assistantText) {
+                      additions.push({
+                        id: `a_live_${Date.now() + 1}`,
+                        role: 'assistant',
+                        text: assistantText,
+                      });
+                    }
+                    if (additions.length > 0) {
+                      const nextHistory = [...messagesRef.current, ...additions];
+                      messagesRef.current = nextHistory;
+                      setMessages(nextHistory);
+                    }
+                  }}
+                  onSubmitTranscript={(spoken) => handleAsk(spoken, { fromLiveVoice: true })}
+                  onEnd={() => setPublicLiveOpen(false)}
+                  useServerTts={false}
+                  useServerTranscribeFallback={false}
+                />
+
+                <div className="px-5 py-4 border-b border-slate-900/10 dark:border-sky-200/15 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0"
+                      style={{ backgroundColor: cfg.accentColor || '#0284c7' }}
+                    >
+                      <Sparkles className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="font-display font-bold text-sm text-slate-900 dark:text-white truncate">
+                        {isInvoiceMode
+                          ? 'Live AI Invoice Concierge'
+                          : isNoteMode
+                            ? 'Live AI Note Assistant'
+                            : 'Live AI Quote Concierge'}
+                      </h2>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        Grounded strictly on {isInvoiceMode ? 'Invoice' : isNoteMode ? 'Note' : 'Quote'} #
+                        {simulatedQuote.quoteNumber}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="public-ai-live-voice-toggle"
+                    onClick={() => setPublicLiveOpen(true)}
+                    title="Speak live in Sinhala or English"
+                    className="h-8 px-3 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 bg-sky-600 text-white hover:bg-sky-700 shadow-xs shrink-0 cursor-pointer transition-colors"
                   >
-                    <Sparkles className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="font-display font-bold text-sm text-slate-900 dark:text-white">
-                      {isInvoiceMode
-                        ? 'Live AI Invoice Concierge'
-                        : isNoteMode
-                          ? 'Live AI Note Assistant'
-                          : 'Live AI Quote Concierge'}
-                    </h2>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Grounded strictly on {isInvoiceMode ? 'Invoice' : isNoteMode ? 'Note' : 'Quote'} #
-                      {simulatedQuote.quoteNumber}
-                    </p>
-                  </div>
+                    <Radio className="w-3.5 h-3.5" />
+                    <span>Live</span>
+                  </button>
                 </div>
 
                 <div className="px-4 pt-3 pb-2 flex flex-wrap gap-1.5 border-b border-slate-900/5 dark:border-sky-200/10">

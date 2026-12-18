@@ -4,9 +4,12 @@ import {
   stripHeavyMediaForPrompt,
   isPublicDocumentPricingHidden,
   stripPricingFieldsForPrompt,
+  buildPublicAllowlistedAiContext,
   preparePublicSnapshotForAi,
+  PUBLIC_AI_ISOLATION_GUARD,
+  HIDDEN_PRICE_SYSTEM_GUARD,
 } from './aiPromptSanitizer.ts';
-import { parseCustomAiHeaders } from './customAiProxy.ts';
+import { parseCustomAiHeaders, normalizeAlternatingTurns } from './customAiProxy.ts';
 
 describe('stripHeavyMediaForPrompt', () => {
   it('strips base64 images, audio, SVGs, standalone >500-char base64 blobs, and long media keys while preserving business text', () => {
@@ -73,13 +76,22 @@ describe('stripHeavyMediaForPrompt', () => {
   });
 });
 
-describe('isPublicDocumentPricingHidden & preparePublicSnapshotForAi', () => {
+describe('Strict Zero-Leak Allowlist (buildPublicAllowlistedAiContext & preparePublicSnapshotForAi)', () => {
   const sampleQuote = {
     quoteNumber: 'WE-DN-2026-011',
     currency: 'LKR',
     grandTotal: 425000,
     grandTotalLkr: 425000,
     vatAmount: 64830,
+    ownerId: 'uid_secret_owner_99',
+    ownerEmail: 'private-owner@wings.internal',
+    internalNotes: 'SECRET: Client has 38% margin; do not discount below 3900.',
+    viewTelemetry: {
+      totalViews: 14,
+      lastViewerIp: '203.94.12.55',
+      lastViewerCity: 'Colombo',
+    },
+    auditLog: [{ actor: 'admin', action: 'override_margin' }],
     priceBreakdown: [{ label: 'Subtotal', value: 360170 }],
     clientApproval: {
       approved: true,
@@ -87,25 +99,44 @@ describe('isPublicDocumentPricingHidden & preparePublicSnapshotForAi', () => {
       lockedGrandTotal: 425000,
       lockedGrandTotalLkr: 425000,
     },
+    revisions: [{ revisionNumber: 1, internalReason: 'Secret cost adjustment' }],
     payload: {
       documentMode: 'quotation',
       documentTitle: 'Quotation',
       customerName: 'Apex Logistics',
+      customerContact: 'nimal@apex.lk',
+      companyName: 'Wings Enterprises',
+      companyPhone: '+94 76 319 2778',
+      companyEmail: 'sales@wings.lk',
+      issueDate: '2026-05-01',
+      validUntil: '2026-05-31',
+      vatEnabled: true,
       taxRatePercent: 18,
       globalDiscountPercent: 5,
       freightChargeLkr: 8500,
+      internalNotes: 'TOP SECRET INTERNAL PAYLOAD NOTE',
+      customLogoDataUrl: `data:image/png;base64,${'L'.repeat(600)}`,
       presetOverrides: {
+        showItemDescription: true,
+        showItemQty: true,
+        showItemUnit: true,
         showItemUnitPrice: true,
         showItemLineTotal: true,
       },
       lineItems: [
         {
           id: '1',
+          sku: 'WNG-HDG-100',
           name: 'Heavy Duty Safety Gloves',
+          description: 'Cut-resistant industrial latex coated gloves',
           quantity: 100,
           unit: 'Pairs',
           unitPrice: 4250,
           unitPriceLkr: 4250,
+          costPrice: 2100,
+          costPriceLkr: 2100,
+          margin: 50.5,
+          marginPercent: 50.5,
           discount: 21250,
           discountPercent: 5,
           lineTotal: 403750,
@@ -115,24 +146,84 @@ describe('isPublicDocumentPricingHidden & preparePublicSnapshotForAi', () => {
     },
   };
 
-  it('preserves pricing on standard quotations when unit prices and totals are visible', () => {
+  const sampleVerificationConfig = {
+    companyDisplayName: 'Wings Enterprises',
+    contactPhone: '+94 76 319 2778',
+    contactEmail: 'support@wings.lk',
+    contactWhatsApp: '94763192778',
+  };
+
+  it('includes allowlisted document fields & publicFooterContact while strictly stripping internal workspace fields', () => {
     const presetData = {
       config: { showItemUnitPrice: true, showItemLineTotal: true },
     };
     assert.equal(isPublicDocumentPricingHidden(sampleQuote, presetData), false);
 
-    const prepared = preparePublicSnapshotForAi({ quoteData: sampleQuote, presetData });
+    const prepared = preparePublicSnapshotForAi({
+      quoteData: sampleQuote,
+      presetData,
+      verificationConfig: sampleVerificationConfig,
+    });
     assert.equal(prepared.pricingHidden, false);
-    const quoteOut = prepared.safeQuoteData as Record<string, unknown>;
-    assert.equal(quoteOut.grandTotal, 425000);
-    const items = (quoteOut.payload as Record<string, unknown>).lineItems as Array<
-      Record<string, unknown>
-    >;
-    assert.equal(items[0].unitPrice, 4250);
-    assert.equal(items[0].imageDataUrl, '[omitted-media]');
+    assert.equal(prepared.documentMode, 'quotation');
+
+    const ctx = prepared.allowlistedContext;
+    assert.equal(ctx.quoteNumber, 'WE-DN-2026-011');
+    assert.equal(ctx.clientName, 'Apex Logistics');
+    assert.equal(ctx.totals?.grandTotal, 425000);
+    assert.equal(ctx.visibleLineItems.length, 1);
+    assert.equal(ctx.visibleLineItems[0].name, 'Heavy Duty Safety Gloves');
+    assert.equal(ctx.visibleLineItems[0].unitPrice, 4250);
+    assert.equal(ctx.visibleLineItems[0].lineTotal, 403750);
+    assert.equal(ctx.publicFooterContact.companyName, 'Wings Enterprises');
+    assert.equal(ctx.publicFooterContact.contactPhone, '+94 76 319 2778');
+    assert.equal(ctx.publicFooterContact.contactEmail, 'support@wings.lk');
+    assert.equal(ctx.publicFooterContact.whatsappNumber, '94763192778');
+
+    const serialized = JSON.stringify(ctx);
+    assert.equal(serialized.includes('internalNotes'), false);
+    assert.equal(serialized.includes('TOP SECRET'), false);
+    assert.equal(serialized.includes('costPrice'), false);
+    assert.equal(serialized.includes('2100'), false);
+    assert.equal(serialized.includes('margin'), false);
+    assert.equal(serialized.includes('50.5'), false);
+    assert.equal(serialized.includes('viewTelemetry'), false);
+    assert.equal(serialized.includes('203.94.12.55'), false);
+    assert.equal(serialized.includes('ownerEmail'), false);
+    assert.equal(serialized.includes('private-owner@wings.internal'), false);
+    assert.equal(serialized.includes('uid_secret_owner_99'), false);
+    assert.equal(serialized.includes('auditLog'), false);
+    assert.equal(serialized.includes('Secret cost adjustment'), false);
+    assert.equal(serialized.includes('data:image/'), false);
+    assert.equal(serialized.includes('imageDataUrl'), false);
   });
 
-  it('physically deletes ALL pricing fields when showItemUnitPrice is false', () => {
+  it('respects line-item visibility toggles (hides description/qty/unit when disabled)', () => {
+    const ctx = buildPublicAllowlistedAiContext({
+      quoteData: {
+        ...sampleQuote,
+        payload: {
+          ...sampleQuote.payload,
+          presetOverrides: {
+            showItemDescription: false,
+            showItemQty: false,
+            showItemUnit: false,
+            showItemUnitPrice: true,
+            showItemLineTotal: true,
+          },
+        },
+      },
+      presetData: null,
+    });
+
+    assert.equal(ctx.visibleLineItems.length, 1);
+    assert.equal(ctx.visibleLineItems[0].name, 'Heavy Duty Safety Gloves');
+    assert.equal('description' in ctx.visibleLineItems[0], false);
+    assert.equal('quantity' in ctx.visibleLineItems[0], false);
+    assert.equal('unit' in ctx.visibleLineItems[0], false);
+  });
+
+  it('physically omits ALL pricing fields when showItemUnitPrice is false', () => {
     const hiddenQuote = {
       ...sampleQuote,
       payload: {
@@ -140,27 +231,32 @@ describe('isPublicDocumentPricingHidden & preparePublicSnapshotForAi', () => {
         presetOverrides: { showItemUnitPrice: false, showItemLineTotal: true },
       },
     };
-    const prepared = preparePublicSnapshotForAi({ quoteData: hiddenQuote, presetData: null });
+    const prepared = preparePublicSnapshotForAi({
+      quoteData: hiddenQuote,
+      presetData: null,
+      verificationConfig: sampleVerificationConfig,
+    });
     assert.equal(prepared.pricingHidden, true);
 
-    const serialized = JSON.stringify(prepared.safeQuoteData);
+    const serialized = JSON.stringify(prepared.allowlistedContext);
     assert.equal(serialized.includes('425000'), false);
     assert.equal(serialized.includes('4250'), false);
+    assert.equal(serialized.includes('403750'), false);
     assert.equal(serialized.includes('64830'), false);
     assert.equal(serialized.includes('360170'), false);
     assert.equal(serialized.includes('unitPrice'), false);
     assert.equal(serialized.includes('discount'), false);
     assert.equal(serialized.includes('lineTotal'), false);
     assert.equal(serialized.includes('vatAmount'), false);
-    assert.equal(serialized.includes('priceBreakdown'), false);
     assert.equal(serialized.includes('grandTotal'), false);
     assert.equal(serialized.includes('freightChargeLkr'), false);
     assert.equal(serialized.includes('taxRatePercent'), false);
-    assert.equal(serialized.includes('lockedGrandTotal'), false);
+    assert.equal(serialized.includes('totals'), false);
     assert.equal(serialized.includes('Heavy Duty Safety Gloves'), true);
+    assert.equal(serialized.includes('support@wings.lk'), true);
   });
 
-  it('physically deletes ALL pricing fields on Delivery Notes and Official Notes without explicit unit prices', () => {
+  it('physically omits ALL pricing fields on Delivery Notes and Official Notes without explicit unit prices', () => {
     const deliveryNote = {
       ...sampleQuote,
       payload: {
@@ -171,7 +267,8 @@ describe('isPublicDocumentPricingHidden & preparePublicSnapshotForAi', () => {
     assert.equal(isPublicDocumentPricingHidden(deliveryNote, null), true);
     const dnOut = preparePublicSnapshotForAi({ quoteData: deliveryNote, presetData: null });
     assert.equal(dnOut.pricingHidden, true);
-    assert.equal(JSON.stringify(dnOut.safeQuoteData).includes('425000'), false);
+    assert.equal(JSON.stringify(dnOut.allowlistedContext).includes('425000'), false);
+    assert.equal('totals' in dnOut.allowlistedContext, false);
 
     const officialNote = {
       ...sampleQuote,
@@ -179,18 +276,30 @@ describe('isPublicDocumentPricingHidden & preparePublicSnapshotForAi', () => {
         ...sampleQuote.payload,
         documentMode: 'note',
         documentTitle: 'Official Notice',
+        noteSubject: 'Factory Dispatch Schedule Update',
+        noteBody: 'Please note all dispatches occur at 9:00 AM.',
         presetOverrides: {},
       },
     };
     assert.equal(isPublicDocumentPricingHidden(officialNote, null), true);
+    const noteOut = preparePublicSnapshotForAi({ quoteData: officialNote, presetData: null });
+    assert.equal(noteOut.documentMode, 'note');
+    assert.equal(noteOut.allowlistedContext.noteSubject, 'Factory Dispatch Schedule Update');
+    assert.equal(JSON.stringify(noteOut.allowlistedContext).includes('425000'), false);
+
     const strippedDirect = stripPricingFieldsForPrompt(officialNote) as Record<string, unknown>;
     assert.equal('grandTotal' in strippedDirect, false);
     assert.equal('vatAmount' in strippedDirect, false);
     assert.equal('priceBreakdown' in strippedDirect, false);
   });
+
+  it('exposes explicit security isolation and hidden-price system prompt guards', () => {
+    assert.equal(PUBLIC_AI_ISOLATION_GUARD.includes('ZERO-LEAK'), true);
+    assert.equal(HIDDEN_PRICE_SYSTEM_GUARD.includes('intentionally hidden'), true);
+  });
 });
 
-describe('parseCustomAiHeaders', () => {
+describe('parseCustomAiHeaders & normalizeAlternatingTurns', () => {
   it('parses x-byok-* headers cleanly and rejects unsupported providers', () => {
     const parsed = parseCustomAiHeaders({
       'x-byok-provider': 'anthropic',
@@ -210,5 +319,36 @@ describe('parseCustomAiHeaders', () => {
         'x-byok-key': 'sk-1234567890abcdefghijkl',
       })
     );
+  });
+
+  it('normalizes multi-turn history for Claude by dropping leading assistant greetings and merging consecutive same-role turns', () => {
+    const turns = normalizeAlternatingTurns([
+      { role: 'assistant', content: 'Hi! How can I help?' },
+      { role: 'assistant', content: '   ' },
+      { role: 'user', content: 'Create a quotation' },
+      { role: 'user', content: 'For Apex Logistics' },
+      { role: 'assistant', content: 'Sure, please select the items.' },
+      { role: 'assistant', content: 'You can pick from the catalog below.' },
+      { role: 'user', content: 'Add 500 pairs of nitrile gloves' },
+    ]);
+
+    assert.equal(turns.length, 3);
+    assert.equal(turns[0].role, 'user');
+    assert.equal(turns[0].content, 'Create a quotation\n\nFor Apex Logistics');
+    assert.equal(turns[1].role, 'assistant');
+    assert.equal(
+      turns[1].content,
+      'Sure, please select the items.\n\nYou can pick from the catalog below.'
+    );
+    assert.equal(turns[2].role, 'user');
+    assert.equal(turns[2].content, 'Add 500 pairs of nitrile gloves');
+  });
+
+  it('returns fallback user turn when history is empty or only whitespace/assistant turns', () => {
+    const emptyTurns = normalizeAlternatingTurns(
+      [{ role: 'assistant', content: 'Welcome!' }],
+      'Fallback prompt'
+    );
+    assert.deepEqual(emptyTurns, [{ role: 'user', content: 'Fallback prompt' }]);
   });
 });

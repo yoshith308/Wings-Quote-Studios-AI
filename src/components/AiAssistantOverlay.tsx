@@ -18,14 +18,18 @@ import {
   MousePointer2,
   FileText,
   Cpu,
-  Square,
-  Hand,
   ChevronDown,
-  Languages,
   HelpCircle,
   ArrowRight,
+  History,
+  Plus,
+  Trash2,
+  Minus,
+  Save,
+  Download,
+  QrCode,
+  MessageSquare,
 } from 'lucide-react';
-import { GlassCard, GlassBadge } from './liquid-glass';
 import type {
   CatalogItem,
   CursorAction,
@@ -45,6 +49,18 @@ import {
   saveSelectedAiModelId,
   type CustomAiProviderKey,
 } from '../utils/aiProviderRegistry';
+import {
+  appendMessageToSession,
+  createNewChatSession,
+  deleteChatSession,
+  formatFriendlyModelBadge,
+  loadChatSessions,
+  saveChatSessions,
+  upsertChatSession,
+  type AiChatMessage,
+  type AiChatSession,
+} from '../utils/aiChatHistory';
+import { LiveVoiceStage, type LiveVoiceLanguage } from './LiveVoiceStage';
 
 interface AiAssistantOverlayProps {
   open: boolean;
@@ -56,14 +72,6 @@ interface AiAssistantOverlayProps {
   onExecuteCursorAction: (action: CursorAction) => Promise<void> | void;
 }
 
-interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-  noteDraft?: NoteDraftPayload | null;
-  modelLabel?: string;
-}
-
 interface VirtualCursorState {
   visible: boolean;
   x: number;
@@ -72,46 +80,7 @@ interface VirtualCursorState {
   clicking: boolean;
 }
 
-type VoiceLanguageMode = 'auto' | 'si-LK' | 'en-US';
-type LiveVoicePhase = 'idle' | 'listening' | 'recording_fallback' | 'thinking' | 'speaking' | 'muted';
-
-interface SpeechRecognitionAlternativeLike {
-  transcript: string;
-}
-interface SpeechRecognitionResultLike {
-  isFinal: boolean;
-  0?: SpeechRecognitionAlternativeLike;
-}
-interface SpeechRecognitionEventLike {
-  resultIndex: number;
-  results: ArrayLike<SpeechRecognitionResultLike>;
-}
-interface SpeechRecognitionErrorEventLike {
-  error?: string;
-}
-interface SpeechRecognitionLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  maxAlternatives: number;
-  onstart: (() => void) | null;
-  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((ev: SpeechRecognitionErrorEventLike) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-}
-type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') return null;
-  const win = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
-}
+const ONBOARDING_TIP_STORAGE_KEY = 'wings_ai_onboarding_tip_dismissed_v1';
 
 function getTargetSelector(action: CursorAction): string | null {
   switch (action.type) {
@@ -141,6 +110,33 @@ function getTargetSelector(action: CursorAction): string | null {
   }
 }
 
+function formatRelativeTimestamp(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (diffMin < 1) return 'Just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDays = Math.round(diffHr / 24);
+  if (diffDays < 7) return `${diffDays}d ago`;
+  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function renderInlineBold(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-slate-900 dark:text-white">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
 function renderFormattedDraftBody(body: string): React.ReactNode {
   const blocks = body
     .split(/\n{2,}/)
@@ -148,11 +144,17 @@ function renderFormattedDraftBody(body: string): React.ReactNode {
     .filter(Boolean);
 
   return blocks.map((block, bIdx) => {
-    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+    const lines = block
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
     const isBulletList = lines.every((l) => /^[-•*]\s+/.test(l));
     if (isBulletList) {
       return (
-        <ul key={bIdx} className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-700 dark:text-slate-200">
+        <ul
+          key={bIdx}
+          className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-700 dark:text-slate-200"
+        >
           {lines.map((line, lIdx) => (
             <li key={lIdx}>{renderInlineBold(line.replace(/^[-•*]\s+/, ''))}</li>
           ))}
@@ -174,27 +176,16 @@ function renderFormattedDraftBody(body: string): React.ReactNode {
             );
           }
           return (
-            <p key={lIdx} className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-200">
+            <p
+              key={lIdx}
+              className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-200"
+            >
               {renderInlineBold(line)}
             </p>
           );
         })}
       </div>
     );
-  });
-}
-
-function renderInlineBold(text: string): React.ReactNode {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return (
-        <strong key={idx} className="font-semibold text-slate-900 dark:text-white">
-          {part.slice(2, -2)}
-        </strong>
-      );
-    }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
   });
 }
 
@@ -207,20 +198,39 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
   presets,
   onExecuteCursorAction,
 }) => {
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: 'init',
-      role: 'assistant',
-      text: 'Wings AI Operations Agent is ready. Speak hands-free in Sinhala or English via Live Voice, draft formal Official Notes, or let the virtual cursor build quotations and auto-fill CRM clients.',
-    },
-  ]);
+  // Persistent Multi-Thread Chat History (localStorage: wings_ai_chat_sessions_v1)
+  const [sessions, setSessions] = useState<AiChatSession[]>(() => {
+    const stored = loadChatSessions();
+    if (stored.length > 0) return stored;
+    const initial = createNewChatSession();
+    saveChatSessions([initial]);
+    return [initial];
+  });
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => {
+    const stored = loadChatSessions();
+    return stored[0]?.id || '';
+  });
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  const activeSession = useMemo(() => {
+    const found = sessions.find((s) => s.id === activeSessionId);
+    return found || sessions[0] || createNewChatSession();
+  }, [activeSessionId, sessions]);
+
+  useEffect(() => {
+    if (!activeSessionId && sessions[0]) {
+      setActiveSessionId(sessions[0].id);
+    }
+  }, [activeSessionId, sessions]);
+
+  const messages = activeSession.messages;
+
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [highThinking, setHighThinking] = useState(false);
   const [autoSpeak, setAutoSpeak] = useState(false);
 
-  // Dismissible quick onboarding tip card (persisted locally, reopenable via header Help icon)
-  const ONBOARDING_TIP_STORAGE_KEY = 'wings_ai_onboarding_tip_dismissed_v1';
+  // Clean high-contrast native CSS Apple Clear Liquid Glass Quick Guide popover
   const [showOnboardingTip, setShowOnboardingTip] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     try {
@@ -235,7 +245,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
     try {
       window.localStorage.setItem(ONBOARDING_TIP_STORAGE_KEY, '1');
     } catch {
-      // ignore storage errors
+      // ignore
     }
   }, []);
 
@@ -243,19 +253,16 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
     setShowOnboardingTip((prev) => {
       const next = !prev;
       try {
-        if (next) {
-          window.localStorage.removeItem(ONBOARDING_TIP_STORAGE_KEY);
-        } else {
-          window.localStorage.setItem(ONBOARDING_TIP_STORAGE_KEY, '1');
-        }
+        if (next) window.localStorage.removeItem(ONBOARDING_TIP_STORAGE_KEY);
+        else window.localStorage.setItem(ONBOARDING_TIP_STORAGE_KEY, '1');
       } catch {
-        // ignore storage errors
+        // ignore
       }
       return next;
     });
   }, []);
 
-  // BYOK Custom Model Switcher state (synced with SettingsView via localStorage + custom event)
+  // BYOK Custom Model Switcher (synced with SettingsView via localStorage + custom event)
   const [customAiKeys, setCustomAiKeys] = useState<CustomAiProviderKey[]>(() => loadCustomAiKeys());
   const [selectedModelId, setSelectedModelId] = useState<string>(() => loadSelectedAiModelId());
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -291,12 +298,23 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
     [availableModels, selectedModelId]
   );
 
-  // Always-open interactive CRM / Catalog selector box inside chat
-  const [activePicker, setActivePicker] = useState<'none' | 'select_crm' | 'select_items'>('none');
-  const [pickerSearch, setPickerSearch] = useState('');
+  // Inline conversational picker state (ONLY shown inside triggered assistant messages)
+  const [crmSearch, setCrmSearch] = useState('');
+  const [itemSearch, setItemSearch] = useState('');
   const [selectedItemQtys, setSelectedItemQtys] = useState<Record<string, number>>({});
 
-  // Virtual Cursor animation state — anchored at TOP of page when enabled
+  // Live Voice Stage state (Gemini-Live-inspired full-panel voice experience)
+  const [liveOpen, setLiveOpen] = useState(false);
+  const [voiceLanguage, setVoiceLanguage] = useState<LiveVoiceLanguage>('auto');
+  const [latestLiveNoteDraft, setLatestLiveNoteDraft] = useState<NoteDraftPayload | null>(null);
+  const [latestLiveActions, setLatestLiveActions] = useState<CursorAction[]>([]);
+
+  // Single-turn voice dictation in chat composer
+  const [recording, setRecording] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+
+  // Virtual Cursor animation state
   const [cursor, setCursor] = useState<VirtualCursorState>({
     visible: false,
     x: 420,
@@ -312,49 +330,29 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         visible: true,
         x: topX,
         y: 86,
-        label: 'AI Cursor Active · Ready',
+        label: 'AI Cursor Ready',
         clicking: false,
       });
     } else {
       setCursor((prev) => ({ ...prev, visible: false, clicking: false }));
+      setLiveOpen(false);
     }
   }, [open]);
 
-  // Standard single-turn Voice Dictation (MediaRecorder -> /api/ai/transcribe)
-  const [recording, setRecording] = useState(false);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
-
-  // Hands-Free Gemini-Live-Style Continuous Voice Mode (works reliably on AI Studio AND Vercel)
-  const [liveActive, setLiveActive] = useState(false);
-  const [livePhase, setLivePhase] = useState<LiveVoicePhase>('idle');
-  const [liveMuted, setLiveMuted] = useState(false);
-  const [voiceLanguage, setVoiceLanguage] = useState<VoiceLanguageMode>('auto');
-  const [liveUserCaption, setLiveUserCaption] = useState('');
-  const [liveAiCaption, setLiveAiCaption] = useState('');
-  const [liveNotice, setLiveNotice] = useState('');
-  const [latestLiveNoteDraft, setLatestLiveNoteDraft] = useState<NoteDraftPayload | null>(null);
-  const [fallbackMicActive, setFallbackMicActive] = useState(false);
-
-  // Refs to keep async continuous voice loop free of stale closures
-  const liveActiveRef = useRef(false);
-  const liveMutedRef = useRef(false);
-  const livePhaseRef = useRef<LiveVoicePhase>('idle');
-  const voiceLanguageRef = useRef<VoiceLanguageMode>('auto');
-  const messagesRef = useRef<ChatMessage[]>(messages);
+  // Keep refs synchronized for async multi-turn Live Voice calls
+  const activeSessionRef = useRef<AiChatSession>(activeSession);
+  const sessionsRef = useRef<AiChatSession[]>(sessions);
   const selectedModelIdRef = useRef<string>(selectedModelId);
   const customAiKeysRef = useRef<CustomAiProviderKey[]>(customAiKeys);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
-  const fallbackRecorderRef = useRef<MediaRecorder | null>(null);
-  const fallbackStreamRef = useRef<MediaStream | null>(null);
-  const fallbackChunksRef = useRef<Blob[]>([]);
-  const restartTimerRef = useRef<number | null>(null);
-  const speechFallbackOnlyRef = useRef(false);
+  const activeModelOptionRef = useRef(activeModelOption);
+  const voiceLanguageRef = useRef<LiveVoiceLanguage>(voiceLanguage);
 
   useEffect(() => {
-    messagesRef.current = messages;
-  }, [messages]);
+    activeSessionRef.current = activeSession;
+  }, [activeSession]);
+  useEffect(() => {
+    sessionsRef.current = sessions;
+  }, [sessions]);
   useEffect(() => {
     selectedModelIdRef.current = selectedModelId;
   }, [selectedModelId]);
@@ -362,19 +360,17 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
     customAiKeysRef.current = customAiKeys;
   }, [customAiKeys]);
   useEffect(() => {
+    activeModelOptionRef.current = activeModelOption;
+  }, [activeModelOption]);
+  useEffect(() => {
     voiceLanguageRef.current = voiceLanguage;
   }, [voiceLanguage]);
-
-  const setLivePhaseSynced = useCallback((next: LiveVoicePhase) => {
-    livePhaseRef.current = next;
-    setLivePhase(next);
-  }, []);
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, activePicker, liveActive]);
+  }, [messages.length, busy]);
 
   const activeItems = useMemo(
     () => catalogItems.filter((item) => !item.deleted),
@@ -382,7 +378,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
   );
 
   const filteredCustomers = useMemo(() => {
-    const q = pickerSearch.trim().toLowerCase();
+    const q = crmSearch.trim().toLowerCase();
     if (!q) return customers;
     return customers.filter(
       (c) =>
@@ -390,10 +386,10 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         c.contactPerson.toLowerCase().includes(q) ||
         c.email.toLowerCase().includes(q)
     );
-  }, [customers, pickerSearch]);
+  }, [customers, crmSearch]);
 
   const filteredItems = useMemo(() => {
-    const q = pickerSearch.trim().toLowerCase();
+    const q = itemSearch.trim().toLowerCase();
     if (!q) return activeItems;
     return activeItems.filter(
       (item) =>
@@ -401,99 +397,95 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         item.sku.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q)
     );
-  }, [activeItems, pickerSearch]);
+  }, [activeItems, itemSearch]);
 
-  const stopAllTtsPlayback = useCallback(() => {
-    if (activeAudioRef.current) {
-      try {
-        activeAudioRef.current.pause();
-        activeAudioRef.current.src = '';
-      } catch {
-        // ignore
-      }
-      activeAudioRef.current = null;
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // ignore
-      }
-    }
+  const commitMessage = useCallback((msg: AiChatMessage) => {
+    const updatedSession = appendMessageToSession(activeSessionRef.current, msg);
+    const nextSessions = upsertChatSession(sessionsRef.current, updatedSession);
+    activeSessionRef.current = updatedSession;
+    sessionsRef.current = nextSessions;
+    setSessions(nextSessions);
+    setActiveSessionId(updatedSession.id);
+    saveChatSessions(nextSessions);
+    return updatedSession;
   }, []);
 
-  const speakWithBrowserSynthesis = useCallback(
-    (text: string): Promise<void> =>
-      new Promise((resolve) => {
-        if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text.trim()) {
-          resolve();
-          return;
-        }
-        try {
-          window.speechSynthesis.cancel();
-          const utterance = new SpeechSynthesisUtterance(text);
-          const hasSinhala = /[\u0D80-\u0DFF]/.test(text);
-          utterance.lang =
-            voiceLanguageRef.current === 'si-LK' || hasSinhala ? 'si-LK' : 'en-US';
-          utterance.rate = 1.02;
-          utterance.onend = () => resolve();
-          utterance.onerror = () => resolve();
-          window.speechSynthesis.speak(utterance);
-        } catch {
-          resolve();
-        }
-      }),
-    []
+  const handleStartNewChat = useCallback(() => {
+    const fresh = createNewChatSession(
+      activeModelOption?.label || 'Wings Gemini',
+      activeModelOption?.providerLabel || 'Wings Built-In'
+    );
+    const nextSessions = upsertChatSession(sessionsRef.current, fresh);
+    activeSessionRef.current = fresh;
+    sessionsRef.current = nextSessions;
+    setSessions(nextSessions);
+    setActiveSessionId(fresh.id);
+    saveChatSessions(nextSessions);
+    setHistoryOpen(false);
+    setCrmSearch('');
+    setItemSearch('');
+    setSelectedItemQtys({});
+    setLatestLiveNoteDraft(null);
+    setLatestLiveActions([]);
+  }, [activeModelOption]);
+
+  const handleSelectSession = useCallback((sessionId: string) => {
+    const found = sessionsRef.current.find((s) => s.id === sessionId);
+    if (!found) return;
+    activeSessionRef.current = found;
+    setActiveSessionId(found.id);
+    setHistoryOpen(false);
+    setCrmSearch('');
+    setItemSearch('');
+    setSelectedItemQtys({});
+  }, []);
+
+  const handleDeleteSession = useCallback(
+    (sessionId: string) => {
+      const remaining = deleteChatSession(sessionsRef.current, sessionId);
+      if (remaining.length === 0) {
+        const fresh = createNewChatSession(
+          activeModelOption?.label || 'Wings Gemini',
+          activeModelOption?.providerLabel || 'Wings Built-In'
+        );
+        sessionsRef.current = [fresh];
+        activeSessionRef.current = fresh;
+        setSessions([fresh]);
+        setActiveSessionId(fresh.id);
+        saveChatSessions([fresh]);
+        return;
+      }
+      sessionsRef.current = remaining;
+      setSessions(remaining);
+      saveChatSessions(remaining);
+      if (activeSessionRef.current.id === sessionId) {
+        activeSessionRef.current = remaining[0];
+        setActiveSessionId(remaining[0].id);
+      }
+    },
+    [activeModelOption]
   );
 
-  const speakTextAndWait = useCallback(
-    async (text: string, forceSpeak = false): Promise<void> => {
-      const clean = text.trim();
-      if (!clean) return;
-      if (!forceSpeak && !autoSpeak) return;
-      stopAllTtsPlayback();
+  const speakOptionalChatReply = useCallback(
+    async (text: string) => {
+      if (!autoSpeak || !text.trim()) return;
       try {
         const resp = await authFetch('/api/ai/tts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: clean.slice(0, 650),
-            voiceName: 'Kore',
-          }),
+          body: JSON.stringify({ text: text.slice(0, 600), voiceName: 'Kore' }),
         });
-        if (!resp.ok) {
-          await speakWithBrowserSynthesis(clean);
-          return;
-        }
+        if (!resp.ok) return;
         const data = (await resp.json()) as { audioDataUrl?: string };
-        if (!data.audioDataUrl) {
-          await speakWithBrowserSynthesis(clean);
-          return;
-        }
-        await new Promise<void>((resolve) => {
+        if (data.audioDataUrl) {
           const audio = new Audio(data.audioDataUrl);
-          activeAudioRef.current = audio;
-          const finish = () => {
-            if (activeAudioRef.current === audio) {
-              activeAudioRef.current = null;
-            }
-            resolve();
-          };
-          audio.onended = finish;
-          audio.onerror = () => {
-            finish();
-            void speakWithBrowserSynthesis(clean);
-          };
-          audio.play().catch(() => {
-            finish();
-            void speakWithBrowserSynthesis(clean);
-          });
-        });
+          await audio.play().catch(() => {});
+        }
       } catch {
-        await speakWithBrowserSynthesis(clean);
+        // Ignore audio errors
       }
     },
-    [autoSpeak, speakWithBrowserSynthesis, stopAllTtsPlayback]
+    [autoSpeak]
   );
 
   const runVirtualCursorSequence = useCallback(
@@ -533,13 +525,12 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           clicking: false,
         });
 
-        await new Promise((r) => setTimeout(r, 380));
-
+        await new Promise((r) => setTimeout(r, 360));
         setCursor((prev) => ({ ...prev, clicking: true }));
         await Promise.resolve(onExecuteCursorAction(action));
-        await new Promise((r) => setTimeout(r, 240));
+        await new Promise((r) => setTimeout(r, 220));
         setCursor((prev) => ({ ...prev, clicking: false }));
-        await new Promise((r) => setTimeout(r, 150));
+        await new Promise((r) => setTimeout(r, 140));
       }
 
       setTimeout(() => {
@@ -558,6 +549,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           noteDraft: draft,
         },
       ]);
+      setLiveOpen(false);
     },
     [runVirtualCursorSequence]
   );
@@ -565,16 +557,20 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
   const sendMessage = useCallback(
     async (
       overrideText?: string,
-      opts?: { fromLiveVoice?: boolean }
-    ): Promise<{ replyText: string; noteDraft: NoteDraftPayload | null }> => {
+      opts?: { fromLiveVoice?: boolean; liveLanguage?: LiveVoiceLanguage }
+    ): Promise<{ replyText: string }> => {
       const text = (overrideText ?? input).trim();
-      if (!text) return { replyText: '', noteDraft: null };
-      if (busy && !opts?.fromLiveVoice) return { replyText: '', noteDraft: null };
+      if (!text) return { replyText: '' };
+      if (busy && !opts?.fromLiveVoice) return { replyText: '' };
 
-      const userMsg: ChatMessage = { id: `u_${Date.now()}`, role: 'user', text };
-      const nextMsgs = [...messagesRef.current, userMsg];
-      messagesRef.current = nextMsgs;
-      setMessages(nextMsgs);
+      const userMsg: AiChatMessage = {
+        id: `u_${Date.now()}`,
+        role: 'user',
+        text,
+        createdAt: new Date().toISOString(),
+        viaLiveVoice: Boolean(opts?.fromLiveVoice),
+      };
+      const updatedAfterUser = commitMessage(userMsg);
       if (!opts?.fromLiveVoice) {
         setInput('');
       }
@@ -592,10 +588,12 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
             ...customHeaders,
           },
           body: JSON.stringify({
-            messages: nextMsgs.slice(-12).map((m) => ({ role: m.role, text: m.text })),
+            messages: updatedAfterUser.messages
+              .slice(-16)
+              .map((m) => ({ role: m.role, text: m.text })),
             activeTab,
             highThinking,
-            voiceLanguage: voiceLanguageRef.current,
+            voiceLanguage: opts?.liveLanguage || voiceLanguageRef.current,
             liveVoiceMode: Boolean(opts?.fromLiveVoice),
             customers: customers.map((c) => ({
               id: c.id,
@@ -623,6 +621,8 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           promptType?: 'none' | 'select_crm' | 'select_items';
           cursorActions?: CursorAction[];
           noteDraft?: NoteDraftPayload | null;
+          providerUsed?: string;
+          modelUsed?: string;
           provider?: string;
           model?: string;
           error?: string;
@@ -631,70 +631,100 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         const replyText =
           data.reply ||
           data.error ||
-          'I updated your request. You can also select a client or catalog items directly below.';
+          'I updated your request. Let me know the next step you would like to take.';
 
         const resolvedNoteDraft =
           data.noteDraft && typeof data.noteDraft === 'object' && data.noteDraft.body
             ? data.noteDraft
             : null;
 
-        const modelBadge =
-          data.provider && data.provider !== 'wings-default'
-            ? `${data.provider.toUpperCase()} · ${data.model || ''}`
+        const providerUsed = data.providerUsed || data.provider || 'wings-default';
+        const modelUsed = data.modelUsed || data.model || activeModelOptionRef.current?.model;
+        const friendlyBadge = formatFriendlyModelBadge(
+          providerUsed,
+          modelUsed,
+          activeModelOptionRef.current?.label
+        );
+
+        const rawActions = Array.isArray(data.cursorActions) ? data.cursorActions : [];
+        const normalizedActions: CursorAction[] = rawActions.map((act) => {
+          if (
+            (act.type === 'create_formatted_note' || act.type === 'apply_note_draft') &&
+            !act.noteDraft &&
+            resolvedNoteDraft
+          ) {
+            return { ...act, noteDraft: resolvedNoteDraft };
+          }
+          return act;
+        });
+
+        const inlinePicker =
+          data.promptType === 'select_crm' || data.promptType === 'select_items'
+            ? data.promptType
             : undefined;
 
-        const assistantMsg: ChatMessage = {
+        if (inlinePicker === 'select_crm') setCrmSearch('');
+        if (inlinePicker === 'select_items') setItemSearch('');
+
+        // Keep save/export/qr quick follow-up pills inline when items/quote actions occurred
+        const followUpInlineActions: CursorAction[] = [];
+        if (
+          normalizedActions.some(
+            (a) => a.type === 'add_item' || a.type === 'select_crm' || a.type === 'new_quotation' || a.type === 'new_invoice'
+          ) &&
+          !inlinePicker
+        ) {
+          followUpInlineActions.push(
+            { type: 'save_quote', label: 'Save Document' },
+            { type: 'open_export', label: 'Export PDF' },
+            { type: 'open_qr', label: 'Share Live QR' }
+          );
+        }
+
+        const assistantMsg: AiChatMessage = {
           id: `a_${Date.now()}`,
           role: 'assistant',
           text: replyText,
+          createdAt: new Date().toISOString(),
+          viaLiveVoice: Boolean(opts?.fromLiveVoice),
           noteDraft: resolvedNoteDraft,
-          modelLabel: modelBadge,
+          inlinePicker,
+          inlineActions: followUpInlineActions.length > 0 ? followUpInlineActions : undefined,
+          providerUsed,
+          modelUsed,
+          modelLabel: friendlyBadge,
         };
-        messagesRef.current = [...messagesRef.current, assistantMsg];
-        setMessages((prev) => [...prev, assistantMsg]);
+        commitMessage(assistantMsg);
 
-        if (resolvedNoteDraft && opts?.fromLiveVoice) {
-          setLatestLiveNoteDraft(resolvedNoteDraft);
+        if (opts?.fromLiveVoice) {
+          if (resolvedNoteDraft) setLatestLiveNoteDraft(resolvedNoteDraft);
+          if (followUpInlineActions.length > 0) setLatestLiveActions(followUpInlineActions);
         }
 
-        if (data.promptType === 'select_crm' || data.promptType === 'select_items') {
-          setPickerSearch('');
-          setActivePicker(data.promptType);
-        }
-
-        if (Array.isArray(data.cursorActions) && data.cursorActions.length > 0) {
-          const normalizedActions: CursorAction[] = data.cursorActions.map((act) => {
-            if (
-              (act.type === 'create_formatted_note' || act.type === 'apply_note_draft') &&
-              !act.noteDraft &&
-              resolvedNoteDraft
-            ) {
-              return { ...act, noteDraft: resolvedNoteDraft };
-            }
-            return act;
-          });
+        if (normalizedActions.length > 0) {
           await runVirtualCursorSequence(normalizedActions);
         }
 
         if (!opts?.fromLiveVoice) {
-          void speakTextAndWait(replyText, false);
+          void speakOptionalChatReply(replyText);
         }
 
-        return { replyText, noteDraft: resolvedNoteDraft };
+        return { replyText };
       } catch (err) {
         const errDetail =
           err instanceof Error && err.message
             ? err.message
             : 'Could not reach the AI service right now.';
-        const fallbackMsg = `${errDetail} You can still use the CRM & Catalog selectors below or switch AI providers in Settings.`;
-        const assistantErr: ChatMessage = {
+        const assistantErr: AiChatMessage = {
           id: `a_${Date.now()}`,
           role: 'assistant',
-          text: fallbackMsg,
+          text: `${errDetail} You can retry or switch models using the selector above.`,
+          createdAt: new Date().toISOString(),
+          viaLiveVoice: Boolean(opts?.fromLiveVoice),
+          modelLabel: activeModelOptionRef.current?.label || 'Wings Gemini',
         };
-        messagesRef.current = [...messagesRef.current, assistantErr];
-        setMessages((prev) => [...prev, assistantErr]);
-        return { replyText: errDetail, noteDraft: null };
+        commitMessage(assistantErr);
+        return { replyText: errDetail };
       } finally {
         setBusy(false);
       }
@@ -703,419 +733,48 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       activeItems,
       activeTab,
       busy,
+      commitMessage,
       customers,
       highThinking,
       input,
       presets,
       runVirtualCursorSequence,
-      speakTextAndWait,
+      speakOptionalChatReply,
     ]
   );
 
-  const clearRestartTimer = useCallback(() => {
-    if (restartTimerRef.current !== null) {
-      window.clearTimeout(restartTimerRef.current);
-      restartTimerRef.current = null;
-    }
-  }, []);
-
-  const stopRecognitionInstance = useCallback(() => {
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.onresult = null;
-        recognitionRef.current.onerror = null;
-        recognitionRef.current.onend = null;
-        recognitionRef.current.abort();
-      } catch {
-        // ignore
-      }
-      recognitionRef.current = null;
-    }
-  }, []);
-
-  const stopFallbackRecorder = useCallback(() => {
-    if (fallbackRecorderRef.current && fallbackRecorderRef.current.state !== 'inactive') {
-      try {
-        fallbackRecorderRef.current.stop();
-      } catch {
-        // ignore
-      }
-    }
-    fallbackRecorderRef.current = null;
-    fallbackStreamRef.current?.getTracks().forEach((t) => t.stop());
-    fallbackStreamRef.current = null;
-    setFallbackMicActive(false);
-  }, []);
-
-  const stopLiveVoice = useCallback(
-    (preserveNotice = false) => {
-      liveActiveRef.current = false;
-      liveMutedRef.current = false;
-      clearRestartTimer();
-      stopRecognitionInstance();
-      stopFallbackRecorder();
-      stopAllTtsPlayback();
-      setLiveActive(false);
-      setLiveMuted(false);
-      setLivePhaseSynced('idle');
-      if (!preserveNotice) {
-        setLiveNotice('');
-      }
-    },
-    [
-      clearRestartTimer,
-      setLivePhaseSynced,
-      stopAllTtsPlayback,
-      stopFallbackRecorder,
-      stopRecognitionInstance,
-    ]
-  );
-
-  // Forward-declared ref to break mutual recursion cleanly between listening and turn execution
-  const startListeningTurnRef = useRef<() => void>(() => {});
-
-  const handleLiveUserTurn = useCallback(
-    async (spokenText: string) => {
-      const cleaned = spokenText.trim();
-      if (!cleaned || !liveActiveRef.current) {
-        if (liveActiveRef.current && !liveMutedRef.current) {
-          startListeningTurnRef.current();
-        }
-        return;
-      }
-
-      stopRecognitionInstance();
-      setLiveUserCaption(cleaned);
-      setLivePhaseSynced('thinking');
-
-      const { replyText } = await sendMessage(cleaned, { fromLiveVoice: true });
-      if (!liveActiveRef.current) return;
-
-      if (replyText) {
-        setLiveAiCaption(replyText);
-        setLivePhaseSynced('speaking');
-        await speakTextAndWait(replyText, true);
-      }
-
-      if (!liveActiveRef.current) return;
-
-      if (liveMutedRef.current) {
-        setLivePhaseSynced('muted');
-      } else if (!speechFallbackOnlyRef.current) {
-        clearRestartTimer();
-        restartTimerRef.current = window.setTimeout(() => {
-          if (liveActiveRef.current && !liveMutedRef.current) {
-            startListeningTurnRef.current();
-          }
-        }, 280);
-      } else {
-        setLivePhaseSynced('recording_fallback');
-      }
-    },
-    [
-      clearRestartTimer,
-      sendMessage,
-      setLivePhaseSynced,
-      speakTextAndWait,
-      stopRecognitionInstance,
-    ]
-  );
-
-  const startListeningTurn = useCallback(() => {
-    if (!liveActiveRef.current || liveMutedRef.current) {
-      setLivePhaseSynced(liveMutedRef.current ? 'muted' : 'idle');
-      return;
-    }
-
-    stopRecognitionInstance();
-    const SpeechRecCtor = getSpeechRecognitionCtor();
-    if (!SpeechRecCtor || speechFallbackOnlyRef.current) {
-      speechFallbackOnlyRef.current = true;
-      setLiveNotice('Tap the microphone orb to speak each turn (server transcription active).');
-      setLivePhaseSynced('recording_fallback');
-      return;
-    }
-
-    try {
-      const recognition = new SpeechRecCtor();
-      const browserLang =
-        typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('si')
-          ? 'si-LK'
-          : 'en-US';
-      recognition.lang =
-        voiceLanguageRef.current === 'si-LK'
-          ? 'si-LK'
-          : voiceLanguageRef.current === 'en-US'
-            ? 'en-US'
-            : browserLang;
-      recognition.continuous = false;
-      recognition.interimResults = true;
-      recognition.maxAlternatives = 1;
-
-      let finalTranscript = '';
-      let handledTurn = false;
-
-      recognition.onstart = () => {
-        if (!liveActiveRef.current) return;
-        setLiveNotice('');
-        setLivePhaseSynced('listening');
-      };
-
-      recognition.onresult = (ev) => {
-        let interim = '';
-        for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
-          const res = ev.results[i];
-          const text = res?.[0]?.transcript || '';
-          if (res?.isFinal) {
-            finalTranscript += `${text} `;
-          } else {
-            interim += text;
-          }
-        }
-        const combined = `${finalTranscript}${interim}`.trim();
-        if (combined) {
-          setLiveUserCaption(combined);
-        }
-        if (finalTranscript.trim() && !handledTurn) {
-          handledTurn = true;
-          const utterance = finalTranscript.trim();
-          void handleLiveUserTurn(utterance);
-        }
-      };
-
-      recognition.onerror = (ev) => {
-        const errCode = ev.error || '';
-        if (errCode === 'no-speech' || errCode === 'aborted') {
-          return;
-        }
-        if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
-          setLiveNotice('Microphone permission is required for Live Voice.');
-          stopLiveVoice(true);
-          return;
-        }
-        // Network or browser Speech API hiccup -> seamlessly switch to server MediaRecorder transcription
-        speechFallbackOnlyRef.current = true;
-        setLiveNotice('Switched to reliable server voice capture — tap the orb to speak.');
-        setLivePhaseSynced('recording_fallback');
-      };
-
-      recognition.onend = () => {
-        if (!liveActiveRef.current || liveMutedRef.current) return;
-        if (handledTurn) return;
-        if (finalTranscript.trim()) {
-          handledTurn = true;
-          void handleLiveUserTurn(finalTranscript.trim());
-          return;
-        }
-        if (livePhaseRef.current === 'listening' && !speechFallbackOnlyRef.current) {
-          clearRestartTimer();
-          restartTimerRef.current = window.setTimeout(() => {
-            if (liveActiveRef.current && !liveMutedRef.current && livePhaseRef.current === 'listening') {
-              startListeningTurnRef.current();
-            }
-          }, 320);
-        }
-      };
-
-      recognitionRef.current = recognition;
-      setLivePhaseSynced('listening');
-      recognition.start();
-    } catch {
-      speechFallbackOnlyRef.current = true;
-      setLiveNotice('Tap the orb to record your voice turn.');
-      setLivePhaseSynced('recording_fallback');
-    }
-  }, [
-    clearRestartTimer,
-    handleLiveUserTurn,
-    setLivePhaseSynced,
-    stopLiveVoice,
-    stopRecognitionInstance,
-  ]);
-
-  useEffect(() => {
-    startListeningTurnRef.current = startListeningTurn;
-  }, [startListeningTurn]);
-
-  const toggleFallbackCapture = useCallback(async () => {
-    if (!liveActiveRef.current) return;
-
-    if (fallbackMicActive && fallbackRecorderRef.current) {
-      try {
-        fallbackRecorderRef.current.stop();
-      } catch {
-        // ignore
-      }
-      setFallbackMicActive(false);
-      return;
-    }
-
-    stopAllTtsPlayback();
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      fallbackStreamRef.current = stream;
-      const recorder = new MediaRecorder(stream);
-      fallbackChunksRef.current = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) fallbackChunksRef.current.push(ev.data);
-      };
-      recorder.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
-        fallbackStreamRef.current = null;
-        setFallbackMicActive(false);
-        const blob = new Blob(fallbackChunksRef.current, {
-          type: recorder.mimeType || 'audio/webm',
-        });
-        if (blob.size < 400 || !liveActiveRef.current) return;
-        setLivePhaseSynced('thinking');
-        const reader = new FileReader();
-        reader.onloadend = async () => {
-          const dataUrl = String(reader.result || '');
-          try {
-            const resp = await authFetch('/api/ai/transcribe', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                audioBase64: dataUrl,
-                mimeType: blob.type || 'audio/webm',
-              }),
-            });
-            const json = await readJsonResponse<{ text?: string }>(
-              resp,
-              'Voice transcription failed'
-            );
-            if (json.text && json.text.trim()) {
-              await handleLiveUserTurn(json.text.trim());
-            } else if (liveActiveRef.current) {
-              setLivePhaseSynced('recording_fallback');
-            }
-          } catch {
-            if (liveActiveRef.current) {
-              setLiveNotice('Could not transcribe audio. Please try speaking again.');
-              setLivePhaseSynced('recording_fallback');
-            }
-          }
-        };
-        reader.readAsDataURL(blob);
-      };
-      fallbackRecorderRef.current = recorder;
-      recorder.start();
-      setFallbackMicActive(true);
-      setLivePhaseSynced('listening');
-      setLiveNotice('Listening… tap the orb again when finished speaking.');
-    } catch {
-      setLiveNotice('Microphone access was denied. Enable mic permissions to use Live Voice.');
-      stopLiveVoice(true);
-    }
-  }, [
-    fallbackMicActive,
-    handleLiveUserTurn,
-    setLivePhaseSynced,
-    stopAllTtsPlayback,
-    stopLiveVoice,
-  ]);
-
-  const toggleLiveVoice = useCallback(() => {
-    if (liveActiveRef.current) {
-      stopLiveVoice();
-      return;
-    }
-    speechFallbackOnlyRef.current = !getSpeechRecognitionCtor();
-    liveActiveRef.current = true;
-    liveMutedRef.current = false;
-    setLiveActive(true);
-    setLiveMuted(false);
-    setLiveUserCaption('');
-    setLiveAiCaption(
-      voiceLanguageRef.current === 'si-LK'
-        ? 'සවන් දෙමින් පවතී — සිංහලෙන් හෝ ඉංග්‍රීසියෙන් කතා කරන්න.'
-        : 'Hands-free Live Voice ready — speak naturally in Sinhala or English.'
-    );
-    setLiveNotice('');
-    setLatestLiveNoteDraft(null);
-    startListeningTurn();
-  }, [startListeningTurn, stopLiveVoice]);
-
-  const handleToggleLiveMute = useCallback(() => {
-    if (!liveActiveRef.current) return;
-    const nextMuted = !liveMutedRef.current;
-    liveMutedRef.current = nextMuted;
-    setLiveMuted(nextMuted);
-    if (nextMuted) {
-      clearRestartTimer();
-      stopRecognitionInstance();
-      stopFallbackRecorder();
-      setLivePhaseSynced('muted');
-    } else {
-      startListeningTurn();
-    }
-  }, [
-    clearRestartTimer,
-    setLivePhaseSynced,
-    startListeningTurn,
-    stopFallbackRecorder,
-    stopRecognitionInstance,
-  ]);
-
-  const handleInterruptAndSpeak = useCallback(() => {
-    if (!liveActiveRef.current) return;
-    stopAllTtsPlayback();
-    clearRestartTimer();
-    liveMutedRef.current = false;
-    setLiveMuted(false);
-    setLiveUserCaption('');
-    if (speechFallbackOnlyRef.current) {
-      void toggleFallbackCapture();
-    } else {
-      startListeningTurn();
-    }
-  }, [clearRestartTimer, startListeningTurn, stopAllTtsPlayback, toggleFallbackCapture]);
-
-  const handleChangeVoiceLanguage = useCallback(
-    (lang: VoiceLanguageMode) => {
-      setVoiceLanguage(lang);
-      voiceLanguageRef.current = lang;
-      if (liveActiveRef.current && !liveMutedRef.current && livePhaseRef.current === 'listening') {
-        startListeningTurn();
-      }
-    },
-    [startListeningTurn]
-  );
-
-  useEffect(() => {
-    return () => {
-      stopLiveVoice();
-    };
-  }, [stopLiveVoice]);
-
+  // Step 1 -> Step 2 conversational handoff when selecting a CRM client inline
   const handlePickCrmClient = async (customer: Customer) => {
-    const msg: ChatMessage = {
-      id: `a_${Date.now()}`,
-      role: 'assistant',
-      text: `Auto-filling ${customer.businessName} into the live Quotation Builder via the virtual cursor.`,
-    };
-    messagesRef.current = [...messagesRef.current, msg];
-    setMessages((prev) => [...prev, msg]);
     await runVirtualCursorSequence([
-      { type: 'navigate', targetId: 'builder', label: 'Opening Quotation Builder' },
+      { type: 'navigate', targetId: 'builder', label: 'Opening Builder' },
       {
         type: 'select_crm',
         targetId: customer.id,
         label: `Auto-filling ${customer.businessName}`,
       },
     ]);
-    if (activeItems.length > 0) {
-      setPickerSearch('');
-      setActivePicker('select_items');
-    }
+
+    commitMessage({
+      id: `a_${Date.now()}`,
+      role: 'assistant',
+      text:
+        activeItems.length > 0
+          ? `Client "${customer.businessName}" is now filled in. Step 2: select catalog items and quantities below to add them to your document.`
+          : `Client "${customer.businessName}" is now filled in. Add items in the Builder or tell me what to include next.`,
+      createdAt: new Date().toISOString(),
+      inlinePicker: activeItems.length > 0 ? 'select_items' : undefined,
+      modelLabel: activeModelOption?.label || 'Wings Gemini',
+    });
+    setItemSearch('');
   };
 
+  // Step 2 -> Step 3 conversational handoff when adding selected catalog items inline
   const handleInsertPickedItems = async () => {
     const entries = Object.entries(selectedItemQtys).filter(([, qty]) => qty > 0);
     if (entries.length === 0) return;
 
     const actions: CursorAction[] = [
-      { type: 'navigate', targetId: 'builder', label: 'Opening Quotation Builder' },
+      { type: 'navigate', targetId: 'builder', label: 'Opening Builder' },
     ];
     for (const [itemId, qty] of entries) {
       const found = activeItems.find((i) => i.id === itemId);
@@ -1127,18 +786,24 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       });
     }
 
-    const msg: ChatMessage = {
-      id: `a_${Date.now()}`,
-      role: 'assistant',
-      text: `Inserting ${entries.length} catalog item(s) into the live A4 quotation using the virtual cursor.`,
-    };
-    messagesRef.current = [...messagesRef.current, msg];
-    setMessages((prev) => [...prev, msg]);
     setSelectedItemQtys({});
     await runVirtualCursorSequence(actions);
+
+    commitMessage({
+      id: `a_${Date.now()}`,
+      role: 'assistant',
+      text: `Added ${entries.length} item(s) to your live A4 document. Step 3: you can add more items, ask me to adjust terms, or finish using the actions below.`,
+      createdAt: new Date().toISOString(),
+      inlineActions: [
+        { type: 'save_quote', label: 'Save Document' },
+        { type: 'open_export', label: 'Export PDF' },
+        { type: 'open_qr', label: 'Share Live QR' },
+      ],
+      modelLabel: activeModelOption?.label || 'Wings Gemini',
+    });
   };
 
-  // Single-turn Voice Dictation (/api/ai/transcribe)
+  // Single-turn Voice Dictation in composer (/api/ai/transcribe)
   const toggleDictation = async () => {
     if (recording) {
       mediaRecorderRef.current?.stop();
@@ -1152,7 +817,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
       };
-      recorder.onstop = async () => {
+      recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
         const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         const reader = new FileReader();
@@ -1177,14 +842,13 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
               err instanceof Error && err.message
                 ? err.message
                 : 'Could not transcribe voice audio right now.';
-            setMessages((prev) => [
-              ...prev,
-              {
-                id: `err_${Date.now()}`,
-                role: 'assistant',
-                text: `${errMsg} You can type your instruction directly below.`,
-              },
-            ]);
+            commitMessage({
+              id: `err_${Date.now()}`,
+              role: 'assistant',
+              text: `${errMsg} You can type your instruction directly below.`,
+              createdAt: new Date().toISOString(),
+              modelLabel: activeModelOption?.label || 'Wings Gemini',
+            });
           }
         };
         reader.readAsDataURL(blob);
@@ -1193,31 +857,69 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       recorder.start();
       setRecording(true);
     } catch {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `err_${Date.now()}`,
-          role: 'assistant',
-          text: 'Microphone access was denied. Please enable microphone permissions to use voice commands.',
-        },
-      ]);
+      commitMessage({
+        id: `err_${Date.now()}`,
+        role: 'assistant',
+        text: 'Microphone access was denied. Enable microphone permissions to use voice commands.',
+        createdAt: new Date().toISOString(),
+        modelLabel: activeModelOption?.label || 'Wings Gemini',
+      });
     }
   };
 
-  const orbPhaseLabel =
-    livePhase === 'listening'
-      ? 'Listening…'
-      : livePhase === 'thinking'
-        ? 'Thinking & Drafting…'
-        : livePhase === 'speaking'
-          ? 'Speaking…'
-          : livePhase === 'muted'
-            ? 'Microphone Muted'
-            : livePhase === 'recording_fallback'
-              ? fallbackMicActive
-                ? 'Listening… Tap to Send'
-                : 'Tap Orb to Speak'
-              : 'Live Voice Ready';
+  // Floating Workspace card rendered inside LiveVoiceStage whenever a Formal Note Draft or Quote action is ready
+  const liveFloatingCard = useMemo(() => {
+    if (latestLiveNoteDraft) {
+      return (
+        <div className="rounded-2xl bg-white/92 dark:bg-slate-900/90 border border-sky-500/30 p-3 shadow-sm flex items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300">
+              Formal Note Ready
+            </p>
+            <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+              {latestLiveNoteDraft.subject}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handlePasteNoteDraft(latestLiveNoteDraft)}
+            className="liquid-btn-primary px-3 py-1.5 rounded-full text-[11px] font-semibold shrink-0 cursor-pointer inline-flex items-center gap-1"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Use as New Note</span>
+          </button>
+        </div>
+      );
+    }
+    if (latestLiveActions.length > 0) {
+      return (
+        <div className="rounded-2xl bg-white/92 dark:bg-slate-900/90 border border-slate-900/10 dark:border-white/15 p-2.5 shadow-sm flex items-center justify-center gap-1.5 flex-wrap">
+          {latestLiveActions.map((act, idx) => (
+            <button
+              key={`${act.type}_${idx}`}
+              type="button"
+              onClick={() => {
+                setLiveOpen(false);
+                void runVirtualCursorSequence([
+                  { type: 'navigate', targetId: 'builder', label: 'Opening Builder' },
+                  act,
+                ]);
+              }}
+              className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-sky-600/12 text-sky-800 dark:text-sky-200 border border-sky-500/25 hover:bg-sky-600/20 cursor-pointer"
+            >
+              {act.label}
+            </button>
+          ))}
+        </div>
+      );
+    }
+    return undefined;
+  }, [handlePasteNoteDraft, latestLiveActions, latestLiveNoteDraft, runVirtualCursorSequence]);
+
+  const totalPickedCount = useMemo(
+    () => Object.values(selectedItemQtys).filter((v) => v > 0).length,
+    [selectedItemQtys]
+  );
 
   return (
     <>
@@ -1266,7 +968,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Top-Anchored Floating Apple Clear Liquid Glass AI Operations Drawer */}
+      {/* Top-Anchored Floating Apple Clear Liquid Glass AI Assistant Drawer */}
       <AnimatePresence>
         {open && (
           <motion.aside
@@ -1275,115 +977,239 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -24, scale: 0.98 }}
             transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-            aria-label="Autonomous AI Assistant"
+            aria-label="Wings AI Assistant"
             style={{ position: 'fixed' }}
-            className="fixed top-[72px] right-4 left-4 sm:left-auto z-[70] sm:w-[456px] max-h-[min(620px,calc(100vh-104px))] liquid-glass-strong rounded-[28px] flex flex-col overflow-hidden"
+            className="fixed top-[72px] right-4 left-4 sm:left-auto z-[70] sm:w-[448px] h-[min(640px,calc(100vh-100px))] liquid-glass-strong rounded-[28px] flex flex-col overflow-hidden"
           >
-            {/* Header */}
+            {/* Full-Panel Real Gemini 4 Live API Voice Stage */}
+            <LiveVoiceStage
+              open={liveOpen}
+              mode="workspace"
+              title="Wings AI Live"
+              subtitle="Gemini 4 Live · Bidirectional Voice"
+              language={voiceLanguage}
+              onChangeLanguage={setVoiceLanguage}
+              fetchLiveToken={async (lang) => {
+                const byokHeaders = resolveActiveCustomAiHeaders(selectedModelId, customAiKeys);
+                const resp = await authFetch('/api/ai/live-token', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    ...(byokHeaders['x-byok-provider'] === 'gemini' ? byokHeaders : {}),
+                  },
+                  body: JSON.stringify({
+                    language: lang,
+                    activeTab,
+                    customers: customers.slice(0, 20).map((c) => ({
+                      businessName: c.businessName,
+                      contactPerson: c.contactPerson,
+                    })),
+                    items: catalogItems.slice(0, 25).map((i) => ({
+                      name: i.name,
+                      sku: i.sku,
+                      unitPrice: i.unitPrice,
+                      unit: i.unit,
+                    })),
+                  }),
+                });
+                return await readJsonResponse<{
+                  ephemeralToken: string;
+                  model: string;
+                  apiVersion: string;
+                }>(resp, 'Unable to initialize Gemini 4 Live token');
+              }}
+              onLiveTurnComplete={({ userText, assistantText }) => {
+                const nowIso = new Date().toISOString();
+                if (userText) {
+                  commitMessage({
+                    id: `u_live_${Date.now()}`,
+                    role: 'user',
+                    text: userText,
+                    createdAt: nowIso,
+                    viaLiveVoice: true,
+                  });
+                }
+                if (assistantText) {
+                  commitMessage({
+                    id: `a_live_${Date.now() + 1}`,
+                    role: 'assistant',
+                    text: assistantText,
+                    createdAt: new Date().toISOString(),
+                    viaLiveVoice: true,
+                    providerUsed: 'wings-default',
+                    modelUsed: 'gemini-4-live',
+                    modelLabel: 'Gemini 4 Live',
+                  });
+                }
+              }}
+              onSubmitTranscript={(spoken, lang) =>
+                sendMessage(spoken, { fromLiveVoice: true, liveLanguage: lang })
+              }
+              onEnd={() => setLiveOpen(false)}
+              floatingCard={liveFloatingCard}
+              useServerTts
+              useServerTranscribeFallback
+            />
+
+            {/* Slide-Over Persistent Multi-Thread Chat History Drawer */}
+            <AnimatePresence>
+              {historyOpen && (
+                <motion.div
+                  data-testid="ai-chat-history-drawer"
+                  initial={{ x: '-100%', opacity: 0.85 }}
+                  animate={{ x: 0, opacity: 1 }}
+                  exit={{ x: '-100%', opacity: 0.85 }}
+                  transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                  className="absolute inset-0 z-30 flex flex-col bg-white/95 dark:bg-slate-950/95 backdrop-blur-2xl"
+                >
+                  <div className="px-4 py-3.5 border-b border-slate-900/10 dark:border-white/12 flex items-center justify-between gap-2 shrink-0">
+                    <div className="flex items-center gap-2">
+                      <History className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                      <h3 className="font-display font-bold text-sm text-slate-900 dark:text-white">
+                        Chat History
+                      </h3>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="ai-new-chat-btn"
+                        onClick={handleStartNewChat}
+                        className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-sky-600 text-white hover:bg-sky-700 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>New Chat</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setHistoryOpen(false)}
+                        aria-label="Close chat history"
+                        className="liquid-btn-ghost h-8 w-8 rounded-full flex items-center justify-center cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto p-3 space-y-2">
+                    {sessions.map((sess) => {
+                      const isCurrent = sess.id === activeSession.id;
+                      const userTurnCount = sess.messages.filter((m) => m.role === 'user').length;
+                      return (
+                        <div
+                          key={sess.id}
+                          className={`rounded-2xl p-3 border transition-colors flex items-start justify-between gap-2 ${
+                            isCurrent
+                              ? 'bg-sky-500/10 border-sky-500/35'
+                              : 'bg-white/80 dark:bg-slate-900/70 border-slate-900/10 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-slate-900'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSelectSession(sess.id)}
+                            className="flex-1 min-w-0 text-left cursor-pointer"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <MessageSquare className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                              <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                {sess.title}
+                              </p>
+                            </div>
+                            <div className="mt-1.5 flex items-center gap-2 flex-wrap text-[10.5px] text-slate-500 dark:text-slate-400">
+                              <span className="px-2 py-0.5 rounded-full bg-slate-900/[0.05] dark:bg-white/[0.08] text-slate-700 dark:text-slate-200 font-semibold">
+                                {sess.lastModelLabel || 'Wings Gemini'}
+                              </span>
+                              <span>
+                                {userTurnCount} {userTurnCount === 1 ? 'prompt' : 'prompts'} ·{' '}
+                                {sess.messages.length} msgs
+                              </span>
+                              <span>· {formatRelativeTimestamp(sess.updatedAt)}</span>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSession(sess.id)}
+                            aria-label={`Delete conversation ${sess.title}`}
+                            className="p-1.5 rounded-full text-slate-400 hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Clean Decluttered Header (Brand Title · History · Live · Close ONLY) */}
             <div className="px-4 py-3 border-b border-slate-900/10 dark:border-sky-200/15 flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-2xl bg-gradient-to-br from-sky-500 to-blue-700 text-white flex items-center justify-center shrink-0 shadow-sm">
+                <div className="w-8 h-8 rounded-2xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
                   <Sparkles className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="font-display font-bold text-sm text-slate-900 dark:text-white truncate">
-                    Wings AI Agent
+                  <h2 className="font-display font-bold text-sm text-slate-900 dark:text-white whitespace-nowrap">
+                    Wings AI
                   </h2>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    Live Voice · Formal Notes · Virtual Cursor
-                  </p>
                 </div>
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setHighThinking((v) => !v)}
-                  title={highThinking ? 'High Thinking enabled' : 'Enable High Thinking'}
-                  className={`h-8 px-2 rounded-full text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
-                    highThinking
-                      ? 'bg-sky-600 text-white'
-                      : 'liquid-btn-ghost text-slate-600 dark:text-slate-300'
-                  }`}
+                  data-testid="ai-history-toggle"
+                  onClick={() => setHistoryOpen(true)}
+                  title="Chat History & New Chat"
+                  aria-label="Open chat history"
+                  className="liquid-btn-ghost h-8 w-8 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
-                  <Brain className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Think</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setAutoSpeak((v) => !v)}
-                  title={autoSpeak ? 'TTS Voice Feedback On' : 'TTS Voice Feedback Off'}
-                  aria-label="Toggle voice feedback"
-                  className={`h-8 w-8 rounded-full flex items-center justify-center cursor-pointer ${
-                    autoSpeak
-                      ? 'bg-sky-600 text-white'
-                      : 'liquid-btn-ghost text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {autoSpeak ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                  <History className="w-4 h-4" />
                 </button>
 
                 <button
                   type="button"
                   data-testid="ai-live-voice-toggle"
-                  onClick={toggleLiveVoice}
-                  title="Hands-Free Live Voice Mode (Sinhala & English)"
-                  className={`h-8 px-2.5 rounded-full text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
-                    liveActive
-                      ? 'bg-emerald-600 text-white shadow-sm'
-                      : 'bg-sky-600/12 dark:bg-sky-400/15 text-sky-800 dark:text-sky-200 border border-sky-500/25 hover:bg-sky-600/20'
-                  }`}
+                  onClick={() => {
+                    setLatestLiveNoteDraft(null);
+                    setLatestLiveActions([]);
+                    setLiveOpen(true);
+                  }}
+                  title="Open Gemini-Live Hands-Free Voice"
+                  className="h-8 px-3 rounded-full text-[11.5px] font-semibold inline-flex items-center gap-1.5 bg-sky-600 text-white hover:bg-sky-700 shadow-xs transition-colors cursor-pointer"
                 >
                   <Radio className="w-3.5 h-3.5" />
-                  <span>{liveActive ? 'Live On' : 'Live Voice'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="ai-onboarding-tip-toggle"
-                  onClick={toggleOnboardingTip}
-                  title={showOnboardingTip ? 'Hide Voice & Note Quick Guide' : 'Show Voice & Note Quick Guide'}
-                  aria-label="Toggle Voice and Note Quick Guide"
-                  aria-expanded={showOnboardingTip}
-                  className={`h-8 w-8 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
-                    showOnboardingTip
-                      ? 'bg-sky-600 text-white'
-                      : 'liquid-btn-ghost text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  <HelpCircle className="w-3.5 h-3.5" />
+                  <span>Live</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={onClose}
                   aria-label="Close AI Assistant"
-                  className="liquid-btn-ghost h-8 w-8 rounded-full flex items-center justify-center cursor-pointer"
+                  className="liquid-btn-ghost h-8 w-8 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
 
-            {/* 1-Click BYOK Model Selector Bar */}
-            <div className="px-4 py-2 border-b border-slate-900/8 dark:border-sky-200/12 flex items-center justify-between gap-2 shrink-0 relative bg-white/40 dark:bg-slate-900/35">
+            {/* Compact Controls Row: BYOK Model Selector + Think + Auto-Speak + Quick Guide (?) */}
+            <div className="px-4 py-2 border-b border-slate-900/8 dark:border-sky-200/12 flex items-center justify-between gap-2 shrink-0 relative bg-white/50 dark:bg-slate-900/40">
               <div className="relative min-w-0 flex-1">
                 <button
                   type="button"
                   data-testid="ai-model-selector-pill"
                   onClick={() => setModelMenuOpen((v) => !v)}
-                  className="inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-full bg-white/80 dark:bg-slate-800/80 border border-slate-900/12 dark:border-sky-200/20 text-[11px] font-semibold text-slate-800 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-full bg-white/90 dark:bg-slate-800/85 border border-slate-900/12 dark:border-sky-200/20 text-[11px] font-semibold text-slate-800 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
                 >
                   <Cpu className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                  <span className="truncate">{activeModelOption?.label || 'Wings Default · Gemini'}</span>
+                  <span className="truncate">{activeModelOption?.label || 'Wings Gemini (Default)'}</span>
                   <ChevronDown className="w-3 h-3 text-slate-500 shrink-0" />
                 </button>
 
                 {modelMenuOpen && (
                   <div
                     data-testid="ai-model-selector-menu"
-                    className="absolute left-0 top-full mt-1.5 w-72 max-h-60 overflow-y-auto rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-900/12 dark:border-sky-200/20 shadow-xl p-1.5 z-30 space-y-0.5"
+                    className="absolute left-0 top-full mt-1.5 w-72 max-h-60 overflow-y-auto rounded-2xl bg-white/96 dark:bg-slate-900/96 backdrop-blur-xl border border-slate-900/12 dark:border-sky-200/20 shadow-xl p-1.5 z-30 space-y-0.5"
                   >
                     {availableModels.map((opt) => {
                       const selected = opt.id === selectedModelId;
@@ -1421,446 +1247,200 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                 )}
               </div>
 
-              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
-                {customAiKeys.length > 0 ? `${customAiKeys.length} Custom Key${customAiKeys.length > 1 ? 's' : ''}` : 'Built-in AI'}
-              </span>
-            </div>
-
-            {/* Hands-Free Live Voice Interactive Stage (Apple Clear Liquid Glass Orb) */}
-            <AnimatePresence>
-              {liveActive && (
-                <motion.div
-                  data-testid="ai-live-voice-panel"
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-                  className="border-b border-slate-900/10 dark:border-sky-200/15 bg-gradient-to-b from-white/75 via-sky-50/45 to-white/60 dark:from-slate-900/85 dark:via-slate-900/70 dark:to-slate-950/75 px-4 py-3.5 shrink-0 overflow-hidden"
-                >
-                  {/* Language Selector Row */}
-                  <div className="flex items-center justify-between gap-2 mb-3">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-                      <Languages className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                      Live Voice Language
-                    </span>
-                    <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-white/80 dark:bg-slate-800/80 border border-slate-900/10 dark:border-sky-200/15">
-                      {(
-                        [
-                          { id: 'auto', label: 'Auto' },
-                          { id: 'si-LK', label: 'සිංහල' },
-                          { id: 'en-US', label: 'English' },
-                        ] as const
-                      ).map((langOpt) => (
-                        <button
-                          key={langOpt.id}
-                          type="button"
-                          onClick={() => handleChangeVoiceLanguage(langOpt.id)}
-                          className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold transition-colors cursor-pointer ${
-                            voiceLanguage === langOpt.id
-                              ? 'bg-sky-600 text-white shadow-xs'
-                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                          }`}
-                        >
-                          {langOpt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Animated Frosted Apple Liquid Glass Voice Orb */}
-                  <div className="flex flex-col items-center text-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (speechFallbackOnlyRef.current) {
-                          void toggleFallbackCapture();
-                        } else if (livePhase === 'speaking') {
-                          handleInterruptAndSpeak();
-                        } else {
-                          handleToggleLiveMute();
-                        }
-                      }}
-                      aria-label={orbPhaseLabel}
-                      className="relative w-24 h-24 flex items-center justify-center cursor-pointer focus:outline-none"
-                    >
-                      {/* Outer frosted glass refraction ring */}
-                      <motion.span
-                        animate={
-                          livePhase === 'listening' || livePhase === 'speaking'
-                            ? { scale: [1, 1.18, 1], opacity: [0.45, 0.14, 0.45] }
-                            : livePhase === 'thinking'
-                              ? { scale: [0.98, 1.08, 0.98], opacity: [0.35, 0.55, 0.35] }
-                              : { scale: 1, opacity: 0.2 }
-                        }
-                        transition={{ duration: 2.1, repeat: Infinity, ease: 'easeInOut' }}
-                        className={`absolute inset-0 rounded-full border ${
-                          livePhase === 'speaking'
-                            ? 'border-emerald-500/45 bg-emerald-400/10'
-                            : livePhase === 'muted'
-                              ? 'border-slate-400/35 bg-slate-300/10'
-                              : 'border-sky-500/45 bg-sky-400/12'
-                        }`}
-                      />
-                      {/* Middle glass sheen ring */}
-                      <motion.span
-                        animate={
-                          livePhase === 'listening' || livePhase === 'speaking'
-                            ? { scale: [1, 1.09, 1], opacity: [0.65, 0.25, 0.65] }
-                            : { scale: 1, opacity: 0.3 }
-                        }
-                        transition={{ duration: 1.5, repeat: Infinity, ease: 'easeInOut' }}
-                        className={`absolute inset-2.5 rounded-full border backdrop-blur-md ${
-                          livePhase === 'speaking'
-                            ? 'border-emerald-500/50 bg-white/55 dark:bg-emerald-950/35'
-                            : livePhase === 'muted'
-                              ? 'border-slate-400/40 bg-white/50 dark:bg-slate-800/50'
-                              : 'border-sky-500/45 bg-white/60 dark:bg-sky-950/35'
-                        }`}
-                      />
-                      {/* Core frosted crystal sphere */}
-                      <div
-                        className={`relative w-14 h-14 rounded-full flex items-center justify-center border border-white/85 dark:border-white/25 shadow-md transition-colors ${
-                          livePhase === 'speaking'
-                            ? 'bg-gradient-to-br from-emerald-500 to-teal-700 text-white'
-                            : livePhase === 'thinking'
-                              ? 'bg-gradient-to-br from-slate-700 to-sky-700 text-white'
-                              : livePhase === 'muted'
-                                ? 'bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-300'
-                                : 'bg-gradient-to-br from-sky-500 to-blue-700 text-white'
-                        }`}
-                      >
-                        {livePhase === 'thinking' ? (
-                          <Loader2 className="w-6 h-6 animate-spin" />
-                        ) : livePhase === 'speaking' ? (
-                          <Volume2 className="w-6 h-6" />
-                        ) : livePhase === 'muted' ? (
-                          <MicOff className="w-6 h-6" />
-                        ) : (
-                          <Mic className="w-6 h-6" />
-                        )}
-                      </div>
-                    </button>
-
-                    <span className="mt-1.5 text-xs font-display font-bold text-slate-900 dark:text-white">
-                      {orbPhaseLabel}
-                    </span>
-
-                    {/* Live Spoken Transcript Bubbles */}
-                    <div className="mt-2.5 w-full rounded-2xl bg-white/75 dark:bg-slate-900/70 border border-slate-900/10 dark:border-sky-200/15 p-2.5 space-y-1.5 text-left">
-                      {liveUserCaption && (
-                        <div className="flex justify-end">
-                          <div className="max-w-[90%] rounded-2xl rounded-br-sm bg-sky-600/95 text-white px-2.5 py-1.5 text-[11px] leading-snug shadow-xs">
-                            <span className="font-semibold opacity-90">You: </span>
-                            {liveUserCaption}
-                          </div>
-                        </div>
-                      )}
-                      {liveAiCaption && (
-                        <div className="flex justify-start">
-                          <div className="max-w-[92%] rounded-2xl rounded-bl-sm bg-white/95 dark:bg-slate-800/90 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-sky-300/15 px-2.5 py-1.5 text-[11px] leading-snug">
-                            <span className="font-semibold text-emerald-700 dark:text-emerald-300">
-                              Wings AI:{' '}
-                            </span>
-                            {liveAiCaption}
-                          </div>
-                        </div>
-                      )}
-                      {liveNotice && (
-                        <p className="text-[10.5px] text-amber-700 dark:text-amber-300 px-1">{liveNotice}</p>
-                      )}
-                    </div>
-
-                    {/* Quick 1-Tap Paste if a Formal Note was drafted in Live Voice */}
-                    {latestLiveNoteDraft && (
-                      <div className="mt-2 w-full rounded-2xl bg-white/90 dark:bg-slate-800/85 border border-sky-500/30 px-3 py-2 flex items-center justify-between gap-2 text-left">
-                        <div className="min-w-0">
-                          <p className="text-[10px] font-semibold uppercase tracking-wider text-sky-700 dark:text-sky-300">
-                            Formal Note Draft Ready
-                          </p>
-                          <p className="text-[11.5px] font-semibold text-slate-900 dark:text-white truncate">
-                            {latestLiveNoteDraft.subject}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void handlePasteNoteDraft(latestLiveNoteDraft)}
-                          className="liquid-btn-primary px-3 py-1.5 rounded-full text-[11px] font-semibold shrink-0 cursor-pointer flex items-center gap-1"
-                        >
-                          <FileText className="w-3.5 h-3.5" />
-                          <span>Use as New Note</span>
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Live Voice Action Pills: Mute / Pause Mic · Interrupt / Stop Speaking · End Live Session */}
-                    <div className="mt-3 flex items-center justify-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={handleToggleLiveMute}
-                        className={`px-3 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
-                          liveMuted
-                            ? 'bg-amber-600 text-white'
-                            : 'liquid-btn-ghost text-slate-700 dark:text-slate-200'
-                        }`}
-                      >
-                        {liveMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                        <span>{liveMuted ? 'Resume Mic' : 'Mute Mic'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={handleInterruptAndSpeak}
-                        className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-sky-600 text-white hover:bg-sky-700 flex items-center gap-1.5 cursor-pointer transition-colors"
-                      >
-                        <Hand className="w-3.5 h-3.5" />
-                        <span>{livePhase === 'speaking' ? 'Stop Speaking' : 'Speak Now'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => stopLiveVoice()}
-                        className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-rose-600/12 text-rose-700 dark:text-rose-300 border border-rose-500/25 hover:bg-rose-600/20 flex items-center gap-1.5 cursor-pointer transition-colors"
-                      >
-                        <Square className="w-3 h-3 fill-current" />
-                        <span>End Live Session</span>
-                      </button>
-                    </div>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            {!liveActive && liveNotice && (
-              <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/25 text-[11px] text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2 shrink-0">
-                <span className="truncate">{liveNotice}</span>
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setLiveNotice('')}
-                  className="font-semibold underline shrink-0 cursor-pointer"
+                  onClick={() => setHighThinking((v) => !v)}
+                  title={highThinking ? 'High Thinking enabled' : 'Enable High Thinking'}
+                  className={`h-7 px-2 rounded-full text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                    highThinking
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-white/80 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border border-slate-900/10 dark:border-white/12'
+                  }`}
                 >
-                  Dismiss
+                  <Brain className="w-3 h-3" />
+                  <span>Think</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setAutoSpeak((v) => !v)}
+                  title={autoSpeak ? 'Auto-Speak Replies On' : 'Auto-Speak Replies Off'}
+                  aria-label="Toggle auto-speak replies"
+                  className={`h-7 w-7 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+                    autoSpeak
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-white/80 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border border-slate-900/10 dark:border-white/12'
+                  }`}
+                >
+                  {autoSpeak ? (
+                    <Volume2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <VolumeX className="w-3.5 h-3.5" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="ai-onboarding-tip-toggle"
+                  onClick={toggleOnboardingTip}
+                  title={showOnboardingTip ? 'Hide Quick Guide' : 'Show Quick Guide'}
+                  aria-label="Toggle Quick Guide"
+                  aria-expanded={showOnboardingTip}
+                  className={`h-7 w-7 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+                    showOnboardingTip
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-white/80 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border border-slate-900/10 dark:border-white/12'
+                  }`}
+                >
+                  <HelpCircle className="w-3.5 h-3.5" />
                 </button>
               </div>
-            )}
-
-            {/* Quick Cursor Triggers & Interactive Picker Toggles */}
-            <div className="px-4 py-2 border-b border-slate-900/10 dark:border-sky-200/15 flex items-center gap-1.5 overflow-x-auto shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setPickerSearch('');
-                  setActivePicker((p) => (p === 'select_crm' ? 'none' : 'select_crm'));
-                }}
-                className={`px-2.5 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                  activePicker === 'select_crm'
-                    ? 'bg-sky-600 text-white'
-                    : 'liquid-btn-ghost text-sky-800 dark:text-sky-200'
-                }`}
-              >
-                <Users className="w-3.5 h-3.5" />
-                <span>Select CRM ({customers.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPickerSearch('');
-                  setActivePicker((p) => (p === 'select_items' ? 'none' : 'select_items'));
-                }}
-                className={`px-2.5 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                  activePicker === 'select_items'
-                    ? 'bg-sky-600 text-white'
-                    : 'liquid-btn-ghost text-sky-800 dark:text-sky-200'
-                }`}
-              >
-                <Package className="w-3.5 h-3.5" />
-                <span>Pick Items ({activeItems.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  void sendMessage(
-                    'Help me draft a formal Official Business Note. Ask me the main points or outline a clean business notice structure.'
-                  )
-                }
-                className="liquid-btn-ghost px-2.5 py-1.5 rounded-full text-[11px] font-medium whitespace-nowrap cursor-pointer flex items-center gap-1"
-              >
-                <FileText className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                <span>Draft Note</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  runVirtualCursorSequence([
-                    { type: 'navigate', targetId: 'builder', label: 'Opening Builder' },
-                    { type: 'save_quote', label: 'Saving Live Quotation' },
-                  ])
-                }
-                className="liquid-btn-ghost px-2.5 py-1.5 rounded-full text-[11px] font-medium whitespace-nowrap cursor-pointer"
-              >
-                Save Quote
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  runVirtualCursorSequence([
-                    { type: 'navigate', targetId: 'builder', label: 'Opening Builder' },
-                    { type: 'open_qr', label: 'Opening Live QR Modal' },
-                  ])
-                }
-                className="liquid-btn-ghost px-2.5 py-1.5 rounded-full text-[11px] font-medium whitespace-nowrap cursor-pointer"
-              >
-                Share QR
-              </button>
             </div>
 
-            {/* Scrollable Messages + Quick Onboarding Tip Card + Formal Note Draft Cards + Interactive Pickers */}
+            {/* Scrollable Conversational Stream (No Permanent Top Shortcut Toolbar!) */}
             <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0">
-              {/* Quick Onboarding Tip Card (Liquid Glass UI GlassCard + GlassBadge) */}
+              {/* Clean High-Contrast Native CSS Apple Clear Liquid Glass Quick Guide Card */}
               <AnimatePresence initial={false}>
                 {showOnboardingTip && (
                   <motion.div
+                    data-testid="ai-onboarding-tip-card"
+                    role="region"
+                    aria-label="Quick Guide: Live Voice and Formal Note Drafting"
                     initial={{ opacity: 0, y: -8 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -8 }}
                     transition={{ duration: 0.2 }}
+                    className="rounded-3xl p-4 bg-white/92 dark:bg-slate-900/90 text-slate-900 dark:text-slate-100 border border-slate-900/10 dark:border-white/15 shadow-sm backdrop-blur-xl space-y-2.5"
                   >
-                    <GlassCard
-                      data-testid="ai-onboarding-tip-card"
-                      role="region"
-                      aria-label="Quick Guide: Voice-to-Voice Chat and Formal Note Drafting"
-                      className="rounded-3xl p-4 border border-slate-900/10 dark:border-white/15 bg-white/80 dark:bg-slate-900/75"
-                    >
-                      <div className="flex items-start justify-between gap-2 mb-2.5">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <h3 className="font-display font-bold text-xs text-slate-900 dark:text-white tracking-tight">
-                            Quick Start: Voice &amp; Note Drafting
-                          </h3>
-                          <GlassBadge
-                            className="bg-sky-600 text-white"
-                            dotColor="#bae6fd"
-                            speed={0.3}
-                          >
-                            Guide
-                          </GlassBadge>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <h3 className="font-display font-bold text-xs text-slate-900 dark:text-white tracking-tight">
+                          Quick Guide: Voice, Quotes &amp; Notes
+                        </h3>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-600/12 dark:bg-sky-400/15 text-sky-700 dark:text-sky-300 border border-sky-500/25 shrink-0">
+                          Tips
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={dismissOnboardingTip}
+                        aria-label="Dismiss quick guide"
+                        className="h-6 w-6 rounded-full flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-900/5 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="space-y-2 text-[11px] leading-relaxed">
+                      <div className="flex items-start gap-2.5 rounded-2xl bg-slate-900/[0.03] dark:bg-white/[0.04] p-2.5">
+                        <span className="w-6 h-6 rounded-full bg-sky-600/12 dark:bg-sky-400/15 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0 mt-0.5">
+                          <Radio className="w-3.5 h-3.5" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 dark:text-white">
+                            Hands-Free Live Voice (Sinhala &amp; English)
+                          </p>
+                          <p className="text-slate-600 dark:text-slate-300 mt-0.5">
+                            Tap <strong>Live</strong> above to speak naturally with real-time
+                            captions, Hold/Pause, instant interrupt, and full chat history saved
+                            when you end.
+                          </p>
                         </div>
+                      </div>
+
+                      <div className="flex items-start gap-2.5 rounded-2xl bg-slate-900/[0.03] dark:bg-white/[0.04] p-2.5">
+                        <span className="w-6 h-6 rounded-full bg-emerald-600/12 dark:bg-emerald-400/15 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0 mt-0.5">
+                          <FileText className="w-3.5 h-3.5" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 dark:text-white">
+                            Step-by-Step Quotes &amp; Formal Note Drafting
+                          </p>
+                          <p className="text-slate-600 dark:text-slate-300 mt-0.5">
+                            Ask to <em>&ldquo;Build a quotation&rdquo;</em> for guided client &amp;
+                            item pickers right inside chat, or brainstorm rough points to generate
+                            and 1-click paste an A4 Official Note.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-0.5 flex-wrap">
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={dismissOnboardingTip}
-                          aria-label="Dismiss quick guide tip card"
-                          className="h-6 w-6 rounded-full flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-900/5 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                          onClick={() => {
+                            dismissOnboardingTip();
+                            setLiveOpen(true);
+                          }}
+                          className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-sky-600 text-white hover:bg-sky-700 transition-colors inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <X className="w-3.5 h-3.5" />
+                          <Mic className="w-3 h-3" />
+                          <span>Try Live Voice</span>
                         </button>
-                      </div>
-
-                      <div className="space-y-2 text-[11px] leading-relaxed text-slate-700 dark:text-slate-200">
-                        <div className="flex items-start gap-2.5 rounded-2xl bg-slate-900/[0.03] dark:bg-white/[0.04] p-2.5">
-                          <span className="w-6 h-6 rounded-full bg-sky-600/12 dark:bg-sky-400/15 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0 mt-0.5">
-                            <Radio className="w-3.5 h-3.5" />
-                          </span>
-                          <div className="min-w-0">
-                            <p className="font-semibold text-slate-900 dark:text-white">
-                              1. Hands-Free Voice-to-Voice Chat
-                            </p>
-                            <p className="text-slate-600 dark:text-slate-300 mt-0.5">
-                              Tap <strong>Live Voice</strong> above, pick <strong>Auto</strong>,{' '}
-                              <strong>සිංහල</strong>, or <strong>English</strong>, and speak
-                              naturally. Wings AI listens, replies aloud, and resumes listening
-                              automatically—use <strong>Mute Mic</strong> or{' '}
-                              <strong>Stop Speaking</strong> anytime.
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="flex items-start gap-2.5 rounded-2xl bg-slate-900/[0.03] dark:bg-white/[0.04] p-2.5">
-                          <span className="w-6 h-6 rounded-full bg-emerald-600/12 dark:bg-emerald-400/15 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0 mt-0.5">
-                            <FileText className="w-3.5 h-3.5" />
-                          </span>
-                          <div className="min-w-0">
-                            <p className="font-semibold text-slate-900 dark:text-white">
-                              2. Brainstorm &amp; Paste Formal Notes
-                            </p>
-                            <p className="text-slate-600 dark:text-slate-300 mt-0.5">
-                              Share rough thoughts in Sinhala, English, or Singlish. The AI formats
-                              clean headings and bullets, then click{' '}
-                              <strong>Use as New Note in Note Workspace</strong> (or say{' '}
-                              <em>&ldquo;use this for a new note&rdquo;</em>) to open a ready-to-print
-                              A4 Official Note.
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="mt-3 flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!liveActive) toggleLiveVoice();
-                            }}
-                            className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-sky-600 text-white hover:bg-sky-700 transition-colors inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Mic className="w-3 h-3" />
-                            <span>Try Live Voice</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              dismissOnboardingTip();
-                              void sendMessage(
-                                'Help me draft a formal Official Business Note for a client update. Ask me the key points or propose a clean layout.'
-                              );
-                            }}
-                            className="px-3 py-1.5 rounded-full text-[11px] font-semibold liquid-btn-ghost text-slate-800 dark:text-slate-100 inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <span>Try Formal Note</span>
-                            <ArrowRight className="w-3 h-3" />
-                          </button>
-                        </div>
-
                         <button
                           type="button"
-                          onClick={dismissOnboardingTip}
-                          className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 px-1.5 py-1 cursor-pointer"
+                          onClick={() => {
+                            dismissOnboardingTip();
+                            void sendMessage('Let us build a new quotation step by step.');
+                          }}
+                          className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-800 dark:text-slate-100 hover:bg-slate-900/10 dark:hover:bg-white/15 inline-flex items-center gap-1 cursor-pointer"
                         >
-                          Got it
+                          <span>Build Quote</span>
+                          <ArrowRight className="w-3 h-3" />
                         </button>
                       </div>
-                    </GlassCard>
+                      <button
+                        type="button"
+                        onClick={dismissOnboardingTip}
+                        className="text-[11px] font-semibold text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white px-1.5 py-1 cursor-pointer"
+                      >
+                        Got it
+                      </button>
+                    </div>
                   </motion.div>
                 )}
               </AnimatePresence>
 
-              {messages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`flex flex-col gap-1.5 ${
-                    m.role === 'user' ? 'items-end' : 'items-start'
-                  }`}
-                >
+              {/* Conversation Messages + Triggered Inline Cards */}
+              {messages.map((m, msgIndex) => {
+                const isLatestMessage = msgIndex === messages.length - 1;
+                return (
                   <div
-                    className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
-                      m.role === 'user'
-                        ? 'bg-sky-600 text-white shadow-sm'
-                        : 'bg-white/85 dark:bg-slate-900/75 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-sky-300/15'
+                    key={m.id}
+                    className={`flex flex-col gap-2 ${
+                      m.role === 'user' ? 'items-end' : 'items-start'
                     }`}
                   >
-                    {m.text}
-                    {m.modelLabel && (
-                      <div className="mt-1.5 pt-1 border-t border-slate-200/60 dark:border-slate-700/60 text-[9.5px] font-medium text-slate-500 dark:text-slate-400">
-                        Powered by {m.modelLabel}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Interactive Formal Note Draft Card with 1-Tap Auto-Paste */}
-                  {m.noteDraft && (
                     <div
-                      data-testid="ai-note-draft-card"
-                      className="w-full max-w-[94%] rounded-2xl bg-white/92 dark:bg-slate-900/88 border border-sky-500/30 p-3 shadow-sm space-y-2"
+                      className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
+                        m.role === 'user'
+                          ? 'bg-sky-600 text-white shadow-sm'
+                          : 'bg-white/90 dark:bg-slate-900/80 text-slate-800 dark:text-slate-100 border border-slate-900/10 dark:border-white/12'
+                      }`}
                     >
-                      <div className="flex items-start justify-between gap-2 border-b border-slate-200/70 dark:border-slate-700/70 pb-2">
-                        <div className="min-w-0">
+                      {m.text}
+                      {m.role === 'assistant' && m.modelLabel && (
+                        <div className="mt-1.5 pt-1.5 border-t border-slate-900/8 dark:border-white/10 flex items-center justify-between gap-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                          <span className="inline-flex items-center gap-1">
+                            <Cpu className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                            <span>{m.modelLabel}</span>
+                          </span>
+                          {m.viaLiveVoice && (
+                            <span className="text-sky-600 dark:text-sky-400">Live Voice</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Inline Formal Note Draft Card (ONLY when triggered by AI) */}
+                    {m.noteDraft && (
+                      <div
+                        data-testid="ai-note-draft-card"
+                        className="w-full max-w-[95%] rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-sky-500/30 p-3.5 shadow-sm space-y-2"
+                      >
+                        <div className="border-b border-slate-200/80 dark:border-slate-700/70 pb-2">
                           <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300">
                             <FileText className="w-3 h-3" />
                             Formatted Official Note Draft
@@ -1875,221 +1455,265 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                             </p>
                           )}
                         </div>
-                      </div>
 
-                      {m.noteDraft.salutation && (
-                        <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
-                          {m.noteDraft.salutation}
-                        </p>
-                      )}
+                        {m.noteDraft.salutation && (
+                          <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                            {m.noteDraft.salutation}
+                          </p>
+                        )}
 
-                      <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
-                        {renderFormattedDraftBody(m.noteDraft.body)}
-                      </div>
+                        <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                          {renderFormattedDraftBody(m.noteDraft.body)}
+                        </div>
 
-                      {m.noteDraft.signOff && (
-                        <p className="text-[11px] italic text-slate-600 dark:text-slate-300 pt-1">
-                          {m.noteDraft.signOff}
-                        </p>
-                      )}
+                        {m.noteDraft.signOff && (
+                          <p className="text-[11px] italic text-slate-600 dark:text-slate-300 pt-1">
+                            {m.noteDraft.signOff}
+                          </p>
+                        )}
 
-                      <button
-                        type="button"
-                        data-testid="ai-paste-note-btn"
-                        onClick={() => void handlePasteNoteDraft(m.noteDraft!)}
-                        className="w-full liquid-btn-primary py-2 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        <span>Use as New Note in Note Workspace</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))}
-
-              {/* Always-Open Responsive Scrollable CRM Selector Box */}
-              {activePicker === 'select_crm' && (
-                <div
-                  data-testid="ai-crm-selector-box"
-                  className="rounded-2xl bg-white/90 dark:bg-slate-900/85 border border-sky-500/35 p-3 shadow-sm"
-                >
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <span className="text-xs font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                      <Users className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                      Choose CRM Client for Quotation
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActivePicker('none')}
-                      className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                    >
-                      Hide
-                    </button>
-                  </div>
-
-                  <div className="relative mb-2">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={pickerSearch}
-                      onChange={(e) => setPickerSearch(e.target.value)}
-                      placeholder="Filter CRM clients…"
-                      className="liquid-input w-full h-8 rounded-full pl-8 pr-3 text-xs"
-                    />
-                  </div>
-
-                  <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
-                    {filteredCustomers.length === 0 ? (
-                      <p className="text-xs text-slate-500 dark:text-slate-400 py-3 text-center">
-                        No CRM clients found yet. Add a client in the CRM tab first.
-                      </p>
-                    ) : (
-                      filteredCustomers.map((c) => (
                         <button
-                          key={c.id}
                           type="button"
-                          onClick={() => handlePickCrmClient(c)}
-                          className="w-full text-left p-2.5 rounded-full bg-sky-50/70 dark:bg-slate-800/75 hover:bg-sky-100/90 dark:hover:bg-sky-900/50 border border-sky-500/15 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                          data-testid="ai-paste-note-btn"
+                          onClick={() => void handlePasteNoteDraft(m.noteDraft!)}
+                          className="w-full liquid-btn-primary py-2 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                         >
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                              {c.businessName}
-                            </p>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                              {c.contactPerson || c.email || c.phone || 'Saved CRM Profile'}
-                            </p>
-                          </div>
-                          <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 shrink-0">
-                            Auto-Fill
-                          </span>
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>Use as New Note in Note Workspace</span>
                         </button>
-                      ))
+                      </div>
                     )}
-                  </div>
-                </div>
-              )}
 
-              {/* Always-Open Responsive Scrollable Catalog Item Selector Box */}
-              {activePicker === 'select_items' && (
-                <div
-                  data-testid="ai-items-selector-box"
-                  className="rounded-2xl bg-white/90 dark:bg-slate-900/85 border border-sky-500/35 p-3 shadow-sm"
-                >
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <span className="text-xs font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                      <Package className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                      Select Catalog Items &amp; Quantities
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActivePicker('none')}
-                      className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                    >
-                      Hide
-                    </button>
-                  </div>
+                    {/* Inline Step 1: CRM Client Picker Card (ONLY when triggered by latest AI prompt) */}
+                    {isLatestMessage && m.inlinePicker === 'select_crm' && (
+                      <div
+                        data-testid="ai-crm-selector-box"
+                        className="w-full rounded-2xl bg-white/94 dark:bg-slate-900/88 border border-sky-500/30 p-3 shadow-sm"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <span className="text-xs font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <Users className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                            Step 1 · Choose CRM Client ({customers.length})
+                          </span>
+                        </div>
 
-                  <div className="relative mb-2">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={pickerSearch}
-                      onChange={(e) => setPickerSearch(e.target.value)}
-                      placeholder="Filter by product name or SKU…"
-                      className="liquid-input w-full h-8 rounded-full pl-8 pr-3 text-xs"
-                    />
-                  </div>
+                        <div className="relative mb-2">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={crmSearch}
+                            onChange={(e) => setCrmSearch(e.target.value)}
+                            placeholder="Search CRM clients…"
+                            className="liquid-input w-full h-8 rounded-full pl-8 pr-3 text-xs"
+                          />
+                        </div>
 
-                  <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
-                    {filteredItems.length === 0 ? (
-                      <p className="text-xs text-slate-500 dark:text-slate-400 py-3 text-center">
-                        No catalog items yet. Add products in the Catalog tab first.
-                      </p>
-                    ) : (
-                      filteredItems.map((item) => {
-                        const qty = selectedItemQtys[item.id] || 0;
-                        const checked = qty > 0;
-                        return (
-                          <div
-                            key={item.id}
-                            className={`p-2.5 rounded-[22px] border transition-colors flex items-center justify-between gap-2 ${
-                              checked
-                                ? 'bg-sky-500/15 border-sky-500/40'
-                                : 'bg-sky-50/60 dark:bg-slate-800/70 border-sky-500/15'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setSelectedItemQtys((prev) => ({
-                                  ...prev,
-                                  [item.id]: checked ? 0 : 10,
-                                }))
-                              }
-                              className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer"
-                            >
-                              <span
-                                className={`w-4 h-4 rounded-[22px] border flex items-center justify-center shrink-0 ${
-                                  checked
-                                    ? 'bg-sky-600 border-sky-600 text-white'
-                                    : 'border-slate-400 dark:border-slate-500'
-                                }`}
+                        <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                          {filteredCustomers.length === 0 ? (
+                            <p className="text-xs text-slate-500 dark:text-slate-400 py-3 text-center">
+                              No matching CRM clients found.
+                            </p>
+                          ) : (
+                            filteredCustomers.map((c) => (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onClick={() => void handlePickCrmClient(c)}
+                                className="w-full text-left px-3 py-2 rounded-2xl bg-sky-50/80 dark:bg-slate-800/75 hover:bg-sky-100/90 dark:hover:bg-sky-900/45 border border-sky-500/15 transition-colors flex items-center justify-between gap-2 cursor-pointer"
                               >
-                                {checked && <Check className="w-3 h-3" />}
-                              </span>
-                              <div className="min-w-0">
-                                <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                                  {item.name}
-                                </p>
-                                <p className="text-[10.5px] font-mono-num text-slate-500 dark:text-slate-400 truncate">
-                                  {item.sku} · {formatMoney(item.unitPrice, 'LKR')}/{item.unit}
-                                </p>
-                              </div>
-                            </button>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                    {c.businessName}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                    {c.contactPerson || c.email || c.phone || 'Saved CRM Profile'}
+                                  </p>
+                                </div>
+                                <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 shrink-0">
+                                  Select →
+                                </span>
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    )}
 
-                            {checked && (
-                              <input
-                                type="number"
-                                min={1}
-                                value={qty}
-                                onChange={(e) =>
-                                  setSelectedItemQtys((prev) => ({
-                                    ...prev,
-                                    [item.id]: Math.max(1, Number(e.target.value) || 1),
-                                  }))
-                                }
-                                aria-label={`Quantity for ${item.name}`}
-                                className="liquid-input w-16 h-7 rounded-full px-2 text-xs font-mono-num text-right shrink-0"
-                              />
+                    {/* Inline Step 2: Catalog Item Picker Card with Quantity Steppers (ONLY when triggered by latest AI prompt) */}
+                    {isLatestMessage && m.inlinePicker === 'select_items' && (
+                      <div
+                        data-testid="ai-items-selector-box"
+                        className="w-full rounded-2xl bg-white/94 dark:bg-slate-900/88 border border-sky-500/30 p-3 shadow-sm"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <span className="text-xs font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <Package className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                            Step 2 · Pick Catalog Items ({activeItems.length})
+                          </span>
+                        </div>
+
+                        <div className="relative mb-2">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={itemSearch}
+                            onChange={(e) => setItemSearch(e.target.value)}
+                            placeholder="Filter by product name or SKU…"
+                            className="liquid-input w-full h-8 rounded-full pl-8 pr-3 text-xs"
+                          />
+                        </div>
+
+                        <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
+                          {filteredItems.length === 0 ? (
+                            <p className="text-xs text-slate-500 dark:text-slate-400 py-3 text-center">
+                              No matching catalog items found.
+                            </p>
+                          ) : (
+                            filteredItems.map((item) => {
+                              const qty = selectedItemQtys[item.id] || 0;
+                              const checked = qty > 0;
+                              return (
+                                <div
+                                  key={item.id}
+                                  className={`p-2.5 rounded-2xl border transition-colors flex items-center justify-between gap-2 ${
+                                    checked
+                                      ? 'bg-sky-500/12 border-sky-500/40'
+                                      : 'bg-sky-50/55 dark:bg-slate-800/70 border-sky-500/15'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedItemQtys((prev) => ({
+                                        ...prev,
+                                        [item.id]: checked ? 0 : 10,
+                                      }))
+                                    }
+                                    className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer"
+                                  >
+                                    <span
+                                      className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
+                                        checked
+                                          ? 'bg-sky-600 border-sky-600 text-white'
+                                          : 'border-slate-400 dark:border-slate-500'
+                                      }`}
+                                    >
+                                      {checked && <Check className="w-3 h-3" />}
+                                    </span>
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                        {item.name}
+                                      </p>
+                                      <p className="text-[10.5px] font-mono-num text-slate-500 dark:text-slate-400 truncate">
+                                        {item.sku} · {formatMoney(item.unitPrice, 'LKR')}/{item.unit}
+                                      </p>
+                                    </div>
+                                  </button>
+
+                                  {checked && (
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        aria-label={`Decrease quantity for ${item.name}`}
+                                        onClick={() =>
+                                          setSelectedItemQtys((prev) => ({
+                                            ...prev,
+                                            [item.id]: Math.max(0, (prev[item.id] || 1) - 1),
+                                          }))
+                                        }
+                                        className="w-6 h-6 rounded-full bg-white/90 dark:bg-slate-900 border border-slate-900/12 dark:border-white/15 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
+                                      >
+                                        <Minus className="w-3 h-3" />
+                                      </button>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        value={qty}
+                                        onChange={(e) =>
+                                          setSelectedItemQtys((prev) => ({
+                                            ...prev,
+                                            [item.id]: Math.max(1, Number(e.target.value) || 1),
+                                          }))
+                                        }
+                                        aria-label={`Quantity for ${item.name}`}
+                                        className="liquid-input w-12 h-6 rounded-full px-1.5 text-[11px] font-mono-num text-center"
+                                      />
+                                      <button
+                                        type="button"
+                                        aria-label={`Increase quantity for ${item.name}`}
+                                        onClick={() =>
+                                          setSelectedItemQtys((prev) => ({
+                                            ...prev,
+                                            [item.id]: (prev[item.id] || 0) + 1,
+                                          }))
+                                        }
+                                        className="w-6 h-6 rounded-full bg-white/90 dark:bg-slate-900 border border-slate-900/12 dark:border-white/15 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
+                                      >
+                                        <Plus className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+
+                        {totalPickedCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void handleInsertPickedItems()}
+                            className="mt-2.5 w-full liquid-btn-primary py-2 rounded-full text-xs font-semibold cursor-pointer"
+                          >
+                            Add Selected ({totalPickedCount}) to Quote
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Inline Step 3: Contextual Save / Export PDF / Share QR Action Pills */}
+                    {m.inlineActions && m.inlineActions.length > 0 && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {m.inlineActions.map((act, idx) => (
+                          <button
+                            key={`${act.type}_${idx}`}
+                            type="button"
+                            onClick={() =>
+                              void runVirtualCursorSequence([
+                                { type: 'navigate', targetId: 'builder', label: 'Opening Builder' },
+                                act,
+                              ])
+                            }
+                            className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-white/90 dark:bg-slate-900/80 text-sky-800 dark:text-sky-200 border border-sky-500/25 hover:bg-sky-50 dark:hover:bg-sky-900/40 inline-flex items-center gap-1.5 shadow-2xs cursor-pointer transition-colors"
+                          >
+                            {act.type === 'save_quote' ? (
+                              <Save className="w-3 h-3" />
+                            ) : act.type === 'open_export' ? (
+                              <Download className="w-3 h-3" />
+                            ) : act.type === 'open_qr' ? (
+                              <QrCode className="w-3 h-3" />
+                            ) : (
+                              <ArrowRight className="w-3 h-3" />
                             )}
-                          </div>
-                        );
-                      })
+                            <span>{act.label}</span>
+                          </button>
+                        ))}
+                      </div>
                     )}
                   </div>
-
-                  {Object.values(selectedItemQtys).some((v) => v > 0) && (
-                    <button
-                      type="button"
-                      onClick={handleInsertPickedItems}
-                      className="mt-2.5 w-full liquid-btn-primary py-2 rounded-full text-xs font-semibold cursor-pointer"
-                    >
-                      Insert Selected Items via Virtual Cursor
-                    </button>
-                  )}
-                </div>
-              )}
+                );
+              })}
 
               {busy && (
                 <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600" />
-                  <span>Thinking &amp; planning actions…</span>
+                  <span>Thinking &amp; planning next step…</span>
                 </div>
               )}
               <div ref={feedEndRef} />
             </div>
 
-            {/* Composer */}
+            {/* Clean Composer */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -2100,10 +1724,10 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
               <button
                 type="button"
                 onClick={toggleDictation}
-                aria-label={recording ? 'Stop voice recording' : 'Start voice dictation'}
+                aria-label={recording ? 'Stop voice recording' : 'Voice dictation'}
                 className={`h-10 w-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer ${
                   recording
-                    ? 'bg-red-600 text-white animate-pulse'
+                    ? 'bg-rose-600 text-white animate-pulse'
                     : 'liquid-btn-ghost text-sky-800 dark:text-sky-200'
                 }`}
               >
@@ -2114,14 +1738,14 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Type in English or Sinhala, or start Live Voice…"
+                placeholder="Ask to build a quote, draft a note, or tap Live…"
                 className="liquid-input flex-1 h-10 rounded-full px-3.5 text-xs"
               />
 
               <button
                 type="submit"
                 disabled={busy || !input.trim()}
-                aria-label="Send command to AI agent"
+                aria-label="Send message"
                 className="liquid-btn-primary h-10 w-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
               >
                 <Send className="w-4 h-4" />
