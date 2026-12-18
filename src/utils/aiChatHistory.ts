@@ -6,6 +6,13 @@
 
 import type { CursorAction, NoteDraftPayload } from '../types';
 
+export type AiInlinePickerType =
+  | 'select_crm'
+  | 'select_salutation'
+  | 'select_items'
+  | 'select_optional_items'
+  | 'finish_document';
+
 export interface AiChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -13,7 +20,7 @@ export interface AiChatMessage {
   createdAt: string;
   viaLiveVoice?: boolean;
   noteDraft?: NoteDraftPayload | null;
-  inlinePicker?: 'select_crm' | 'select_items';
+  inlinePicker?: AiInlinePickerType;
   inlineActions?: CursorAction[];
   providerUsed?: string;
   modelUsed?: string;

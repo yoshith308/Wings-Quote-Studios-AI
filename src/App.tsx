@@ -42,6 +42,7 @@ import {
   calculateQuotationTotals,
   createSafeId,
 } from './utils/calculations';
+import { applyCursorActionToQuotation } from './utils/cursorActionReducer';
 import {
   advanceNumberGeneratorCounter,
   buildMergedPresetConfig,
@@ -697,6 +698,11 @@ function WingsAppContent() {
       'quotation'
     );
   });
+
+  const activeQuotationRef = useRef<Quotation>(activeQuotation);
+  useEffect(() => {
+    activeQuotationRef.current = activeQuotation;
+  }, [activeQuotation]);
 
   const handleSelectTab = useCallback((nextTab: NavTab) => {
     runLiquidMorph(() => {
@@ -2770,9 +2776,29 @@ function WingsAppContent() {
     [isAuthenticated, notify, ownerId]
   );
 
-  // Autonomous AI Virtual Cursor Executor
+  // Autonomous AI Virtual Cursor Executor (Functional updates prevent stale overwrites during chained actions)
   const handleExecuteCursorAction = useCallback(
-    async (action: CursorAction) => {
+    async (action: CursorAction): Promise<string> => {
+      const reducerCtx = {
+        customers,
+        items,
+        presets,
+        actorName: 'Wings AI Agent',
+        createFreshModeDoc: (mode: DocumentMode) =>
+          createFreshQuotation(ownerId, profile, presets, quotations, ratesFromLkr, mode),
+      };
+
+      const applyFunctional = (act: CursorAction): string => {
+        let summaryText = act.label || act.type;
+        setActiveQuotation((prev) => {
+          const result = applyCursorActionToQuotation(prev, act, reducerCtx);
+          summaryText = result.summary;
+          activeQuotationRef.current = result.nextQuotation;
+          return result.nextQuotation;
+        });
+        return summaryText;
+      };
+
       switch (action.type) {
         case 'navigate': {
           const validTabs: NavTab[] = [
@@ -2788,146 +2814,99 @@ function WingsAppContent() {
           ];
           if (action.targetId && validTabs.includes(action.targetId as NavTab)) {
             setActiveTab(action.targetId as NavTab);
+            return `Navigated to ${action.targetId}`;
           }
-          break;
+          return 'Navigation skipped';
+        }
+        case 'switch_workspace_mode': {
+          const summary = applyFunctional(action);
+          setActiveTab('builder');
+          notify(summary);
+          return summary;
         }
         case 'select_crm': {
-          const cust =
-            customers.find((c) => c.id === action.targetId) ||
-            customers.find((c) =>
-              c.businessName.toLowerCase().includes((action.targetId || '').toLowerCase())
-            );
-          if (cust) handleAutoFillCustomer(cust);
-          break;
+          const summary = applyFunctional(action);
+          setActiveTab('builder');
+          notify(summary);
+          return summary;
         }
-        case 'add_item': {
-          const item =
-            items.find((i) => !i.deleted && i.id === action.targetId) ||
-            items.find(
-              (i) =>
-                !i.deleted &&
-                (i.name.toLowerCase().includes((action.targetId || '').toLowerCase()) ||
-                  i.sku.toLowerCase().includes((action.targetId || '').toLowerCase()))
-            );
-          if (item) handleAddItemToQuotation(item, action.quantity || 1);
-          break;
-        }
-        case 'set_preset': {
-          const preset =
-            presets.find((p) => p.id === action.targetId) ||
-            presets.find((p) =>
-              p.name.toLowerCase().includes((action.targetId || '').toLowerCase())
-            );
-          if (preset) {
-            setActiveQuotation((prev) => ({
-              ...prev,
-              presetId: preset.id,
-              updatedAt: new Date().toISOString(),
-            }));
-            notify(`Applied A4 preset "${preset.name}"`);
+        case 'set_manual_customer': {
+          const summary = applyFunctional(action);
+          setActiveTab('builder');
+          const manualData = action.customerData;
+          if (manualData?.saveToCrm && manualData.customerName?.trim()) {
+            try {
+              const savedCust = await handleSaveCustomer({
+                businessName: manualData.customerName.trim(),
+                contactPerson: (manualData.customerContact || '').trim(),
+                email: (manualData.customerEmail || '').trim(),
+                phone: (manualData.customerPhone || '').trim(),
+                address: (manualData.customerAddress || '').trim(),
+                taxNumber: (manualData.customerTaxNumber || '').trim(),
+              });
+              setActiveQuotation((prev) => {
+                const linked = { ...prev, customerId: savedCust.id };
+                activeQuotationRef.current = linked;
+                return linked;
+              });
+            } catch {
+              // Non-fatal: active document already updated
+            }
           }
-          break;
+          notify(summary);
+          return summary;
+        }
+        case 'set_note_salutation':
+        case 'set_note_subject':
+        case 'set_note_body':
+        case 'set_note_signoff':
+        case 'add_item':
+        case 'remove_item':
+        case 'toggle_item_prices':
+        case 'set_commercial_terms':
+        case 'set_preset': {
+          const summary = applyFunctional(action);
+          setActiveTab('builder');
+          notify(summary);
+          return summary;
         }
         case 'toggle_theme':
           setIsDark((d) => !d);
-          break;
+          return 'Toggled theme';
         case 'save_quote':
-          await handleSaveQuotation(activeQuotation);
-          break;
+          await handleSaveQuotation(activeQuotationRef.current);
+          return `Saved ${activeQuotationRef.current.quoteNumber}`;
         case 'open_export':
           setActiveTab('builder');
           setBuilderModalTrigger('export');
-          break;
+          return 'Opened PDF / PNG Export dialog';
         case 'open_qr':
           setActiveTab('builder');
           setBuilderModalTrigger('qr');
-          break;
+          return 'Opened Live QR Share dialog';
         case 'new_quotation':
           handleNewQuotation('quotation');
           notify('Created a new Quotation in the Builder.');
-          break;
+          return 'Created new Quotation';
         case 'new_invoice':
           handleNewQuotation('invoice');
           notify('Created a new Invoice in the Builder.');
-          break;
+          return 'Created new Invoice';
         case 'create_formatted_note':
         case 'apply_note_draft': {
-          const draft = action.noteDraft;
-          const freshNote = createFreshQuotation(
-            ownerId,
-            profile,
-            presets,
-            quotations,
-            ratesFromLkr,
-            'note'
-          );
-          const recipientQuery = (draft?.recipientName || '').trim();
-          const matchedCustomer = recipientQuery
-            ? customers.find(
-                (c) =>
-                  c.businessName.toLowerCase() === recipientQuery.toLowerCase() ||
-                  c.businessName.toLowerCase().includes(recipientQuery.toLowerCase()) ||
-                  (c.contactPerson &&
-                    c.contactPerson.toLowerCase().includes(recipientQuery.toLowerCase()))
-              )
-            : undefined;
-          const nowIso = new Date().toISOString();
-          const populatedNote: Quotation = {
-            ...freshNote,
-            customerId: matchedCustomer?.id || freshNote.customerId,
-            payload: {
-              ...freshNote.payload,
-              documentMode: 'note',
-              customerName:
-                matchedCustomer?.businessName || recipientQuery || freshNote.payload.customerName,
-              customerContact:
-                draft?.recipientContact?.trim() ||
-                matchedCustomer?.contactPerson ||
-                freshNote.payload.customerContact,
-              customerEmail: matchedCustomer?.email || freshNote.payload.customerEmail,
-              customerPhone: matchedCustomer?.phone || freshNote.payload.customerPhone,
-              customerAddress: matchedCustomer?.address || freshNote.payload.customerAddress,
-              customerTaxNumber: matchedCustomer?.taxNumber || freshNote.payload.customerTaxNumber,
-              noteSubject: draft?.subject?.trim() || freshNote.payload.noteSubject,
-              noteSalutation: draft?.salutation?.trim() || freshNote.payload.noteSalutation,
-              noteBody: draft?.body?.trim() || freshNote.payload.noteBody,
-              noteSignOff: draft?.signOff?.trim() || freshNote.payload.noteSignOff,
-              auditLog: [
-                ...freshNote.payload.auditLog,
-                {
-                  id: createSafeId('aud'),
-                  timestamp: nowIso,
-                  actor: 'Wings AI Agent',
-                  action: 'AI Note Draft Applied',
-                  detail: draft?.subject?.trim()
-                    ? `Populated formal Official Note: ${draft.subject.trim()}`
-                    : 'Populated formal Official Note from AI voice/chat draft',
-                },
-              ],
-            },
-            updatedAt: nowIso,
-          };
-          runLiquidMorph(() => {
-            setActiveQuotation(populatedNote);
-            setActiveTab('builder');
-          });
-          notify(
-            draft?.subject?.trim()
-              ? `Created Official Note: "${draft.subject.trim()}"`
-              : 'Created a new formatted Official Note in the Builder.'
-          );
-          break;
+          const summary = applyFunctional(action);
+          setActiveTab('builder');
+          notify(summary);
+          return summary;
         }
         default:
-          break;
+          return `Executed ${action.type}`;
       }
     },
     [
-      activeQuotation,
       customers,
-      handleAddItemToQuotation,
-      handleAutoFillCustomer,
       handleNewQuotation,
+      handleSaveCustomer,
       handleSaveQuotation,
       items,
       notify,
@@ -3692,6 +3671,7 @@ function WingsAppContent() {
         open={aiOpen}
         onClose={() => setAiOpen(false)}
         activeTab={activeTab}
+        activeQuotation={activeQuotation}
         customers={customers}
         catalogItems={items}
         presets={presets}

@@ -680,22 +680,61 @@ export interface NoteDraftPayload {
   signOff?: string;
 }
 
+export interface ManualCustomerPayload {
+  customerName: string;
+  customerContact?: string;
+  customerEmail?: string;
+  customerPhone?: string;
+  customerAddress?: string;
+  customerTaxNumber?: string;
+  saveToCrm?: boolean;
+}
+
+export interface CommercialTermsPayload {
+  validUntil?: string;
+  taxRatePercent?: number;
+  vatEnabled?: boolean;
+  globalDiscountPercent?: number;
+  paymentTerms?: string;
+  showBankDetails?: boolean;
+}
+
+export type CursorActionType =
+  | 'navigate'
+  | 'switch_workspace_mode'
+  | 'select_crm'
+  | 'set_manual_customer'
+  | 'set_note_salutation'
+  | 'set_note_subject'
+  | 'set_note_body'
+  | 'set_note_signoff'
+  | 'add_item'
+  | 'remove_item'
+  | 'toggle_item_prices'
+  | 'set_commercial_terms'
+  | 'set_preset'
+  | 'toggle_theme'
+  | 'save_quote'
+  | 'open_export'
+  | 'open_qr'
+  | 'create_formatted_note'
+  | 'apply_note_draft'
+  | 'new_quotation'
+  | 'new_invoice';
+
 export interface CursorAction {
-  type:
-    | 'navigate'
-    | 'select_crm'
-    | 'add_item'
-    | 'set_preset'
-    | 'toggle_theme'
-    | 'save_quote'
-    | 'open_export'
-    | 'open_qr'
-    | 'create_formatted_note'
-    | 'apply_note_draft'
-    | 'new_quotation'
-    | 'new_invoice';
+  type: CursorActionType;
   targetId?: string;
   label: string;
   quantity?: number;
+  value?: string;
+  append?: boolean;
+  fresh?: boolean;
+  documentMode?: DocumentMode;
+  showPrices?: boolean;
+  discountPercent?: number;
+  unitPriceLkr?: number;
+  customerData?: ManualCustomerPayload;
+  commercialTerms?: CommercialTermsPayload;
   noteDraft?: NoteDraftPayload;
 }

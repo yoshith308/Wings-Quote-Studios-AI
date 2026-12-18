@@ -36,6 +36,7 @@ import type {
   Customer,
   NavTab,
   NoteDraftPayload,
+  Quotation,
   TemplatePreset,
 } from '../types';
 import { formatMoney } from '../utils/calculations';
@@ -59,6 +60,7 @@ import {
   upsertChatSession,
   type AiChatMessage,
   type AiChatSession,
+  type AiInlinePickerType,
 } from '../utils/aiChatHistory';
 import { LiveVoiceStage, type LiveVoiceLanguage } from './LiveVoiceStage';
 import { LiquidGlassVoiceOrb } from './LiquidGlassVoiceOrb';
@@ -67,10 +69,11 @@ interface AiAssistantOverlayProps {
   open: boolean;
   onClose: () => void;
   activeTab: NavTab;
+  activeQuotation?: Quotation;
   customers: Customer[];
   catalogItems: CatalogItem[];
   presets: TemplatePreset[];
-  onExecuteCursorAction: (action: CursorAction) => Promise<void> | void;
+  onExecuteCursorAction: (action: CursorAction) => Promise<string | void> | string | void;
 }
 
 interface VirtualCursorState {
@@ -83,32 +86,107 @@ interface VirtualCursorState {
 
 const ONBOARDING_TIP_STORAGE_KEY = 'wings_ai_onboarding_tip_dismissed_v1';
 
+const SALUTATION_QUICK_CHIPS = [
+  { label: 'Dear Sir, (Default)', value: 'Dear Sir,' },
+  { label: 'Dear Madam,', value: 'Dear Madam,' },
+  { label: 'Dear Sir / Madam,', value: 'Dear Sir / Madam,' },
+  { label: 'Dear Valued Partner,', value: 'Dear Valued Partner,' },
+] as const;
+
+function getRequiredBuilderSubTab(action: CursorAction): 'details' | 'items' | null {
+  switch (action.type) {
+    case 'select_crm':
+    case 'set_manual_customer':
+    case 'set_note_salutation':
+    case 'set_note_subject':
+    case 'set_note_body':
+    case 'set_note_signoff':
+    case 'set_commercial_terms':
+    case 'create_formatted_note':
+    case 'apply_note_draft':
+      return 'details';
+    case 'add_item':
+    case 'remove_item':
+    case 'toggle_item_prices':
+      return 'items';
+    default:
+      return null;
+  }
+}
+
 function getTargetSelector(action: CursorAction): string | null {
   switch (action.type) {
     case 'navigate':
       return action.targetId ? `[data-cursor-target="nav-${action.targetId}"]` : null;
+    case 'switch_workspace_mode': {
+      const m = (action.documentMode || action.targetId || 'quotation').toLowerCase();
+      if (m === 'invoice') return '[data-ai-target="workspace-mode-invoice"]';
+      if (m === 'note' || m === 'notice') return '[data-ai-target="workspace-mode-note"]';
+      return '[data-ai-target="workspace-mode-quotation"]';
+    }
     case 'select_crm':
-      return '[data-cursor-target="builder-crm-select"]';
+      return '[data-cursor-target="builder-crm-select"], [data-ai-target="field-customer-name"]';
+    case 'set_manual_customer':
+      return '[data-ai-target="field-customer-name"]';
+    case 'set_note_salutation':
+      return '[data-ai-target="field-note-salutation"]';
+    case 'set_note_subject':
+      return '[data-ai-target="field-note-subject"]';
+    case 'set_note_body':
+      return '[data-ai-target="field-note-body"]';
+    case 'set_note_signoff':
+      return '[data-ai-target="field-note-signoff"]';
     case 'add_item':
-      return '[data-cursor-target="builder-add-item"]';
+    case 'remove_item':
+    case 'toggle_item_prices':
+      return '[data-ai-target="field-line-items"], [data-ai-target="tab-line-items"], [data-cursor-target="builder-add-item"]';
+    case 'set_commercial_terms':
+      if (action.commercialTerms?.validUntil) return '[data-ai-target="field-valid-until"]';
+      return '[data-ai-target="field-payment-terms"], [data-ai-target="field-valid-until"]';
     case 'set_preset':
       return '[data-cursor-target="builder-preset-select"]';
     case 'toggle_theme':
       return '[data-cursor-target="theme-toggle"]';
     case 'save_quote':
-      return '[data-cursor-target="builder-save"]';
+      return '[data-ai-target="btn-save-quote"], [data-cursor-target="builder-save"]';
     case 'open_export':
-      return '[data-cursor-target="builder-export"]';
+      return '[data-ai-target="btn-export-pdf"], [data-cursor-target="builder-export"]';
     case 'open_qr':
-      return '[data-cursor-target="builder-qr"]';
+      return '[data-ai-target="btn-share-qr"], [data-cursor-target="builder-qr"]';
     case 'create_formatted_note':
     case 'apply_note_draft':
+      return '[data-ai-target="field-note-subject"], [data-ai-target="workspace-mode-note"], [data-cursor-target="nav-builder"]';
     case 'new_quotation':
+      return '[data-ai-target="workspace-mode-quotation"], [data-cursor-target="nav-builder"]';
     case 'new_invoice':
-      return '[data-cursor-target="nav-builder"]';
+      return '[data-ai-target="workspace-mode-invoice"], [data-cursor-target="nav-builder"]';
     default:
       return null;
   }
+}
+
+function flashHighlightElement(el: Element | null) {
+  if (!el || !(el instanceof HTMLElement)) return;
+  try {
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  } catch {
+    // ignore
+  }
+  const prevTransition = el.style.transition;
+  const prevBoxShadow = el.style.boxShadow;
+  el.style.transition = 'box-shadow 260ms ease';
+  el.style.boxShadow = '0 0 0 3px rgba(14, 165, 233, 0.45), 0 8px 24px rgba(14, 165, 233, 0.18)';
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    try {
+      el.focus({ preventScroll: true });
+    } catch {
+      // ignore
+    }
+  }
+  window.setTimeout(() => {
+    el.style.boxShadow = prevBoxShadow;
+    el.style.transition = prevTransition;
+  }, 900);
 }
 
 function formatRelativeTimestamp(iso: string): string {
@@ -194,6 +272,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
   open,
   onClose,
   activeTab,
+  activeQuotation,
   customers,
   catalogItems,
   presets,
@@ -301,6 +380,12 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
 
   // Inline conversational picker state (ONLY shown inside triggered assistant messages)
   const [crmSearch, setCrmSearch] = useState('');
+  const [showNewClientInline, setShowNewClientInline] = useState(false);
+  const [newClientName, setNewClientName] = useState('');
+  const [newClientContact, setNewClientContact] = useState('');
+  const [newClientSaveCrm, setNewClientSaveCrm] = useState(false);
+  const [customSalutation, setCustomSalutation] = useState('');
+  const [optionalItemsExpanded, setOptionalItemsExpanded] = useState(false);
   const [itemSearch, setItemSearch] = useState('');
   const [selectedItemQtys, setSelectedItemQtys] = useState<Record<string, number>>({});
 
@@ -347,6 +432,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
   const customAiKeysRef = useRef<CustomAiProviderKey[]>(customAiKeys);
   const activeModelOptionRef = useRef(activeModelOption);
   const voiceLanguageRef = useRef<LiveVoiceLanguage>(voiceLanguage);
+  const activeQuotationRef = useRef<Quotation | undefined>(activeQuotation);
 
   useEffect(() => {
     activeSessionRef.current = activeSession;
@@ -354,6 +440,9 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
   useEffect(() => {
     sessionsRef.current = sessions;
   }, [sessions]);
+  useEffect(() => {
+    activeQuotationRef.current = activeQuotation;
+  }, [activeQuotation]);
   useEffect(() => {
     selectedModelIdRef.current = selectedModelId;
   }, [selectedModelId]);
@@ -493,9 +582,36 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
     [autoSpeak, voiceLanguage]
   );
 
+  const buildActiveDocumentContext = useCallback(() => {
+    const q = activeQuotationRef.current;
+    if (!q) return null;
+    const mode = q.payload.documentMode || 'quotation';
+    return {
+      documentMode: mode,
+      quoteNumber: q.quoteNumber,
+      customerName: q.payload.customerName || '',
+      customerId: q.customerId || '',
+      lineItemsCount: q.payload.lineItems.length,
+      lineItemsSummary: q.payload.lineItems.slice(0, 10).map((li) => ({
+        name: li.name,
+        sku: li.sku,
+        quantity: li.quantity,
+      })),
+      noteSalutation: q.payload.noteSalutation || '',
+      noteSubject: q.payload.noteSubject || '',
+      hasNoteBody: Boolean(q.payload.noteBody?.trim()),
+      noteSignOff: q.payload.noteSignOff || '',
+      showItemPrices: q.payload.presetOverrides?.showItemUnitPrice !== false,
+      validUntil: q.payload.validUntil || '',
+      vatEnabled: q.payload.vatEnabled,
+      taxRatePercent: q.payload.taxRatePercent,
+      globalDiscountPercent: q.payload.globalDiscountPercent,
+    };
+  }, []);
+
   const runVirtualCursorSequence = useCallback(
-    async (actions: CursorAction[]) => {
-      if (!actions.length) return;
+    async (actions: CursorAction[]): Promise<{ appliedSummary: string }> => {
+      if (!actions.length) return { appliedSummary: 'No actions executed.' };
       const startX = typeof window !== 'undefined' ? window.innerWidth * 0.52 : 460;
       const startY = 88;
       setCursor({
@@ -506,18 +622,83 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         clicking: false,
       });
 
-      for (const action of actions) {
-        const selector = getTargetSelector(action);
-        let targetX = typeof window !== 'undefined' ? window.innerWidth * 0.45 : 420;
-        let targetY = typeof window !== 'undefined' ? window.innerHeight * 0.35 : 260;
+      const glideAndClickSelector = async (selector: string | null, label: string) => {
+        let targetX = typeof window !== 'undefined' ? window.innerWidth * 0.42 : 420;
+        let targetY = typeof window !== 'undefined' ? window.innerHeight * 0.34 : 260;
+        let foundEl: Element | null = null;
 
         if (selector && typeof document !== 'undefined') {
-          const el = document.querySelector(selector);
-          if (el) {
-            const rect = el.getBoundingClientRect();
+          foundEl = document.querySelector(selector);
+          if (foundEl) {
+            const rect = foundEl.getBoundingClientRect();
             if (rect.width > 0 && rect.height > 0) {
-              targetX = rect.left + rect.width / 2;
-              targetY = rect.top + rect.height / 2;
+              targetX = Math.max(24, Math.min(window.innerWidth - 60, rect.left + rect.width / 2));
+              targetY = Math.max(24, Math.min(window.innerHeight - 60, rect.top + rect.height / 2));
+            }
+          }
+        }
+
+        setCursor({
+          visible: true,
+          x: targetX,
+          y: targetY,
+          label,
+          clicking: false,
+        });
+
+        await new Promise((r) => setTimeout(r, 280));
+        setCursor((prev) => ({ ...prev, clicking: true }));
+        flashHighlightElement(foundEl);
+        await new Promise((r) => setTimeout(r, 170));
+        setCursor((prev) => ({ ...prev, clicking: false }));
+      };
+
+      const summaries: string[] = [];
+
+      for (const action of actions) {
+        const subTabNeeded = getRequiredBuilderSubTab(action);
+        if (subTabNeeded && typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('wings:builder-subtab', { detail: { subTab: subTabNeeded } })
+          );
+          await new Promise((r) => setTimeout(r, 90));
+        }
+
+        const isFullNoteApply =
+          action.type === 'create_formatted_note' || action.type === 'apply_note_draft';
+
+        if (isFullNoteApply) {
+          // Apply state immediately so fields render in Note mode, then visibly glide across them + A4 preview
+          const execRes = await Promise.resolve(onExecuteCursorAction(action));
+          if (typeof execRes === 'string' && execRes.trim()) {
+            summaries.push(execRes.trim());
+          } else {
+            summaries.push(action.label || 'Applied Official Note');
+          }
+          await new Promise((r) => setTimeout(r, 140));
+          await glideAndClickSelector('[data-ai-target="field-note-subject"]', 'Setting Note Subject');
+          await glideAndClickSelector(
+            '[data-ai-target="field-note-salutation"]',
+            'Setting Salutation'
+          );
+          await glideAndClickSelector('[data-ai-target="field-note-body"]', 'Pasting Formal English Body');
+          await glideAndClickSelector('[data-ai-target="field-note-signoff"]', 'Setting Sign-Off');
+          await glideAndClickSelector('[data-ai-target="a4-live-preview"]', 'Updated Live A4 Note');
+          continue;
+        }
+
+        const selector = getTargetSelector(action);
+        let targetX = typeof window !== 'undefined' ? window.innerWidth * 0.44 : 420;
+        let targetY = typeof window !== 'undefined' ? window.innerHeight * 0.35 : 260;
+        let foundEl: Element | null = null;
+
+        if (selector && typeof document !== 'undefined') {
+          foundEl = document.querySelector(selector);
+          if (foundEl) {
+            const rect = foundEl.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              targetX = Math.max(24, Math.min(window.innerWidth - 60, rect.left + rect.width / 2));
+              targetY = Math.max(24, Math.min(window.innerHeight - 60, rect.top + rect.height / 2));
             }
           }
         }
@@ -530,33 +711,27 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           clicking: false,
         });
 
-        await new Promise((r) => setTimeout(r, 360));
+        await new Promise((r) => setTimeout(r, 310));
         setCursor((prev) => ({ ...prev, clicking: true }));
-        await Promise.resolve(onExecuteCursorAction(action));
-        await new Promise((r) => setTimeout(r, 220));
+        const execRes = await Promise.resolve(onExecuteCursorAction(action));
+        if (typeof execRes === 'string' && execRes.trim()) {
+          summaries.push(execRes.trim());
+        } else {
+          summaries.push(action.label || action.type);
+        }
+        flashHighlightElement(foundEl);
+        await new Promise((r) => setTimeout(r, 190));
         setCursor((prev) => ({ ...prev, clicking: false }));
-        await new Promise((r) => setTimeout(r, 140));
+        await new Promise((r) => setTimeout(r, 110));
       }
 
       setTimeout(() => {
         setCursor((prev) => ({ ...prev, visible: false }));
       }, 650);
+
+      return { appliedSummary: summaries.join('; ') || 'Workspace updated.' };
     },
     [onExecuteCursorAction]
-  );
-
-  const handlePasteNoteDraft = useCallback(
-    async (draft: NoteDraftPayload) => {
-      await runVirtualCursorSequence([
-        {
-          type: 'create_formatted_note',
-          label: `Creating Official Note: ${draft.subject.slice(0, 32)}`,
-          noteDraft: draft,
-        },
-      ]);
-      setLiveOpen(false);
-    },
-    [runVirtualCursorSequence]
   );
 
   const sendMessage = useCallback(
@@ -594,9 +769,10 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           },
           body: JSON.stringify({
             messages: updatedAfterUser.messages
-              .slice(-16)
+              .slice(-18)
               .map((m) => ({ role: m.role, text: m.text })),
             activeTab,
+            activeDocumentContext: buildActiveDocumentContext(),
             highThinking,
             voiceLanguage: opts?.liveLanguage || voiceLanguageRef.current,
             liveVoiceMode: Boolean(opts?.fromLiveVoice),
@@ -623,7 +799,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
 
         const data = await readJsonResponse<{
           reply?: string;
-          promptType?: 'none' | 'select_crm' | 'select_items';
+          promptType?: 'none' | AiInlinePickerType;
           cursorActions?: CursorAction[];
           noteDraft?: NoteDraftPayload | null;
           providerUsed?: string;
@@ -663,24 +839,51 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           return act;
         });
 
-        const inlinePicker =
-          data.promptType === 'select_crm' || data.promptType === 'select_items'
-            ? data.promptType
+        const validPickers: AiInlinePickerType[] = [
+          'select_crm',
+          'select_salutation',
+          'select_items',
+          'select_optional_items',
+          'finish_document',
+        ];
+        const inlinePicker: AiInlinePickerType | undefined =
+          data.promptType && validPickers.includes(data.promptType as AiInlinePickerType)
+            ? (data.promptType as AiInlinePickerType)
             : undefined;
 
-        if (inlinePicker === 'select_crm') setCrmSearch('');
-        if (inlinePicker === 'select_items') setItemSearch('');
+        if (inlinePicker === 'select_crm') {
+          setCrmSearch('');
+          setShowNewClientInline(false);
+        }
+        if (inlinePicker === 'select_items' || inlinePicker === 'select_optional_items') {
+          setItemSearch('');
+          setOptionalItemsExpanded(inlinePicker === 'select_items');
+        }
+        if (inlinePicker === 'select_salutation') {
+          setCustomSalutation('');
+        }
 
-        // Keep save/export/qr quick follow-up pills inline when items/quote actions occurred
+        const currentMode = activeQuotationRef.current?.payload.documentMode || 'quotation';
+        const saveLabel =
+          currentMode === 'note'
+            ? 'Save Note'
+            : currentMode === 'invoice'
+              ? 'Save Invoice'
+              : 'Save Quotation';
+
         const followUpInlineActions: CursorAction[] = [];
         if (
-          normalizedActions.some(
-            (a) => a.type === 'add_item' || a.type === 'select_crm' || a.type === 'new_quotation' || a.type === 'new_invoice'
+          inlinePicker === 'finish_document' ||
+          (normalizedActions.some(
+            (a) =>
+              a.type === 'add_item' ||
+              a.type === 'set_commercial_terms' ||
+              a.type === 'set_note_signoff'
           ) &&
-          !inlinePicker
+            !inlinePicker)
         ) {
           followUpInlineActions.push(
-            { type: 'save_quote', label: 'Save Document' },
+            { type: 'save_quote', label: saveLabel },
             { type: 'open_export', label: 'Export PDF' },
             { type: 'open_qr', label: 'Share Live QR' }
           );
@@ -737,6 +940,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
     [
       activeItems,
       activeTab,
+      buildActiveDocumentContext,
       busy,
       commitMessage,
       customers,
@@ -748,6 +952,24 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
     ]
   );
 
+  const handlePasteNoteDraft = useCallback(
+    async (draft: NoteDraftPayload) => {
+      await runVirtualCursorSequence([
+        {
+          type: 'apply_note_draft',
+          label: `Applying Official Note: ${draft.subject.slice(0, 32)}`,
+          fresh: false,
+          noteDraft: draft,
+        },
+      ]);
+      setLiveOpen(false);
+      void sendMessage(
+        `I applied the Note draft "${draft.subject}" to the Note Workspace. Please continue to the next step.`
+      );
+    },
+    [runVirtualCursorSequence, sendMessage]
+  );
+
   // Step 1 -> Step 2 conversational handoff when selecting a CRM client inline
   const handlePickCrmClient = async (customer: Customer) => {
     await runVirtualCursorSequence([
@@ -755,25 +977,54 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       {
         type: 'select_crm',
         targetId: customer.id,
-        label: `Auto-filling ${customer.businessName}`,
+        label: `Selecting ${customer.businessName}`,
       },
     ]);
-
-    commitMessage({
-      id: `a_${Date.now()}`,
-      role: 'assistant',
-      text:
-        activeItems.length > 0
-          ? `Client "${customer.businessName}" is now filled in. Step 2: select catalog items and quantities below to add them to your document.`
-          : `Client "${customer.businessName}" is now filled in. Add items in the Builder or tell me what to include next.`,
-      createdAt: new Date().toISOString(),
-      inlinePicker: activeItems.length > 0 ? 'select_items' : undefined,
-      modelLabel: activeModelOption?.label || 'Wings Gemini',
-    });
-    setItemSearch('');
+    await sendMessage(
+      `I selected CRM client "${customer.businessName}" (ID: ${customer.id}). Please proceed to the next step.`
+    );
   };
 
-  // Step 2 -> Step 3 conversational handoff when adding selected catalog items inline
+  // Step 1 -> Step 2 conversational handoff when adding a new manual recipient inline
+  const handleSubmitManualClient = async () => {
+    const cleanName = newClientName.trim();
+    if (!cleanName) return;
+    await runVirtualCursorSequence([
+      { type: 'navigate', targetId: 'builder', label: 'Opening Builder' },
+      {
+        type: 'set_manual_customer',
+        label: `Setting client: ${cleanName}`,
+        customerData: {
+          customerName: cleanName,
+          customerContact: newClientContact.trim() || undefined,
+          saveToCrm: newClientSaveCrm,
+        },
+      },
+    ]);
+    setNewClientName('');
+    setNewClientContact('');
+    setNewClientSaveCrm(false);
+    setShowNewClientInline(false);
+    await sendMessage(
+      `I entered new recipient "${cleanName}"${newClientContact.trim() ? ` (${newClientContact.trim()})` : ''}. Please proceed to the next step.`
+    );
+  };
+
+  // Note Step 2 -> Step 3 conversational handoff when picking a Salutation chip or custom value
+  const handlePickSalutation = async (salutationValue: string) => {
+    const clean = salutationValue.trim() || 'Dear Sir,';
+    await runVirtualCursorSequence([
+      {
+        type: 'set_note_salutation',
+        value: clean,
+        label: `Setting salutation: ${clean}`,
+      },
+    ]);
+    setCustomSalutation('');
+    await sendMessage(`I chose the salutation "${clean}". Please guide me to the next step.`);
+  };
+
+  // Step 2 / Step 4 -> Next step conversational handoff when adding selected catalog items inline
   const handleInsertPickedItems = async () => {
     const entries = Object.entries(selectedItemQtys).filter(([, qty]) => qty > 0);
     if (entries.length === 0) return;
@@ -781,31 +1032,42 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
     const actions: CursorAction[] = [
       { type: 'navigate', targetId: 'builder', label: 'Opening Builder' },
     ];
+    const summaryParts: string[] = [];
     for (const [itemId, qty] of entries) {
       const found = activeItems.find((i) => i.id === itemId);
+      const name = found?.name || 'Item';
+      summaryParts.push(`${qty} × ${name}`);
       actions.push({
         type: 'add_item',
         targetId: itemId,
         quantity: qty,
-        label: `Adding ${qty} × ${found?.name || 'Item'}`,
+        label: `Adding ${qty} × ${name}`,
       });
     }
 
     setSelectedItemQtys({});
+    setOptionalItemsExpanded(false);
     await runVirtualCursorSequence(actions);
+    await sendMessage(
+      `I added these catalog items: ${summaryParts.join(', ')}. Please proceed to the next step.`
+    );
+  };
 
-    commitMessage({
-      id: `a_${Date.now()}`,
-      role: 'assistant',
-      text: `Added ${entries.length} item(s) to your live A4 document. Step 3: you can add more items, ask me to adjust terms, or finish using the actions below.`,
-      createdAt: new Date().toISOString(),
-      inlineActions: [
-        { type: 'save_quote', label: 'Save Document' },
-        { type: 'open_export', label: 'Export PDF' },
-        { type: 'open_qr', label: 'Share Live QR' },
-      ],
-      modelLabel: activeModelOption?.label || 'Wings Gemini',
-    });
+  // Note Step 4 -> Step 5 handoff when skipping optional items
+  const handleSkipOptionalItems = async () => {
+    setOptionalItemsExpanded(false);
+    await sendMessage('No catalog items needed—skip items and move to sign-off and finishing.');
+  };
+
+  // Toggle prices visibility live on Note / Delivery Note
+  const handleToggleItemPrices = async (showPrices: boolean) => {
+    await runVirtualCursorSequence([
+      {
+        type: 'toggle_item_prices',
+        showPrices,
+        label: showPrices ? 'Showing item prices' : 'Hiding item prices',
+      },
+    ]);
   };
 
   // Single-turn Voice Dictation in composer (/api/ai/transcribe)
@@ -995,7 +1257,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
               open={liveOpen}
               mode="workspace"
               title="Wings AI Live"
-              subtitle="Gemini 4 Live · Bidirectional Voice"
+              subtitle="Gemini 4 Live · Virtual Cursor Control"
               language={voiceLanguage}
               onChangeLanguage={setVoiceLanguage}
               fetchLiveToken={async (lang) => {
@@ -1009,15 +1271,23 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                   body: JSON.stringify({
                     language: lang,
                     activeTab,
-                    customers: customers.slice(0, 20).map((c) => ({
+                    activeDocumentContext: buildActiveDocumentContext(),
+                    customers: customers.slice(0, 25).map((c) => ({
+                      id: c.id,
                       businessName: c.businessName,
                       contactPerson: c.contactPerson,
                     })),
-                    items: catalogItems.slice(0, 25).map((i) => ({
+                    items: activeItems.slice(0, 30).map((i) => ({
+                      id: i.id,
                       name: i.name,
                       sku: i.sku,
                       unitPrice: i.unitPrice,
                       unit: i.unit,
+                    })),
+                    presets: presets.slice(0, 15).map((p) => ({
+                      id: p.id,
+                      name: p.name,
+                      category: p.category,
                     })),
                   }),
                 });
@@ -1028,6 +1298,20 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                   model: string;
                   apiVersion: string;
                 }>(resp, 'Unable to initialize Gemini 4 Live token');
+              }}
+              onLiveToolCall={async (call) => {
+                if (!call.actions || call.actions.length === 0) {
+                  return { ok: true, appliedSummary: 'No workspace actions requested.' };
+                }
+                const { appliedSummary } = await runVirtualCursorSequence(call.actions);
+                const noteAction = call.actions.find((a) => a.noteDraft?.body);
+                if (noteAction?.noteDraft) {
+                  setLatestLiveNoteDraft(noteAction.noteDraft);
+                }
+                return {
+                  ok: true,
+                  appliedSummary,
+                };
               }}
               onLiveTurnComplete={({ userText, assistantText }) => {
                 const nowIso = new Date().toISOString();
@@ -1491,68 +1775,225 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                           className="w-full liquid-btn-primary py-2 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <FileText className="w-3.5 h-3.5" />
-                          <span>Use as New Note in Note Workspace</span>
+                          <span>Apply Live to Note Workspace</span>
                         </button>
                       </div>
                     )}
 
-                    {/* Inline Step 1: CRM Client Picker Card (ONLY when triggered by latest AI prompt) */}
+                    {/* Inline Step 1: CRM Client Picker Card + New Recipient Option */}
                     {isLatestMessage && m.inlinePicker === 'select_crm' && (
                       <div
                         data-testid="ai-crm-selector-box"
-                        className="w-full rounded-2xl bg-white/94 dark:bg-slate-900/88 border border-sky-500/30 p-3 shadow-sm"
+                        className="w-full rounded-2xl bg-white/94 dark:bg-slate-900/88 border border-sky-500/30 p-3 shadow-sm space-y-2"
                       >
-                        <div className="flex items-center justify-between gap-2 mb-2">
+                        <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                             <Users className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                            Step 1 · Choose CRM Client ({customers.length})
+                            Step 1 · Choose Client ({customers.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowNewClientInline((v) => !v)}
+                            className="px-2.5 py-1 rounded-full text-[10.5px] font-semibold bg-sky-500/12 text-sky-800 dark:text-sky-200 border border-sky-500/25 hover:bg-sky-500/20 cursor-pointer"
+                          >
+                            {showNewClientInline ? 'Back to CRM' : '+ New Recipient'}
+                          </button>
+                        </div>
+
+                        {showNewClientInline ? (
+                          <div className="space-y-2 pt-1">
+                            <input
+                              type="text"
+                              value={newClientName}
+                              onChange={(e) => setNewClientName(e.target.value)}
+                              placeholder="Recipient or Business Name *"
+                              className="liquid-input w-full h-8 rounded-full px-3 text-xs"
+                            />
+                            <input
+                              type="text"
+                              value={newClientContact}
+                              onChange={(e) => setNewClientContact(e.target.value)}
+                              placeholder="Contact Person / Email (optional)"
+                              className="liquid-input w-full h-8 rounded-full px-3 text-xs"
+                            />
+                            <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={newClientSaveCrm}
+                                onChange={(e) => setNewClientSaveCrm(e.target.checked)}
+                                className="rounded border-slate-300"
+                              />
+                              <span>Also save this recipient to CRM</span>
+                            </label>
+                            <button
+                              type="button"
+                              disabled={!newClientName.trim() || busy}
+                              onClick={() => void handleSubmitManualClient()}
+                              className="w-full liquid-btn-primary py-2 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              Set Recipient &amp; Continue
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="relative">
+                              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                              <input
+                                type="text"
+                                value={crmSearch}
+                                onChange={(e) => setCrmSearch(e.target.value)}
+                                placeholder="Search CRM clients…"
+                                className="liquid-input w-full h-8 rounded-full pl-8 pr-3 text-xs"
+                              />
+                            </div>
+
+                            <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                              {filteredCustomers.length === 0 ? (
+                                <p className="text-xs text-slate-500 dark:text-slate-400 py-3 text-center">
+                                  No matching CRM clients. Tap &ldquo;+ New Recipient&rdquo; above.
+                                </p>
+                              ) : (
+                                filteredCustomers.map((c) => (
+                                  <button
+                                    key={c.id}
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handlePickCrmClient(c)}
+                                    className="w-full text-left px-3 py-2 rounded-2xl bg-sky-50/80 dark:bg-slate-800/75 hover:bg-sky-100/90 dark:hover:bg-sky-900/45 border border-sky-500/15 transition-colors flex items-center justify-between gap-2 cursor-pointer disabled:opacity-60"
+                                  >
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                        {c.businessName}
+                                      </p>
+                                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                        {c.contactPerson || c.email || c.phone || 'Saved CRM Profile'}
+                                      </p>
+                                    </div>
+                                    <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 shrink-0">
+                                      Select →
+                                    </span>
+                                  </button>
+                                ))
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Inline Note Step 2: Salutation Quick Chips + Custom Input */}
+                    {isLatestMessage && m.inlinePicker === 'select_salutation' && (
+                      <div
+                        data-testid="ai-salutation-selector-box"
+                        className="w-full rounded-2xl bg-white/94 dark:bg-slate-900/88 border border-sky-500/30 p-3 shadow-sm space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <FileText className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                            Step 2 · Choose Note Salutation
                           </span>
                         </div>
-
-                        <div className="relative mb-2">
-                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <div className="flex flex-wrap gap-1.5">
+                          {SALUTATION_QUICK_CHIPS.map((chip) => (
+                            <button
+                              key={chip.value}
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handlePickSalutation(chip.value)}
+                              className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-sky-50/90 dark:bg-slate-800/80 hover:bg-sky-100 dark:hover:bg-sky-900/45 text-slate-800 dark:text-slate-100 border border-sky-500/25 cursor-pointer disabled:opacity-60"
+                            >
+                              {chip.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-1.5">
                           <input
                             type="text"
-                            value={crmSearch}
-                            onChange={(e) => setCrmSearch(e.target.value)}
-                            placeholder="Search CRM clients…"
-                            className="liquid-input w-full h-8 rounded-full pl-8 pr-3 text-xs"
+                            value={customSalutation}
+                            onChange={(e) => setCustomSalutation(e.target.value)}
+                            placeholder="Or type custom (e.g. Dear Mr. Silva,)"
+                            className="liquid-input flex-1 h-8 rounded-full px-3 text-xs"
                           />
-                        </div>
-
-                        <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
-                          {filteredCustomers.length === 0 ? (
-                            <p className="text-xs text-slate-500 dark:text-slate-400 py-3 text-center">
-                              No matching CRM clients found.
-                            </p>
-                          ) : (
-                            filteredCustomers.map((c) => (
-                              <button
-                                key={c.id}
-                                type="button"
-                                onClick={() => void handlePickCrmClient(c)}
-                                className="w-full text-left px-3 py-2 rounded-2xl bg-sky-50/80 dark:bg-slate-800/75 hover:bg-sky-100/90 dark:hover:bg-sky-900/45 border border-sky-500/15 transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                              >
-                                <div className="min-w-0">
-                                  <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                                    {c.businessName}
-                                  </p>
-                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                                    {c.contactPerson || c.email || c.phone || 'Saved CRM Profile'}
-                                  </p>
-                                </div>
-                                <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 shrink-0">
-                                  Select →
-                                </span>
-                              </button>
-                            ))
-                          )}
+                          <button
+                            type="button"
+                            disabled={!customSalutation.trim() || busy}
+                            onClick={() => void handlePickSalutation(customSalutation)}
+                            className="liquid-btn-primary px-3 h-8 rounded-full text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Apply
+                          </button>
                         </div>
                       </div>
                     )}
 
-                    {/* Inline Step 2: Catalog Item Picker Card with Quantity Steppers (ONLY when triggered by latest AI prompt) */}
-                    {isLatestMessage && m.inlinePicker === 'select_items' && (
+                    {/* Inline Note Step 4: Optional Catalog Items Decision + Price Visibility Toggle */}
+                    {isLatestMessage && m.inlinePicker === 'select_optional_items' && !optionalItemsExpanded && (
+                      <div
+                        data-testid="ai-optional-items-box"
+                        className="w-full rounded-2xl bg-white/94 dark:bg-slate-900/88 border border-sky-500/30 p-3 shadow-sm space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <Package className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                            Step 4 · Attach Catalog Items? (Optional)
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setOptionalItemsExpanded(true)}
+                            className="flex-1 liquid-btn-primary py-2 px-3 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-60"
+                          >
+                            Pick Catalog Items
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleSkipOptionalItems()}
+                            className="flex-1 liquid-btn-ghost py-2 px-3 rounded-full text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-900/12 dark:border-white/15 cursor-pointer disabled:opacity-60"
+                          >
+                            No, Skip Items
+                          </button>
+                        </div>
+                        {(activeQuotation?.payload.lineItems.length || 0) > 0 && (
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-900/8 dark:border-white/10">
+                            <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                              Item Pricing on Note:
+                            </span>
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleItemPrices(true)}
+                                className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold cursor-pointer ${
+                                  activeQuotation?.payload.presetOverrides?.showItemUnitPrice !== false
+                                    ? 'bg-sky-600 text-white'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                Show Prices
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleItemPrices(false)}
+                                className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold cursor-pointer ${
+                                  activeQuotation?.payload.presetOverrides?.showItemUnitPrice === false
+                                    ? 'bg-sky-600 text-white'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                Hide Prices
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Inline Catalog Item Picker Card with Quantity Steppers */}
+                    {isLatestMessage &&
+                      (m.inlinePicker === 'select_items' ||
+                        (m.inlinePicker === 'select_optional_items' && optionalItemsExpanded)) && (
                       <div
                         data-testid="ai-items-selector-box"
                         className="w-full rounded-2xl bg-white/94 dark:bg-slate-900/88 border border-sky-500/30 p-3 shadow-sm"
@@ -1560,8 +2001,23 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                         <div className="flex items-center justify-between gap-2 mb-2">
                           <span className="text-xs font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                             <Package className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                            Step 2 · Pick Catalog Items ({activeItems.length})
+                            Pick Catalog Items ({activeItems.length})
                           </span>
+                          {activeQuotation?.payload.documentMode === 'note' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleToggleItemPrices(
+                                  activeQuotation?.payload.presetOverrides?.showItemUnitPrice === false
+                                )
+                              }
+                              className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/12 text-sky-800 dark:text-sky-200 border border-sky-500/25 cursor-pointer"
+                            >
+                              {activeQuotation?.payload.presetOverrides?.showItemUnitPrice === false
+                                ? 'Prices Hidden · Show'
+                                : 'Prices Visible · Hide'}
+                            </button>
+                          )}
                         </div>
 
                         <div className="relative mb-2">
@@ -1671,15 +2127,28 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                           )}
                         </div>
 
-                        {totalPickedCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => void handleInsertPickedItems()}
-                            className="mt-2.5 w-full liquid-btn-primary py-2 rounded-full text-xs font-semibold cursor-pointer"
-                          >
-                            Add Selected ({totalPickedCount}) to Quote
-                          </button>
-                        )}
+                        <div className="mt-2.5 flex items-center gap-2">
+                          {totalPickedCount > 0 && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleInsertPickedItems()}
+                              className="flex-1 liquid-btn-primary py-2 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-60"
+                            >
+                              Add Selected ({totalPickedCount}) to Document
+                            </button>
+                          )}
+                          {m.inlinePicker === 'select_optional_items' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleSkipOptionalItems()}
+                              className="liquid-btn-ghost px-3 py-2 rounded-full text-xs font-semibold text-slate-600 dark:text-slate-300 border border-slate-900/10 dark:border-white/15 cursor-pointer"
+                            >
+                              Skip
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
 

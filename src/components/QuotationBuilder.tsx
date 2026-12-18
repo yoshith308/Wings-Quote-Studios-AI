@@ -655,6 +655,23 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
     }
   }, [externalModalTrigger]);
 
+  // Allow the Autonomous Virtual Cursor to reveal the exact sub-tab before clicking a field
+  useEffect(() => {
+    const onSwitchSubTab = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ subTab?: 'details' | 'items' | 'design' | 'audit' }>).detail;
+      if (
+        detail?.subTab === 'details' ||
+        detail?.subTab === 'items' ||
+        detail?.subTab === 'design' ||
+        detail?.subTab === 'audit'
+      ) {
+        setSubTab(detail.subTab);
+      }
+    };
+    window.addEventListener('wings:builder-subtab', onSwitchSubTab);
+    return () => window.removeEventListener('wings:builder-subtab', onSwitchSubTab);
+  }, []);
+
   const updatePayload = (
     patch: Partial<Quotation['payload']>,
     auditAction?: string,
@@ -1791,6 +1808,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       key={modeId}
                       type="button"
                       data-testid={`workspace-mode-${modeId}`}
+                      data-ai-target={`workspace-mode-${modeId}`}
                       onClick={() => handleSwitchWorkspaceMode(modeId)}
                       className={`relative px-3 py-1 rounded-full text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                         active
@@ -1908,6 +1926,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
             <button
               type="button"
               data-cursor-target="builder-qr"
+              data-ai-target="btn-share-qr"
               data-testid="builder-live-qr-btn"
               onClick={() => void handleOpenQrModal()}
               className="liquid-btn-ghost px-3 py-2 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
@@ -1934,6 +1953,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
             <button
               type="button"
               data-cursor-target="builder-export"
+              data-ai-target="btn-export-pdf"
               onClick={() => {
                 setExportOpts((prev) => ({
                   ...prev,
@@ -2070,6 +2090,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
             <button
               type="button"
               data-cursor-target="builder-save"
+              data-ai-target="btn-save-quote"
               data-testid="builder-save-btn"
               disabled={saving}
               onClick={() => void handleSave()}
@@ -2309,6 +2330,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     key={id}
                     type="button"
                     data-liquid-interactive="true"
+                    data-ai-target={id === 'items' ? 'tab-line-items' : `tab-builder-${id}`}
                     onClick={() => setSubTab(id)}
                     className={`relative py-2 px-2 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                       isActive
@@ -2564,6 +2586,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       <input
                         type="text"
                         data-testid="notice-subject-input"
+                        data-ai-target="field-note-subject"
                         value={quotation.payload.noteSubject || ''}
                         onChange={(e) => updatePayload({ noteSubject: e.target.value })}
                         placeholder="e.g. Updated Export Pricing & New Glove Stock Dispatch"
@@ -2577,9 +2600,10 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       </label>
                       <input
                         type="text"
+                        data-ai-target="field-note-salutation"
                         value={quotation.payload.noteSalutation || ''}
                         onChange={(e) => updatePayload({ noteSalutation: e.target.value })}
-                        placeholder="Dear Valued Partner,"
+                        placeholder="Dear Sir,"
                         className="liquid-input w-full px-3 py-2 rounded-full text-xs"
                       />
                     </div>
@@ -2599,6 +2623,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       <textarea
                         rows={6}
                         data-testid="notice-body-input"
+                        data-ai-target="field-note-body"
                         value={quotation.payload.noteBody || ''}
                         onChange={(e) => updatePayload({ noteBody: e.target.value })}
                         placeholder="Write your official announcement, dispatch schedule, or product bulletin here…"
@@ -2612,6 +2637,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       </label>
                       <textarea
                         rows={2}
+                        data-ai-target="field-note-signoff"
                         value={quotation.payload.noteSignOff || ''}
                         onChange={(e) => updatePayload({ noteSignOff: e.target.value })}
                         placeholder="Yours sincerely,\nWings Enterprises Management"
@@ -3107,7 +3133,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                           testId="date-picker-issue"
                         />
                       </div>
-                      <div>
+                      <div data-ai-target="field-valid-until">
                         <div className="flex items-center gap-1.5 mb-1">
                           <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
                             Valid Until
@@ -3423,6 +3449,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   <div className="grid grid-cols-2 gap-2.5">
                     <input
                       type="text"
+                      data-ai-target="field-customer-name"
                       placeholder="Client Business Name"
                       value={quotation.payload.customerName}
                       onChange={(e) => updatePayload({ customerName: e.target.value })}
@@ -3567,6 +3594,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     </label>
                     <textarea
                       rows={2}
+                      data-ai-target="field-payment-terms"
                       value={quotation.payload.paymentTerms}
                       onChange={(e) => updatePayload({ paymentTerms: e.target.value })}
                       className="liquid-input w-full px-3 py-2 rounded-[24px] text-xs"
@@ -3654,7 +3682,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 )}
 
                 {/* Catalog Quick Picker */}
-                <div className="space-y-2">
+                <div data-ai-target="field-line-items" data-cursor-target="builder-add-item" className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                       {isNoticeWorkspace || isInvoiceWorkspace
@@ -5511,7 +5539,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 </div>
               }
             >
-              <div className="space-y-3">
+              <div data-ai-target="a4-live-preview" className="space-y-3">
                 <div className="print-hide flex flex-wrap items-center justify-between gap-2 px-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <button

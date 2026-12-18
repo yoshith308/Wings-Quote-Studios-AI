@@ -9,6 +9,8 @@
  * - Emits live `inputTranscript` & `outputTranscript` captions and completed turn transcripts.
  */
 
+import type { CursorAction } from '../types';
+
 export interface LiveTokenPayload {
   ephemeralToken: string;
   liveTicket?: string;
@@ -17,12 +19,26 @@ export interface LiveTokenPayload {
   apiVersion: 'v1beta' | 'v1alpha' | string;
 }
 
+export interface LiveToolCallPayload {
+  id: string;
+  name: string;
+  actions: CursorAction[];
+}
+
+export interface LiveToolResponsePayload {
+  ok: boolean;
+  appliedSummary: string;
+}
+
 export interface GeminiLiveCallbacks {
   onOpen?: () => void;
   onPhaseChange?: (phase: 'listening' | 'speaking' | 'on_hold') => void;
   onInputTranscript?: (text: string) => void;
   onOutputTranscript?: (text: string) => void;
   onTurnComplete?: (turn: { userText: string; assistantText: string }) => void;
+  onToolCall?: (
+    call: LiveToolCallPayload
+  ) => Promise<LiveToolResponsePayload> | LiveToolResponsePayload;
   onInterrupted?: () => void;
   onError?: (err: Error) => void;
   onClose?: (reason?: string) => void;
@@ -35,6 +51,7 @@ interface LiveBridgeServerMessage {
   outputTranscript?: string;
   interrupted?: boolean;
   turnComplete?: boolean;
+  toolCall?: LiveToolCallPayload;
   error?: string;
   closed?: boolean;
   reason?: string;
@@ -379,6 +396,28 @@ export class GeminiLiveVoiceSession {
   }
 
   private handleBridgeMessage(msg: LiveBridgeServerMessage): void {
+    // 0. NON_BLOCKING Live Workspace Tool Call -> execute live on screen & send toolResponse back
+    if (msg.toolCall && msg.toolCall.id && msg.toolCall.name) {
+      const call = msg.toolCall;
+      void (async () => {
+        try {
+          const result = this.callbacks.onToolCall
+            ? await Promise.resolve(this.callbacks.onToolCall(call))
+            : { ok: false, appliedSummary: 'Tool handler unavailable.' };
+          this.sendToolResponse(call.id, call.name, {
+            ok: Boolean(result?.ok),
+            appliedSummary: result?.appliedSummary || 'Completed workspace actions.',
+          });
+        } catch (err) {
+          this.sendToolResponse(call.id, call.name, {
+            ok: false,
+            appliedSummary:
+              err instanceof Error ? err.message : 'Failed to execute workspace actions.',
+          });
+        }
+      })();
+    }
+
     // 1. Instant server-side barge-in notification -> flush playback queue immediately
     if (msg.interrupted) {
       this.interruptPlayback();
@@ -417,6 +456,26 @@ export class GeminiLiveVoiceSession {
       if (this.activeSources.size === 0 && !this.onHold) {
         this.callbacks.onPhaseChange?.('listening');
       }
+    }
+  }
+
+  public sendToolResponse(
+    id: string,
+    name: string,
+    response: Record<string, unknown>
+  ): void {
+    if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    try {
+      this.ws.send(
+        JSON.stringify({
+          type: 'toolResponse',
+          id,
+          name,
+          response,
+        })
+      );
+    } catch {
+      // Ignore send errors during teardown
     }
   }
 

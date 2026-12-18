@@ -13,6 +13,7 @@ import {
   verifyFirebaseIdTokenString,
   type LiveVoiceTicketPayload,
 } from './server/apiApp.js';
+import { sanitizeLiveToolActions, WORKSPACE_LIVE_TOOL_NAME } from './server/liveTools.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,6 +65,7 @@ async function startServer() {
     let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
     let authenticated = false;
     let authenticating = false;
+    let sessionMode: 'workspace' | 'public' = 'public';
     let readySent = false;
     let setupFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -96,8 +98,10 @@ async function startServer() {
 
     const openLiveSession = async (ticketPayload: LiveVoiceTicketPayload) => {
       let setupCompleted = false;
+      sessionMode = ticketPayload.mode;
       try {
         liveSession = await openGemini4LiveSession({
+          mode: ticketPayload.mode,
           customApiKey: ticketPayload.customApiKey,
           systemInstruction: ticketPayload.systemInstruction,
           voiceName: ticketPayload.voiceName,
@@ -110,6 +114,25 @@ async function startServer() {
                 setupCompleted = true;
                 if (liveSession) {
                   markReadyOnce();
+                }
+              }
+
+              // Forward NON_BLOCKING workspace tool calls strictly for signed-in workspace sessions
+              if (
+                ticketPayload.mode === 'workspace' &&
+                message.toolCall?.functionCalls &&
+                message.toolCall.functionCalls.length > 0
+              ) {
+                for (const call of message.toolCall.functionCalls) {
+                  if (!call?.id || call.name !== WORKSPACE_LIVE_TOOL_NAME) continue;
+                  const actions = sanitizeLiveToolActions(call.args);
+                  sendJson({
+                    toolCall: {
+                      id: call.id,
+                      name: call.name,
+                      actions,
+                    },
+                  });
                 }
               }
 
@@ -189,6 +212,9 @@ async function startServer() {
           idToken?: string;
           audio?: string;
           text?: string;
+          id?: string;
+          name?: string;
+          response?: Record<string, unknown>;
         };
 
         if (!authenticated) {
@@ -226,6 +252,30 @@ async function startServer() {
 
           authenticated = true;
           await openLiveSession(ticketPayload);
+          return;
+        }
+
+        if (
+          msg.type === 'toolResponse' &&
+          sessionMode === 'workspace' &&
+          liveSession &&
+          typeof msg.id === 'string' &&
+          msg.id.trim() &&
+          msg.name === WORKSPACE_LIVE_TOOL_NAME
+        ) {
+          const safeResponse =
+            msg.response && typeof msg.response === 'object'
+              ? msg.response
+              : { ok: true, appliedSummary: 'Actions executed.' };
+          liveSession.sendToolResponse({
+            functionResponses: [
+              {
+                id: msg.id,
+                name: msg.name,
+                response: safeResponse,
+              },
+            ],
+          });
           return;
         }
 

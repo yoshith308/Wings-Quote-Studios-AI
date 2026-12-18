@@ -12,7 +12,12 @@ import {
   Check,
 } from 'lucide-react';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
-import { GeminiLiveVoiceSession, type LiveTokenPayload } from '../utils/geminiLiveClient';
+import {
+  GeminiLiveVoiceSession,
+  type LiveTokenPayload,
+  type LiveToolCallPayload,
+  type LiveToolResponsePayload,
+} from '../utils/geminiLiveClient';
 import { LiquidGlassVoiceOrb } from './LiquidGlassVoiceOrb';
 
 const PATIENT_SILENCE_MS = 1800;
@@ -78,6 +83,9 @@ export interface LiveVoiceStageProps {
   ) => Promise<{ replyText: string }>;
   fetchLiveToken?: (language: LiveVoiceLanguage) => Promise<LiveTokenPayload>;
   onLiveTurnComplete?: (turn: { userText: string; assistantText: string }) => void;
+  onLiveToolCall?: (
+    call: LiveToolCallPayload
+  ) => Promise<LiveToolResponsePayload> | LiveToolResponsePayload;
   onEnd: () => void;
   floatingCard?: React.ReactNode;
   useServerTts?: boolean;
@@ -95,6 +103,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
   onSubmitTranscript,
   fetchLiveToken,
   onLiveTurnComplete,
+  onLiveToolCall,
   onEnd,
   floatingCard,
   useServerTts = false,
@@ -125,6 +134,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
   const onSubmitRef = useRef(onSubmitTranscript);
   const fetchLiveTokenRef = useRef(fetchLiveToken);
   const onLiveTurnCompleteRef = useRef(onLiveTurnComplete);
+  const onLiveToolCallRef = useRef(onLiveToolCall);
   const liveSessionRef = useRef<GeminiLiveVoiceSession | null>(null);
   const liveActiveRef = useRef(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -169,6 +179,10 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
   useEffect(() => {
     onLiveTurnCompleteRef.current = onLiveTurnComplete;
   }, [onLiveTurnComplete]);
+
+  useEffect(() => {
+    onLiveToolCallRef.current = onLiveToolCall;
+  }, [onLiveToolCall]);
 
   const setPhaseSynced = useCallback((next: LiveVoicePhase) => {
     phaseRef.current = next;
@@ -959,6 +973,20 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
           onTurnComplete: (turn) => {
             if (!activeRef.current) return;
             onLiveTurnCompleteRef.current?.(turn);
+          },
+          onToolCall: async (call) => {
+            if (!activeRef.current || !onLiveToolCallRef.current) {
+              return { ok: false, appliedSummary: 'Workspace tool handler inactive.' };
+            }
+            const previewLabel =
+              call.actions.map((a) => a.label).filter(Boolean).slice(0, 2).join(' · ') ||
+              'Updating workspace…';
+            setNotice(`Virtual Cursor: ${previewLabel}`);
+            const result = await Promise.resolve(onLiveToolCallRef.current(call));
+            if (activeRef.current) {
+              setNotice(result.appliedSummary || previewLabel);
+            }
+            return result;
           },
           onInterrupted: () => {
             if (!activeRef.current) return;

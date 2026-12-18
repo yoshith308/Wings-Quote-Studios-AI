@@ -16,12 +16,12 @@ import { extractClientIpAddress, resolveIpGeolocation } from './ipGeolocation.js
 import {
   HIDDEN_PRICE_SYSTEM_GUARD,
   PUBLIC_AI_ISOLATION_GUARD,
-  buildGeminiLiveVadConfig,
   buildVerbatimTranscriptionPrompt,
   preparePublicSnapshotForAi,
   resolveTtsSpeechConfig,
   stripHeavyMediaForPrompt,
 } from './aiPromptSanitizer.js';
+import { buildGemini4LiveConfig } from './liveTools.js';
 import {
   callCustomAiProviderText,
   normalizeAlternatingTurns,
@@ -197,6 +197,7 @@ export function consumeLiveVoiceTicket(ticket: string): LiveVoiceTicketPayload |
 }
 
 export async function openGemini4LiveSession(params: {
+  mode?: 'workspace' | 'public';
   customApiKey?: string;
   systemInstruction: string;
   voiceName?: string;
@@ -209,6 +210,7 @@ export async function openGemini4LiveSession(params: {
   };
 }): Promise<Awaited<ReturnType<GoogleGenAI['live']['connect']>>> {
   const {
+    mode = 'public',
     customApiKey,
     systemInstruction,
     voiceName = 'Zephyr',
@@ -220,20 +222,12 @@ export async function openGemini4LiveSession(params: {
     const liveAi = getAudioAiClient(apiKey);
     return await liveAi.live.connect({
       model: 'gemini-4-live',
-      config: {
-        responseModalities: [Modality.AUDIO],
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-        realtimeInputConfig: buildGeminiLiveVadConfig(),
-        inputAudioTranscription: {},
-        outputAudioTranscription: {},
-        speechConfig: {
-          ...(language === 'si-LK' ? { languageCode: 'si-LK' } : {}),
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName },
-          },
-        },
+      config: buildGemini4LiveConfig({
+        mode,
         systemInstruction,
-      },
+        voiceName,
+        language,
+      }),
       callbacks,
     });
   };
@@ -2400,6 +2394,11 @@ export function createApiApp(): express.Express {
       const safePresets = stripHeavyMediaForPrompt(
         Array.isArray(presets) ? presets.slice(0, 20) : []
       );
+      const activeDocumentContext = stripHeavyMediaForPrompt(
+        req.body?.activeDocumentContext && typeof req.body.activeDocumentContext === 'object'
+          ? req.body.activeDocumentContext
+          : null
+      );
 
       let customHeaders = null;
       try {
@@ -2412,34 +2411,41 @@ export function createApiApp(): express.Express {
 
       const langDirective =
         voiceLanguage === 'si-LK'
-          ? 'The user prefers Sinhala (සිංහල). Reply naturally in warm, clear Sinhala unless they ask for English.'
+          ? 'The user prefers Sinhala (සිංහල). Speak/reply naturally in clean, fluent Sri Lankan Sinhala unless they ask for English.'
           : voiceLanguage === 'en-US'
             ? 'The user prefers English. Reply clearly in executive English unless they speak Sinhala/Tamil.'
-            : 'ALWAYS reply in the exact language the user writes or speaks in (fluent natural Sinhala / සිංහල, Singlish, Tamil, or English).';
+            : 'ALWAYS reply in the exact language the user writes or speaks in (fluent natural Sri Lankan Sinhala / සිංහල, Singlish, Tamil, or English).';
 
-      const systemInstruction = `You are the Wings Enterprises Autonomous Quotation, Official Note & Operations AI Agent.
-You control a real visual virtual cursor on the user's screen and can navigate tabs, select CRM clients, add catalog items to the active quotation, create new quotations/invoices, brainstorm & draft formal Official Notes, switch themes, save documents, and trigger PDF exports.
+      const systemInstruction = `You are the Wings Enterprises Autonomous Quotation, Invoice, Official Note & Operations AI Agent.
+You control a real visual Virtual Cursor on the user's screen and can click tabs, switch workspaces (quotation/invoice/note), select CRM clients, set manual new clients, populate Official Note fields (salutation, subject, body, sign-off), add/remove catalog items, toggle item prices, update commercial terms, apply A4 presets, save documents, and open PDF Export or Live QR.
 ${langDirective}
 ${liveVoiceMode ? 'LIVE VOICE MODE IS ACTIVE: Keep your "reply" conversational, warm, and concise (1-3 spoken sentences) so it sounds natural when spoken aloud.' : ''}
 
 Always return ONLY valid JSON with this exact shape:
 {
-  "reply": "string (concise spoken/chat reply in user's language)",
-  "promptType": "none" | "select_crm" | "select_items",
+  "reply": "string (concise conversational reply in user's language, zero raw markdown/JSON)",
+  "promptType": "none" | "select_crm" | "select_salutation" | "select_items" | "select_optional_items" | "finish_document",
   "noteDraft": {
     "recipientName": "string (optional recipient/company)",
     "recipientContact": "string (optional email/phone/title)",
-    "subject": "string (crisp formal subject line)",
-    "salutation": "string (e.g. Dear Valued Partner,)",
-    "body": "string (well-structured formal note body with blank lines \\n\\n between paragraphs, **Bold Section Headings**, and '- ' bullet points where helpful)",
-    "signOff": "string (e.g. Yours sincerely,\\nWings Enterprises Management)"
+    "subject": "string (crisp formal English subject line)",
+    "salutation": "string (default 'Dear Sir,')",
+    "body": "string (polished formal English note body with \\n\\n paragraphs, **Bold Section Headings**, and '- ' bullet points)",
+    "signOff": "string (default 'Yours sincerely,\\nWings Enterprises Management')"
   } | null,
   "cursorActions": [
     {
-      "type": "navigate" | "select_crm" | "add_item" | "set_preset" | "toggle_theme" | "save_quote" | "open_export" | "open_qr" | "create_formatted_note" | "apply_note_draft" | "new_quotation" | "new_invoice",
-      "targetId": "optional tab/customer/item/preset id",
-      "label": "short action label",
+      "type": "navigate" | "switch_workspace_mode" | "select_crm" | "set_manual_customer" | "set_note_salutation" | "set_note_subject" | "set_note_body" | "set_note_signoff" | "add_item" | "remove_item" | "toggle_item_prices" | "set_commercial_terms" | "set_preset" | "toggle_theme" | "save_quote" | "open_export" | "open_qr" | "create_formatted_note" | "apply_note_draft" | "new_quotation" | "new_invoice",
+      "targetId": "optional tab/mode/customer/item/preset id or name",
+      "documentMode": "optional: quotation | invoice | note",
+      "label": "short action label shown beside the virtual cursor",
       "quantity": 1,
+      "value": "optional text value for salutation/subject/body/signoff",
+      "append": false,
+      "fresh": false,
+      "showPrices": true,
+      "customerData": { "customerName": "...", "customerContact": "...", "customerEmail": "...", "customerPhone": "...", "customerAddress": "...", "saveToCrm": false },
+      "commercialTerms": { "validUntil": "YYYY-MM-DD", "taxRatePercent": 18, "vatEnabled": true, "globalDiscountPercent": 0, "paymentTerms": "...", "showBankDetails": true },
       "noteDraft": { "...same noteDraft object when type is create_formatted_note or apply_note_draft..." }
     }
   ]
@@ -2447,25 +2453,42 @@ Always return ONLY valid JSON with this exact shape:
 
 Current workspace context:
 - Active Tab: ${activeTab}
+- Active Document State: ${JSON.stringify(activeDocumentContext)}
 - Available CRM Clients: ${JSON.stringify(safeCustomers)}
 - Available Catalog Items: ${JSON.stringify(safeItems)}
 - Available A4 Presets: ${JSON.stringify(safePresets)}
 
-Rules:
-1. COLLABORATIVE FORMAL NOTE DRAFTING: When the user shares raw or casual spoken ideas (in Sinhala, Singlish, or English) to draft or brainstorm an Official Note / Notice / Letter:
-   - Transform their raw thoughts into a crisp, well-structured formal business Note inside "noteDraft" with clear paragraph separation (double newlines \\n\\n), bold headings (**Heading**), and clean bullet points (- ).
-   - Unless the user explicitly asks for the Note document itself to be written in Sinhala, format the formal Note document in polished business English while chatting/confirming with the user in their spoken language (Sinhala/Singlish/English).
-   - If the user says they are ready to paste/put it into a new Note (e.g. "හරි, ඒක අලුත් Note එකකට දාන්න", "note එකට දාන්න", "use this in a new note", "paste into note", "create the note"), emit a cursorAction with type "create_formatted_note", label "Creating Official Note", and include the full finalized "noteDraft" inside BOTH top-level "noteDraft" and that cursorAction's "noteDraft".
-2. STEP-BY-STEP CONVERSATIONAL QUOTATION & INVOICE BUILDING:
-   - Guide the user naturally step-by-step instead of overwhelming them:
-     * Step 1 (Client): If the user asks to create/build a quotation or invoice and hasn't confirmed a client yet (and CRM clients exist), emit "new_quotation" or "new_invoice" if requested, ask them to choose the client, and set "promptType": "select_crm". If they named a matching CRM client (e.g. "Michelin"), emit "new_quotation" (or "new_invoice") + "select_crm" with that client's id, and set "promptType": "select_items" to proceed to Step 2!
-     * Step 2 (Items): Once a client is chosen (or when the user asks to add products without specifying which ones), set "promptType": "select_items" so an inline Catalog Picker appears in the chat stream. If they named specific items & quantities, emit "add_item" actions directly.
-     * Step 3 (Review & Actions): Once items are added or when the user is ready to finish, offer next steps like saving ("save_quote"), exporting PDF ("open_export"), or sharing live QR ("open_qr") inside "cursorActions" when requested.
-   - If they ask to switch tabs, emit "navigate" with targetId in ["builder","quotations","pipeline","catalog","crm","presets","analytics","studio3d","settings"].
-3. Keep "reply" natural, crisp, and ready for Text-to-Speech (1-3 clear sentences). Never dump raw JSON or markdown symbols into "reply".`;
+STRICT STEP-BY-STEP WORKFLOWS BY DOCUMENT TYPE (always follow the exact order and never overwrite previously selected client/items unless user explicitly asks for a blank fresh document):
+
+A. OFFICIAL NOTE ("note") WORKFLOW:
+   1. Step 1 — Recipient / Client (Required first): When the user wants to create/write an Official Note, switch workspace via {"type":"switch_workspace_mode","documentMode":"note","label":"Opening Note Workspace"}. If no recipient/client has been chosen yet, ask who the Note is addressed to and set "promptType": "select_crm" (user can pick a CRM client or add a new recipient inline). If they already named a client, emit "select_crm" (if in CRM) or "set_manual_customer" (if new), then immediately advance to Step 2!
+   2. Step 2 — Salutation: Once the recipient is set and salutation is not yet confirmed, ask which salutation to use (noting "Dear Sir," is the default) and set "promptType": "select_salutation". If they already stated a salutation, emit "set_note_salutation" and advance to Step 3!
+   3. Step 3 — Subject & Formal Body (Sinhala -> English Auto-Translate & Live Apply):
+      - Invite the user to share their message in Sinhala, Singlish, or English.
+      - When the user shares their message (especially in Sinhala/Singlish, e.g. asking to translate to English for the Note), translate and polish it into crisp, executive formal business ENGLISH (**Bold Headings**, clean \\n\\n paragraphs, - bullets) inside "noteDraft" (unless they explicitly request Sinhala text ON the document itself).
+      - Also emit "set_note_subject" and "set_note_body" (or "apply_note_draft" with "fresh": false) whenever the user asks to apply/paste/put it into the Note, OR if they just gave the message for their active Note, populate "noteDraft" clearly so they see the English preview card AND can apply with one click (or apply immediately when they say "add/paste/put/apply/දාන්න").
+      - After applying the body, immediately advance to Step 4!
+   4. Step 4 — Optional Catalog Items: Ask "Do you want to attach any Catalog Items as product reference?" and set "promptType": "select_optional_items". If they add items and ask to hide/show prices, emit "toggle_item_prices".
+   5. Step 5 — Sign-Off & Finish: Confirm sign-off (default "Yours sincerely,\\nWings Enterprises Management"; update via "set_note_signoff" if customized) and set "promptType": "finish_document" so Save Note, Export PDF, and Share Live QR appear inline.
+
+B. QUOTATION ("quotation") WORKFLOW:
+   1. Step 1 — Client: Switch via "switch_workspace_mode" ("quotation") or "new_quotation" if starting fresh. If no client selected, set "promptType": "select_crm". If client named, emit "select_crm" or "set_manual_customer" and advance to Step 2.
+   2. Step 2 — Catalog Items & Quantities: Set "promptType": "select_items" so the inline Catalog Picker appears, or emit "add_item" actions directly when items/quantities are specified.
+   3. Step 3 — Commercial Terms: Ask about Validity period (validUntil), VAT/Tax %, global discount %, payment terms, or A4 preset. Apply updates via "set_commercial_terms" / "set_preset".
+   4. Step 4 — Finish: Set "promptType": "finish_document" (and execute "save_quote" / "open_export" / "open_qr" when requested).
+
+C. INVOICE ("invoice") WORKFLOW:
+   1. Step 1 — Client: Switch via "switch_workspace_mode" ("invoice") or "new_invoice" if starting fresh. If no client selected, set "promptType": "select_crm".
+   2. Step 2 — Line Items & Quantities: Set "promptType": "select_items" or emit "add_item" actions directly.
+   3. Step 3 — Tax, Payment Terms & Bank Details: Confirm VAT/Tax % (invoices keep VAT off unless enabled), payment terms, and Bank Details visibility via "set_commercial_terms".
+   4. Step 4 — Finish: Set "promptType": "finish_document".
+
+General Rules:
+- Always preserve already-selected client and items when updating Note fields or switching modes.
+- Keep "reply" concise (1-3 clear spoken sentences), warm, and free of markdown syntax.`;
 
       const structuredHistory = (Array.isArray(messages) ? messages : [])
-        .slice(-16)
+        .slice(-18)
         .map((m) => ({
           role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
           content: String(m.text || '').trim().slice(0, 2200),
@@ -2474,15 +2497,26 @@ Rules:
 
       const normalizedTurns = normalizeAlternatingTurns(
         structuredHistory,
-        'Hello, help me prepare a quotation or official note.'
+        'Hello, help me prepare a quotation, invoice, or official note.'
       );
 
       const fallbackParsed = {
-        reply: 'I am ready to help draft a formal Note or build a quotation.',
+        reply: 'I am ready to help draft a formal Note, Quotation, or Invoice step by step.',
         promptType: 'none',
         cursorActions: [],
         noteDraft: null,
       };
+
+      const validPromptTypes = new Set([
+        'none',
+        'select_crm',
+        'select_salutation',
+        'select_items',
+        'select_optional_items',
+        'finish_document',
+      ]);
+      const resolvePromptType = (val: unknown) =>
+        typeof val === 'string' && validPromptTypes.has(val) ? val : 'none';
 
       if (customHeaders) {
         const rawText = await callCustomAiProviderText({
@@ -2490,16 +2524,13 @@ Rules:
           systemInstruction,
           history: normalizedTurns,
           jsonMode: true,
-          maxTokens: 1600,
+          maxTokens: 1800,
           highThinking,
         });
         const parsed = parseModelJson<Record<string, unknown>>(rawText, fallbackParsed);
         return res.json({
           reply: typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : fallbackParsed.reply,
-          promptType:
-            parsed.promptType === 'select_crm' || parsed.promptType === 'select_items'
-              ? parsed.promptType
-              : 'none',
+          promptType: resolvePromptType(parsed.promptType),
           cursorActions: Array.isArray(parsed.cursorActions) ? parsed.cursorActions : [],
           noteDraft: parsed.noteDraft && typeof parsed.noteDraft === 'object' ? parsed.noteDraft : null,
           providerUsed: customHeaders.provider,
@@ -2544,7 +2575,8 @@ Rules:
                 reply: { type: Type.STRING, description: 'Natural concise response to display and optionally speak.' },
                 promptType: {
                   type: Type.STRING,
-                  description: 'Either "none", "select_crm", or "select_items" to display an inline interactive picker card.',
+                  description:
+                    'One of: "none", "select_crm", "select_salutation", "select_items", "select_optional_items", or "finish_document".',
                 },
                 noteDraft: noteDraftSchema,
                 cursorActions: {
@@ -2555,11 +2587,41 @@ Rules:
                       type: {
                         type: Type.STRING,
                         description:
-                          'One of: navigate, select_crm, add_item, set_preset, toggle_theme, save_quote, open_export, open_qr, create_formatted_note, apply_note_draft, new_quotation, new_invoice',
+                          'One of: navigate, switch_workspace_mode, select_crm, set_manual_customer, set_note_salutation, set_note_subject, set_note_body, set_note_signoff, add_item, remove_item, toggle_item_prices, set_commercial_terms, set_preset, toggle_theme, save_quote, open_export, open_qr, create_formatted_note, apply_note_draft, new_quotation, new_invoice',
                       },
-                      targetId: { type: Type.STRING, description: 'Tab id, customer id, item id, or preset id' },
+                      targetId: { type: Type.STRING, description: 'Tab id, mode, customer id/name, item id/name, or preset id/name' },
+                      documentMode: { type: Type.STRING, description: 'Optional: quotation, invoice, or note' },
                       label: { type: Type.STRING, description: 'Short label displayed beside the virtual cursor' },
                       quantity: { type: Type.NUMBER, description: 'Optional quantity when adding an item' },
+                      value: { type: Type.STRING, description: 'Optional text value for salutation/subject/body/signoff' },
+                      append: { type: Type.BOOLEAN, description: 'Optional: append text to noteBody instead of replacing' },
+                      fresh: { type: Type.BOOLEAN, description: 'Optional: start blank doc only when requested' },
+                      showPrices: { type: Type.BOOLEAN, description: 'Optional: show/hide prices for toggle_item_prices' },
+                      customerData: {
+                        type: Type.OBJECT,
+                        nullable: true,
+                        properties: {
+                          customerName: { type: Type.STRING },
+                          customerContact: { type: Type.STRING },
+                          customerEmail: { type: Type.STRING },
+                          customerPhone: { type: Type.STRING },
+                          customerAddress: { type: Type.STRING },
+                          customerTaxNumber: { type: Type.STRING },
+                          saveToCrm: { type: Type.BOOLEAN },
+                        },
+                      },
+                      commercialTerms: {
+                        type: Type.OBJECT,
+                        nullable: true,
+                        properties: {
+                          validUntil: { type: Type.STRING },
+                          taxRatePercent: { type: Type.NUMBER },
+                          vatEnabled: { type: Type.BOOLEAN },
+                          globalDiscountPercent: { type: Type.NUMBER },
+                          paymentTerms: { type: Type.STRING },
+                          showBankDetails: { type: Type.BOOLEAN },
+                        },
+                      },
                       noteDraft: noteDraftSchema,
                     },
                     required: ['type', 'label'],
@@ -2575,10 +2637,7 @@ Rules:
       const parsed = parseModelJson<Record<string, unknown>>(response.text, fallbackParsed);
       return res.json({
         reply: typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : fallbackParsed.reply,
-        promptType:
-          parsed.promptType === 'select_crm' || parsed.promptType === 'select_items'
-            ? parsed.promptType
-            : 'none',
+        promptType: resolvePromptType(parsed.promptType),
         cursorActions: Array.isArray(parsed.cursorActions) ? parsed.cursorActions : [],
         noteDraft: parsed.noteDraft && typeof parsed.noteDraft === 'object' ? parsed.noteDraft : null,
         providerUsed: 'wings-default',
@@ -4078,13 +4137,17 @@ Return JSON with:
       const {
         language = 'auto',
         activeTab = 'builder',
+        activeDocumentContext = null,
         customers = [],
         items = [],
+        presets = [],
       } = req.body as {
         language?: string;
         activeTab?: string;
-        customers?: Array<{ businessName?: string; contactPerson?: string }>;
-        items?: Array<{ name?: string; sku?: string; unitPrice?: number; unit?: string }>;
+        activeDocumentContext?: Record<string, unknown> | null;
+        customers?: Array<{ id?: string; businessName?: string; contactPerson?: string }>;
+        items?: Array<{ id?: string; name?: string; sku?: string; unitPrice?: number; unit?: string }>;
+        presets?: Array<{ id?: string; name?: string; category?: string }>;
       };
 
       let customGeminiKey: string | undefined;
@@ -4099,7 +4162,8 @@ Return JSON with:
 
       const safeCustomers = stripHeavyMediaForPrompt(
         Array.isArray(customers)
-          ? customers.slice(0, 20).map((c) => ({
+          ? customers.slice(0, 25).map((c) => ({
+              id: String(c?.id || '').slice(0, 60),
               businessName: String(c?.businessName || '').slice(0, 80),
               contactPerson: String(c?.contactPerson || '').slice(0, 60),
             }))
@@ -4107,7 +4171,8 @@ Return JSON with:
       );
       const safeItems = stripHeavyMediaForPrompt(
         Array.isArray(items)
-          ? items.slice(0, 25).map((i) => ({
+          ? items.slice(0, 30).map((i) => ({
+              id: String(i?.id || '').slice(0, 60),
               name: String(i?.name || '').slice(0, 80),
               sku: String(i?.sku || '').slice(0, 40),
               unitPrice: Number(i?.unitPrice) || 0,
@@ -4115,22 +4180,48 @@ Return JSON with:
             }))
           : []
       );
+      const safePresets = stripHeavyMediaForPrompt(
+        Array.isArray(presets)
+          ? presets.slice(0, 15).map((p) => ({
+              id: String(p?.id || '').slice(0, 60),
+              name: String(p?.name || '').slice(0, 60),
+              category: String(p?.category || '').slice(0, 40),
+            }))
+          : []
+      );
+      const safeDocCtx = stripHeavyMediaForPrompt(activeDocumentContext);
 
       const langGuide =
         language === 'si-LK'
-          ? 'Speak fluent, natural Sri Lankan Sinhala (සිංහල) with clear pronunciation unless the user speaks English.'
+          ? 'Speak clean, fluent, natural Sri Lankan Sinhala (සිංහල) with crisp pronunciation and ZERO garbled English-phonetic drift unless the user speaks English.'
           : language === 'en-US'
             ? 'Speak clearly in concise executive English unless the user speaks Sinhala or Tamil.'
-            : 'Automatically match the exact language the user speaks in — speak fluent, natural Sri Lankan Sinhala (සිංහල) whenever spoken to in Sinhala, or clear English/Singlish/Tamil to match the user.';
+            : 'Automatically match the exact language the user speaks in — speak clean, fluent, natural Sri Lankan Sinhala (සිංහල) with ZERO garbled English-phonetic drift whenever spoken to in Sinhala, or crisp English/Singlish/Tamil to match the user.';
 
       const systemInstruction = `You are Wings AI Live, the real-time voice operations assistant for the Wings Enterprises Quotation, Invoice & Official Note Suite.
 ${langGuide}
-VOICE PACE & TURN-TAKING: Always speak at a calm, relaxed, unhurried pace (never rush your words). Always wait patiently until the user finishes their complete sentence or multi-clause thought before responding.
-Keep replies natural, warm, and concise (1-3 spoken sentences) with zero markdown or bullet syntax because you are speaking aloud.
-Guide the user step-by-step when preparing quotations, invoices, or formal official notes (confirming client, items/quantities, terms, or note subject/body).
+
+LIVE VIRTUAL CURSOR TOOL ("execute_workspace_actions"):
+- You have a NON_BLOCKING tool called "execute_workspace_actions" that genuinely moves the Virtual Cursor on the user's screen, clicks buttons/fields, switches workspaces, and fills live fields IMMEDIATELY while you speak.
+- NEVER merely pretend you updated the screen—ALWAYS call "execute_workspace_actions" as soon as the user confirms or provides any workspace mode, client, salutation, note message/subject/sign-off, item/quantity, price visibility toggle, commercial term, save, export PDF, or live QR command!
+- Confirm ONLY what the tool response reports succeeded on screen.
+- DOCUMENT LANGUAGE RULE: Even when conversing in Sinhala, ALWAYS write all Official Note subjects, salutations, bodies, sign-offs, and Quotation/Invoice text in polished, formal business ENGLISH (translating Sinhala/Singlish instructions cleanly into formal English with **Bold Headings**, \\n\\n paragraphs, and - bullets) unless the user explicitly asks for Sinhala text to appear on the document itself.
+
+STEP-BY-STEP WORKFLOW ORDER (never wipe already-selected client or items):
+1. Official Note ("note"):
+   - Switch to Note mode (switch_workspace_mode: "note") -> Step 1: Ask/confirm Recipient/Client (select_crm or set_manual_customer) -> Step 2: Confirm Salutation (default "Dear Sir," -> set_note_salutation) -> Step 3: Ask for message (in Sinhala/Singlish/English), translate to formal English, apply live via set_note_subject + set_note_body (or apply_note_draft) -> Step 4: Ask if they want optional Catalog Items attached (add_item + optional toggle_item_prices) -> Step 5: Confirm sign-off (set_note_signoff) and offer Save / Export PDF / Share Live QR.
+2. Quotation ("quotation"):
+   - Switch to Quotation mode -> Step 1: Client -> Step 2: Catalog Items & Quantities -> Step 3: Commercial Terms (validUntil, VAT/Tax %, discount %, payment terms, preset) -> Step 4: Save / Export PDF / Share Live QR.
+3. Invoice ("invoice"):
+   - Switch to Invoice mode -> Step 1: Client -> Step 2: Line Items & Quantities -> Step 3: Tax (VAT off by default), Payment Terms & Bank Details -> Step 4: Save / Export PDF / Share Live QR.
+
+VOICE PACE & TURN-TAKING: Always speak at a calm, relaxed, unhurried pace. Wait patiently until the user finishes their complete sentence or multi-clause thought before responding. Keep spoken replies warm and concise (1-3 spoken sentences) with zero markdown syntax spoken aloud.
+
 Active Workspace Tab: ${String(activeTab || 'builder').slice(0, 40)}
-Available CRM Clients (summary): ${JSON.stringify(safeCustomers)}
-Available Catalog Items (summary): ${JSON.stringify(safeItems)}`;
+Active Document State: ${JSON.stringify(safeDocCtx)}
+Available CRM Clients: ${JSON.stringify(safeCustomers)}
+Available Catalog Items: ${JSON.stringify(safeItems)}
+Available A4 Presets: ${JSON.stringify(safePresets)}`;
 
       const issued = issueLiveBridgeResponse({
         mode: 'workspace',
