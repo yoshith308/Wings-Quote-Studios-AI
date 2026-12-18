@@ -36,6 +36,11 @@ import {
   Search,
   SlidersHorizontal,
   CalendarClock,
+  KeyRound,
+  Eye,
+  EyeOff,
+  Loader2,
+  Plus,
 } from 'lucide-react';
 import type {
   AuditLogResetMode,
@@ -70,6 +75,16 @@ import {
   type VerificationChannelsStatus,
 } from '../utils/accessApproval';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
+import { compressImageFileToBudget } from '../utils/imageCompression';
+import {
+  AI_PROVIDER_DEFINITIONS,
+  addCustomAiKey,
+  detectAiProviderFromKey,
+  loadCustomAiKeys,
+  maskApiKey,
+  removeCustomAiKey,
+  type CustomAiProviderKey,
+} from '../utils/aiProviderRegistry';
 import { normalizeGlobalDocumentDefaults } from '../utils/documentSettings';
 import { GlobalDocumentDefaultsPanel } from './GlobalDocumentDefaultsPanel';
 import { DENSITY_MODES, DENSITY_TRANSITION_SPRING } from '../utils/densityConfig';
@@ -373,24 +388,126 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     null
   );
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => setDraft((p) => ({ ...p, photoUrl: String(reader.result || '') }));
-    reader.readAsDataURL(file);
+  // BYOK Multi-Model AI Keys (strictly browser localStorage — never persisted to Firestore or logged)
+  const [customAiKeys, setCustomAiKeys] = useState<CustomAiProviderKey[]>(() =>
+    loadCustomAiKeys()
+  );
+  const [newApiKeyInput, setNewApiKeyInput] = useState('');
+  const [newApiKeyNickname, setNewApiKeyNickname] = useState('');
+  const [showApiKeyPlain, setShowApiKeyPlain] = useState(false);
+  const [revealedSavedKeyIds, setRevealedSavedKeyIds] = useState<Record<string, boolean>>({});
+  const [testingApiKey, setTestingApiKey] = useState(false);
+  const [apiKeyNotice, setApiKeyNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+  const detectedNewProvider = detectAiProviderFromKey(newApiKeyInput);
+
+  const handleSaveCustomAiKey = async (runLiveTest: boolean) => {
+    setApiKeyNotice(null);
+    const trimmed = newApiKeyInput.trim();
+    const detected = detectAiProviderFromKey(trimmed);
+    if (!detected) {
+      setApiKeyNotice({
+        type: 'err',
+        text: 'Unrecognized key prefix. Supported: sk-ant- (Claude), AIza (Gemini), sk- / sk-proj- (OpenAI), gsk_ (Groq), sk-or- (OpenRouter).',
+      });
+      return;
+    }
+
+    if (runLiveTest) {
+      setTestingApiKey(true);
+      try {
+        const testModel = detected.models[0]?.model || '';
+        const resp = await authFetch('/api/ai/test-provider-key', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-byok-provider': detected.provider,
+            'x-byok-model': testModel,
+            'x-byok-key': trimmed,
+          },
+          body: JSON.stringify({}),
+        });
+        const data = await readJsonResponse<{ ok?: boolean; error?: string }>(
+          resp,
+          'Could not verify this API key.'
+        );
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || 'Provider rejected this API key.');
+        }
+      } catch (err) {
+        setTestingApiKey(false);
+        setApiKeyNotice({
+          type: 'err',
+          text: err instanceof Error ? err.message : 'API key verification failed.',
+        });
+        return;
+      } finally {
+        setTestingApiKey(false);
+      }
+    }
+
+    const result = addCustomAiKey({ apiKey: trimmed, nickname: newApiKeyNickname });
+    if (!result.ok) {
+      setApiKeyNotice({ type: 'err', text: result.error });
+      return;
+    }
+    setCustomAiKeys(result.keys);
+    setNewApiKeyInput('');
+    setNewApiKeyNickname('');
+    setShowApiKeyPlain(false);
+    setApiKeyNotice({
+      type: 'ok',
+      text: `${runLiveTest ? 'Verified & saved' : 'Saved'} ${detected.label} key locally (${maskApiKey(trimmed)}). Models are now unlocked in the AI Assistant.`,
+    });
   };
 
-  const handleBrandingLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleRemoveCustomAiKey = (keyId: string) => {
+    const next = removeCustomAiKey(keyId);
+    setCustomAiKeys(next);
+    setApiKeyNotice({ type: 'ok', text: 'Removed custom API key from this browser.' });
+  };
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () =>
+    setSavedNotice(null);
+    try {
+      const compressed = await compressImageFileToBudget(file, {
+        maxDataUrlBytes: 165 * 1024,
+        maxDimension: 640,
+      });
+      setDraft((p) => ({ ...p, photoUrl: compressed.dataUrl }));
+    } catch (err) {
+      setSavedNotice(
+        err instanceof Error ? err.message : 'Unable to compress profile photo. Choose a PNG, JPG, or WebP under 8 MB.'
+      );
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleBrandingLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSavedNotice(null);
+    try {
+      const compressed = await compressImageFileToBudget(file, {
+        maxDataUrlBytes: 295 * 1024,
+        maxDimension: 1000,
+        preserveTransparency: true,
+      });
       setDraft((p) => ({
         ...p,
-        pdfBranding: { ...p.pdfBranding, defaultLogoUrl: String(reader.result || '') },
+        pdfBranding: { ...p.pdfBranding, defaultLogoUrl: compressed.dataUrl },
       }));
-    reader.readAsDataURL(file);
+    } catch (err) {
+      setSavedNotice(
+        err instanceof Error ? err.message : 'Unable to compress logo image. Choose a PNG, JPG, or WebP under 8 MB.'
+      );
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -2336,6 +2453,213 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Multi-Model BYOK — AI Providers & Custom API Keys (Local Browser Storage Only) */}
+      <div
+        data-testid="ai-providers-byok-card"
+        className="liquid-glass rounded-[28px] p-6 space-y-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-slate-900 dark:text-white">
+            <KeyRound className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <h2 className="text-base font-display font-bold">
+              AI Providers &amp; Custom API Keys
+            </h2>
+          </div>
+          <span className="px-3 py-1 rounded-full text-[11px] font-semibold bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/25">
+            Local Browser Only · Never Synced to Cloud
+          </span>
+        </div>
+
+        <p className="text-xs text-slate-600 dark:text-slate-300 max-w-3xl leading-relaxed">
+          Wings Gemini works out of the box with zero setup. Optionally add your own API key from{' '}
+          <strong className="text-slate-800 dark:text-slate-100">
+            Anthropic Claude, Google Gemini, OpenAI, Groq, or OpenRouter
+          </strong>{' '}
+          to unlock extra models in the AI Assistant &amp; Live Voice switcher. Keys stay strictly
+          in this browser&apos;s local storage and are sent only over HTTPS when you choose that model.
+        </p>
+
+        <div className="rounded-2xl p-4 bg-white/55 dark:bg-slate-900/45 border border-white/75 dark:border-sky-200/15 space-y-3">
+          <div className="grid md:grid-cols-12 gap-3 items-start">
+            <div className="md:col-span-7 space-y-1.5">
+              <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                Paste API Key (Auto-Detects Provider)
+              </label>
+              <div className="relative">
+                <input
+                  type={showApiKeyPlain ? 'text' : 'password'}
+                  value={newApiKeyInput}
+                  onChange={(e) => {
+                    setNewApiKeyInput(e.target.value);
+                    setApiKeyNotice(null);
+                  }}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="sk-ant-..., AIza..., sk-proj-..., gsk_..., or sk-or-..."
+                  data-testid="byok-api-key-input"
+                  className="liquid-input w-full pl-4 pr-10 py-2.5 rounded-2xl text-xs font-mono-num"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowApiKeyPlain((v) => !v)}
+                  aria-label={showApiKeyPlain ? 'Hide API key' : 'Show API key'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                >
+                  {showApiKeyPlain ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {newApiKeyInput.trim().length >= 4 && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  {detectedNewProvider ? (
+                    <>
+                      <span
+                        data-testid="byok-detected-provider-badge"
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
+                      >
+                        <CheckCircle2 className="w-3 h-3" />
+                        Detected: {detectedNewProvider.label}
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Unlocks: {detectedNewProvider.models.map((m) => m.label).join(', ')}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-[11px] text-amber-700 dark:text-amber-300">
+                      Waiting for recognized key prefix (sk-ant-, AIza, sk-, gsk_, sk-or-)…
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="md:col-span-5 space-y-1.5">
+              <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                Optional Nickname
+              </label>
+              <input
+                type="text"
+                value={newApiKeyNickname}
+                onChange={(e) => setNewApiKeyNickname(e.target.value)}
+                placeholder={
+                  detectedNewProvider ? `e.g. Work ${detectedNewProvider.shortLabel}` : 'e.g. Executive Key'
+                }
+                maxLength={40}
+                className="liquid-input w-full px-4 py-2.5 rounded-2xl text-xs"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              disabled={!detectedNewProvider || testingApiKey}
+              onClick={() => void handleSaveCustomAiKey(true)}
+              data-testid="byok-test-save-btn"
+              className="liquid-btn-primary px-4 py-2 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {testingApiKey ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ShieldCheck className="w-3.5 h-3.5" />
+              )}
+              <span>{testingApiKey ? 'Testing Connection…' : 'Test & Save Key'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={!detectedNewProvider || testingApiKey}
+              onClick={() => void handleSaveCustomAiKey(false)}
+              data-testid="byok-save-only-btn"
+              className="liquid-btn-ghost px-4 py-2 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Save Locally</span>
+            </button>
+          </div>
+
+          {apiKeyNotice && (
+            <p
+              className={`text-xs font-medium ${
+                apiKeyNotice.type === 'ok'
+                  ? 'text-emerald-700 dark:text-emerald-300'
+                  : 'text-rose-600 dark:text-rose-300'
+              }`}
+            >
+              {apiKeyNotice.text}
+            </p>
+          )}
+        </div>
+
+        {/* Saved Custom Keys List */}
+        {customAiKeys.length > 0 ? (
+          <div className="space-y-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Saved Keys in This Browser ({customAiKeys.length})
+            </p>
+            <div className="grid md:grid-cols-2 gap-2.5">
+              {customAiKeys.map((k) => {
+                const def = AI_PROVIDER_DEFINITIONS[k.provider];
+                const isRevealed = Boolean(revealedSavedKeyIds[k.id]);
+                return (
+                  <div
+                    key={k.id}
+                    data-testid={`byok-saved-key-${k.provider}`}
+                    className="rounded-2xl p-3.5 bg-white/65 dark:bg-slate-900/55 border border-slate-900/10 dark:border-white/10 flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/25">
+                          {def?.label || k.provider}
+                        </span>
+                        <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                          {k.nickname}
+                        </span>
+                      </div>
+                      <p className="text-[11px] font-mono-num text-slate-600 dark:text-slate-300 break-all">
+                        {isRevealed ? k.apiKey : maskApiKey(k.apiKey)}
+                      </p>
+                      <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                        Models: {def?.models.map((m) => m.label).join(' · ')}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRevealedSavedKeyIds((prev) => ({
+                            ...prev,
+                            [k.id]: !prev[k.id],
+                          }))
+                        }
+                        aria-label={isRevealed ? `Hide ${k.nickname} key` : `Show ${k.nickname} key`}
+                        title={isRevealed ? 'Hide key' : 'Show key'}
+                        className="p-2 rounded-full text-slate-500 hover:text-sky-600 hover:bg-sky-500/10 transition-colors cursor-pointer"
+                      >
+                        {isRevealed ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveCustomAiKey(k.id)}
+                        aria-label={`Remove ${k.nickname} key`}
+                        title="Remove key"
+                        className="p-2 rounded-full text-slate-500 hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            No custom keys added yet — the AI Assistant currently uses the built-in{' '}
+            <strong className="text-slate-700 dark:text-slate-200">Wings Gemini (Default)</strong>{' '}
+            engine.
+          </p>
+        )}
       </div>
 
       {/* Automated Encrypted Database Backup Utility */}

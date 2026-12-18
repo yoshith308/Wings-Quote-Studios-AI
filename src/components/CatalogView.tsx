@@ -20,6 +20,7 @@ import type { CatalogItem } from '../types';
 import { formatMoney } from '../utils/calculations';
 import { hasDuplicateActiveSku, parseCatalogCsv } from '../utils/crmRadar';
 import { generateUniqueSku, loadSkuFormatConfig } from '../utils/skuGenerator';
+import { compressImageFileToBudget } from '../utils/imageCompression';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import { MagneticGlassCard } from './MagneticGlassCard';
 import { LiquidSelect } from './LiquidSelect';
@@ -156,12 +157,23 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     setModalOpen(true);
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => setForm((p) => ({ ...p, imageDataUrl: String(reader.result || '') }));
-    reader.readAsDataURL(file);
+    setFormError(null);
+    try {
+      const result = await compressImageFileToBudget(file, {
+        maxDataUrlBytes: 295 * 1024,
+        maxDimension: 1000,
+      });
+      setForm((p) => ({ ...p, imageDataUrl: result.dataUrl }));
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Unable to process image. Choose a PNG, JPG, or WebP file under 8 MB.'
+      );
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const handleAiEnrichSpecs = async () => {

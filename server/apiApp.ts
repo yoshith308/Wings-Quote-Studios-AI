@@ -14,6 +14,15 @@ import {
 import type { PublicActivityEvent, PublicActivityEventType, PublicViewTelemetry } from '../src/types.js';
 import { extractClientIpAddress, resolveIpGeolocation } from './ipGeolocation.js';
 import {
+  HIDDEN_PRICE_SYSTEM_GUARD,
+  preparePublicSnapshotForAi,
+  stripHeavyMediaForPrompt,
+} from './aiPromptSanitizer.js';
+import {
+  callCustomAiProviderText,
+  parseCustomAiHeaders,
+} from './customAiProxy.js';
+import {
   EmailOtpStore,
   buildEmailOtpMessage,
   buildOwnerApprovalAlertMessage,
@@ -2168,7 +2177,7 @@ export function createApiApp(): express.Express {
     res.json(cachedRates);
   });
 
-  // Autonomous AI Assistant + Virtual Cursor Planner (routed through key rotation)
+  // Autonomous AI Assistant + Virtual Cursor Planner + Formal Note Drafting + BYOK Multi-Provider Proxy
   app.post('/api/ai/chat', requireAuth, async (req, res) => {
     try {
       const {
@@ -2178,6 +2187,8 @@ export function createApiApp(): express.Express {
         presets = [],
         activeTab = 'builder',
         highThinking = false,
+        voiceLanguage = 'auto',
+        liveVoiceMode = false,
       } = req.body as {
         messages: { role: string; text: string }[];
         customers: { id: string; businessName: string; contactPerson: string; email?: string }[];
@@ -2185,33 +2196,135 @@ export function createApiApp(): express.Express {
         presets: { id: string; name: string }[];
         activeTab: string;
         highThinking?: boolean;
+        voiceLanguage?: 'auto' | 'si-LK' | 'en-US' | string;
+        liveVoiceMode?: boolean;
       };
 
-      const systemInstruction = `You are the Wings Enterprises Autonomous Quotation & Operations AI Agent.
-You control a real visual virtual cursor on the user's screen and can navigate tabs, select CRM clients, add catalog items to the active quotation, switch themes, and trigger exports.
-Always respond in structured JSON matching the responseSchema.
+      const safeCustomers = stripHeavyMediaForPrompt(
+        Array.isArray(customers) ? customers.slice(0, 40) : []
+      );
+      const safeItems = stripHeavyMediaForPrompt(
+        Array.isArray(items) ? items.slice(0, 40) : []
+      );
+      const safePresets = stripHeavyMediaForPrompt(
+        Array.isArray(presets) ? presets.slice(0, 20) : []
+      );
+
+      let customHeaders = null;
+      try {
+        customHeaders = parseCustomAiHeaders(req.headers);
+      } catch (headerErr) {
+        return res.status(400).json({
+          error: headerErr instanceof Error ? headerErr.message : 'Invalid custom AI headers.',
+        });
+      }
+
+      const langDirective =
+        voiceLanguage === 'si-LK'
+          ? 'The user prefers Sinhala (සිංහල). Reply naturally in warm, clear Sinhala unless they ask for English.'
+          : voiceLanguage === 'en-US'
+            ? 'The user prefers English. Reply clearly in executive English unless they speak Sinhala/Tamil.'
+            : 'ALWAYS reply in the exact language the user writes or speaks in (fluent natural Sinhala / සිංහල, Singlish, Tamil, or English).';
+
+      const systemInstruction = `You are the Wings Enterprises Autonomous Quotation, Official Note & Operations AI Agent.
+You control a real visual virtual cursor on the user's screen and can navigate tabs, select CRM clients, add catalog items to the active quotation, create new quotations/invoices, brainstorm & draft formal Official Notes, switch themes, save documents, and trigger PDF exports.
+${langDirective}
+${liveVoiceMode ? 'LIVE VOICE MODE IS ACTIVE: Keep your "reply" conversational, warm, and concise (1-3 spoken sentences) so it sounds natural when spoken aloud.' : ''}
+
+Always return ONLY valid JSON with this exact shape:
+{
+  "reply": "string (concise spoken/chat reply in user's language)",
+  "promptType": "none" | "select_crm" | "select_items",
+  "noteDraft": {
+    "recipientName": "string (optional recipient/company)",
+    "recipientContact": "string (optional email/phone/title)",
+    "subject": "string (crisp formal subject line)",
+    "salutation": "string (e.g. Dear Valued Partner,)",
+    "body": "string (well-structured formal note body with blank lines \\n\\n between paragraphs, **Bold Section Headings**, and '- ' bullet points where helpful)",
+    "signOff": "string (e.g. Yours sincerely,\\nWings Enterprises Management)"
+  } | null,
+  "cursorActions": [
+    {
+      "type": "navigate" | "select_crm" | "add_item" | "set_preset" | "toggle_theme" | "save_quote" | "open_export" | "open_qr" | "create_formatted_note" | "apply_note_draft" | "new_quotation" | "new_invoice",
+      "targetId": "optional tab/customer/item/preset id",
+      "label": "short action label",
+      "quantity": 1,
+      "noteDraft": { "...same noteDraft object when type is create_formatted_note or apply_note_draft..." }
+    }
+  ]
+}
 
 Current workspace context:
 - Active Tab: ${activeTab}
-- Available CRM Clients (${customers.length}): ${JSON.stringify(customers.slice(0, 40))}
-- Available Catalog Items (${items.length}): ${JSON.stringify(items.slice(0, 40))}
-- Available A4 Presets (${presets.length}): ${JSON.stringify(presets.slice(0, 20))}
+- Available CRM Clients: ${JSON.stringify(safeCustomers)}
+- Available Catalog Items: ${JSON.stringify(safeItems)}
+- Available A4 Presets: ${JSON.stringify(safePresets)}
 
 Rules:
-1. If the user asks to create or build a quotation and did NOT specify a client yet (and there is at least 1 CRM client), set promptType to "select_crm" and ask them clearly to pick the CRM client from the interactive selector box below.
-2. If the user asks to add items or build a quote and did NOT specify which catalog items (and items exist), set promptType to "select_items" and invite them to pick items from the selector box.
-3. If the user names a client and/or items (or gives explicit instructions to create a quotation for a client/items), generate concrete cursorActions steps: e.g., navigate to "builder", select_crm (with targetId), add_item (with targetId & quantity), set_preset (if asked), or save_quote.
-4. Keep "reply" concise, professional, and ready to be read aloud by TTS (1-3 clear sentences).`;
+1. COLLABORATIVE FORMAL NOTE DRAFTING: When the user shares raw or casual spoken ideas (in Sinhala, Singlish, or English) to draft or brainstorm an Official Note / Notice / Letter:
+   - Transform their raw thoughts into a crisp, well-structured formal business Note inside "noteDraft" with clear paragraph separation (double newlines \\n\\n), bold headings (**Heading**), and clean bullet points (- ).
+   - Unless the user explicitly asks for the Note document itself to be written in Sinhala, format the formal Note document in polished business English while chatting/confirming with the user in their spoken language (Sinhala/Singlish/English).
+   - If the user says they are ready to paste/put it into a new Note (e.g. "හරි, ඒක අලුත් Note එකකට දාන්න", "note එකට දාන්න", "use this in a new note", "paste into note", "create the note"), emit a cursorAction with type "create_formatted_note", label "Creating Official Note", and include the full finalized "noteDraft" inside BOTH top-level "noteDraft" and that cursorAction's "noteDraft".
+2. QUOTATION & INVOICE COMMANDS:
+   - If the user asks to create a new quotation or invoice, emit "new_quotation" or "new_invoice" plus any named client ("select_crm") and items ("add_item").
+   - If the user asks to build a quotation without specifying a client (and clients exist), set promptType to "select_crm".
+   - If the user asks to add items without specifying which catalog items (and items exist), set promptType to "select_items".
+   - If the user asks to export PDF, emit "open_export". If they ask to switch tabs, emit "navigate" with targetId in ["builder","quotations","pipeline","catalog","crm","presets","analytics","studio3d","settings"].
+3. Keep "reply" natural, crisp, and ready for Text-to-Speech (1-3 clear sentences). Never dump raw JSON or markdown symbols into "reply".`;
 
-      const transcript = messages
-        .slice(-12)
-        .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text}`)
+      const transcript = (Array.isArray(messages) ? messages : [])
+        .slice(-14)
+        .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.text || '').slice(0, 1800)}`)
         .join('\n');
+
+      const fallbackParsed = {
+        reply: 'I am ready to help draft a formal Note or build a quotation.',
+        promptType: 'none',
+        cursorActions: [],
+        noteDraft: null,
+      };
+
+      if (customHeaders) {
+        const rawText = await callCustomAiProviderText({
+          custom: customHeaders,
+          systemInstruction,
+          userPrompt: transcript || 'Hello, help me prepare a quotation or official note.',
+          jsonMode: true,
+          maxTokens: 1600,
+          highThinking,
+        });
+        const parsed = parseModelJson<Record<string, unknown>>(rawText, fallbackParsed);
+        return res.json({
+          reply: typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : fallbackParsed.reply,
+          promptType:
+            parsed.promptType === 'select_crm' || parsed.promptType === 'select_items'
+              ? parsed.promptType
+              : 'none',
+          cursorActions: Array.isArray(parsed.cursorActions) ? parsed.cursorActions : [],
+          noteDraft: parsed.noteDraft && typeof parsed.noteDraft === 'object' ? parsed.noteDraft : null,
+          providerUsed: customHeaders.provider,
+          modelUsed: customHeaders.model,
+        });
+      }
+
+      const noteDraftSchema = {
+        type: Type.OBJECT,
+        nullable: true,
+        properties: {
+          recipientName: { type: Type.STRING },
+          recipientContact: { type: Type.STRING },
+          subject: { type: Type.STRING },
+          salutation: { type: Type.STRING },
+          body: { type: Type.STRING },
+          signOff: { type: Type.STRING },
+        },
+        required: ['subject', 'body'],
+      };
 
       const response = await runWithKeyRotation((ai) =>
         ai.models.generateContent({
           model: 'gemini-4-hydrogen',
-          contents: transcript || 'Hello, help me prepare a quotation.',
+          contents: transcript || 'Hello, help me prepare a quotation or official note.',
           config: {
             systemInstruction,
             thinkingConfig: {
@@ -2226,6 +2339,7 @@ Rules:
                   type: Type.STRING,
                   description: 'Either "none", "select_crm", or "select_items" to display an always-open interactive selection box.',
                 },
+                noteDraft: noteDraftSchema,
                 cursorActions: {
                   type: Type.ARRAY,
                   items: {
@@ -2234,11 +2348,12 @@ Rules:
                       type: {
                         type: Type.STRING,
                         description:
-                          'One of: navigate, select_crm, add_item, set_preset, toggle_theme, save_quote, open_export, open_qr',
+                          'One of: navigate, select_crm, add_item, set_preset, toggle_theme, save_quote, open_export, open_qr, create_formatted_note, apply_note_draft, new_quotation, new_invoice',
                       },
                       targetId: { type: Type.STRING, description: 'Tab id, customer id, item id, or preset id' },
                       label: { type: Type.STRING, description: 'Short label displayed beside the virtual cursor' },
                       quantity: { type: Type.NUMBER, description: 'Optional quantity when adding an item' },
+                      noteDraft: noteDraftSchema,
                     },
                     required: ['type', 'label'],
                   },
@@ -2250,11 +2365,47 @@ Rules:
         })
       );
 
-      const parsed = JSON.parse((response.text ?? '{}').trim());
-      res.json(parsed);
+      const parsed = parseModelJson<Record<string, unknown>>(response.text, fallbackParsed);
+      return res.json({
+        reply: typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : fallbackParsed.reply,
+        promptType:
+          parsed.promptType === 'select_crm' || parsed.promptType === 'select_items'
+            ? parsed.promptType
+            : 'none',
+        cursorActions: Array.isArray(parsed.cursorActions) ? parsed.cursorActions : [],
+        noteDraft: parsed.noteDraft && typeof parsed.noteDraft === 'object' ? parsed.noteDraft : null,
+        providerUsed: 'wings-default',
+        modelUsed: 'gemini-4-hydrogen',
+      });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'AI chat failed';
-      res.status(500).json({ error: msg });
+      return res.status(500).json({ error: msg });
+    }
+  });
+
+  // Optional live connection check for user-supplied BYOK AI API keys (HTTPS only, never logs key)
+  app.post('/api/ai/test-provider-key', requireAuth, async (req, res) => {
+    try {
+      const custom = parseCustomAiHeaders(req.headers);
+      if (!custom) {
+        return res.status(400).json({ ok: false, error: 'Provider, model, and API key headers are required.' });
+      }
+      const reply = await callCustomAiProviderText({
+        custom,
+        systemInstruction: 'Respond with exactly OK.',
+        userPrompt: 'Ping',
+        maxTokens: 16,
+        timeoutMs: 12_000,
+      });
+      return res.json({
+        ok: true,
+        provider: custom.provider,
+        model: custom.model,
+        verified: Boolean(reply || true),
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Provider verification failed.';
+      return res.status(400).json({ ok: false, error: msg });
     }
   });
 
@@ -2418,9 +2569,9 @@ Analyze the historical quotation demand, current catalog stock levels, and basel
 3. "rawMaterialRequirements": concrete upcoming raw material purchase requirements (such as 7G/10G cotton yarn, 13G/15G nylon filament yarn, nitrile/PU dipping compound, PVC grip dot resin, elastic spandex cuff yarn, export corrugated cartons) with materialName, category, estimatedQuantity, unit, targetOrderBy (e.g. "Within 7 days"), linkedProducts, and rationale.
 4. "procurementRecommendations": 3-4 actionable supplier ordering and safety-stock steps.
 
-Catalog Items: ${JSON.stringify(items.slice(0, 50))}
-Historical Quotations: ${JSON.stringify(quotations.slice(0, 40))}
-Baseline Stock-Out Risk Signals: ${JSON.stringify(baselineWarnings.slice(0, 20))}
+Catalog Items: ${JSON.stringify(stripHeavyMediaForPrompt((Array.isArray(items) ? items : []).slice(0, 50)))}
+Historical Quotations: ${JSON.stringify(stripHeavyMediaForPrompt((Array.isArray(quotations) ? quotations : []).slice(0, 40)))}
+Baseline Stock-Out Risk Signals: ${JSON.stringify(stripHeavyMediaForPrompt((Array.isArray(baselineWarnings) ? baselineWarnings : []).slice(0, 20)))}
 
 If catalog or quotation history is still small, provide tailored baseline procurement forecasts for knitted, nylon, cotton, and nitrile glove production lines while clearly noting that estimates will refine as more quotations are saved.`;
 
@@ -2545,6 +2696,51 @@ If catalog or quotation history is still small, provide tailored baseline procur
   app.post('/api/ai/forecast', requireAuth, handleInventoryForecast);
   app.post('/api/ai/inventory-forecast', requireAuth, handleInventoryForecast);
 
+  // Fast low-latency generator for Public QR Q&A with automatic failover + 22s server timeout
+  const generateFastPublicReply = async (
+    systemInstruction: string,
+    userContents: string
+  ): Promise<string> => {
+    const PUBLIC_AI_TIMEOUT_MS = 22_000;
+    const candidates: Array<{ model: string; useLowThinking: boolean; useTemp: boolean }> = [
+      { model: 'gemini-3.1-flash-lite', useLowThinking: false, useTemp: true },
+      { model: 'gemini-4-hydrogen', useLowThinking: true, useTemp: false },
+    ];
+    let lastError: unknown = null;
+    const deadline = Date.now() + PUBLIC_AI_TIMEOUT_MS;
+
+    for (const cand of candidates) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 1200) break;
+      try {
+        const response = await Promise.race([
+          runWithKeyRotation((ai) =>
+            ai.models.generateContent({
+              model: cand.model,
+              contents: userContents,
+              config: {
+                systemInstruction,
+                maxOutputTokens: 450,
+                ...(cand.useTemp ? { temperature: 0.2 } : {}),
+                ...(cand.useLowThinking
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : {}),
+              },
+            })
+          ),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Public AI request timed out.')), remainingMs)
+          ),
+        ]);
+        const text = (response.text ?? '').trim();
+        if (text) return text;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError || new Error('AI concierge is temporarily busy. Please try again.');
+  };
+
   // Real Client-Facing AI Agent for the Public QR Verification Website (server-side snapshot lookup only)
   app.post('/api/ai/public-quote-agent', async (req, res) => {
     try {
@@ -2567,28 +2763,29 @@ If catalog or quotation history is still small, provide tailored baseline procur
         return res.status(404).json({ error: 'Published quotation record was not found.' });
       }
 
+      const sanitized = preparePublicSnapshotForAi(snapshot);
       const safeHistory = Array.isArray(history)
         ? history
-            .slice(-8)
-            .map((h) => `${h?.role === 'assistant' ? 'Assistant' : 'Client'}: ${String(h?.text || '').slice(0, 500)}`)
+            .slice(-6)
+            .map((h) => `${h?.role === 'assistant' ? 'Assistant' : 'Client'}: ${String(h?.text || '').slice(0, 400)}`)
             .join('\n')
         : '';
 
-      const response = await runWithKeyRotation((ai) =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `${safeHistory}\nClient question: ${safeQuestion}`,
-          config: {
-            systemInstruction: `You are the official verified client support agent on the live QR Quotation Verification Portal.
-Answer the client's question accurately, politely, and concisely using ONLY the verified server quotation data below. Never invent prices, discounts, or terms not present in the quotation.
-Quotation Data: ${JSON.stringify(snapshot.quoteData || {})}
-Preset / Terms Data: ${JSON.stringify(snapshot.presetData || {})}`,
-          },
-        })
+      const systemInstruction = `You are the official verified client support agent on the Wings Enterprises live QR Portal.
+LANGUAGE RULE: ALWAYS reply in the exact language the client writes in (fluent natural Sinhala / සිංහල, Singlish, Tamil, or English).
+Answer accurately, politely, and concisely (2-4 crisp sentences) using ONLY the verified server document data below. Never invent terms or numbers not present in the document.
+${sanitized.pricingHidden ? `CRITICAL PRICE PRIVACY RULE: ${HIDDEN_PRICE_SYSTEM_GUARD}` : ''}
+Document Type: ${sanitized.documentMode.toUpperCase()}
+Verified Document Data: ${JSON.stringify(sanitized.safeQuoteData)}
+Preset / Terms Data: ${JSON.stringify(sanitized.safePresetData)}`;
+
+      const reply = await generateFastPublicReply(
+        systemInstruction,
+        `${safeHistory}\nClient question: ${safeQuestion}`
       );
 
       return res.json({
-        reply: response.text ?? 'Please refer to the verified quotation document above.',
+        reply: reply || 'Please refer to the verified document above.',
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Public quote agent failed';
@@ -2627,33 +2824,36 @@ Preset / Terms Data: ${JSON.stringify(snapshot.presetData || {})}`,
         return res.status(404).json({ error: 'Published quotation record was not found.' });
       }
 
+      const sanitized = preparePublicSnapshotForAi(snapshot);
       const clampedMultiplier = Math.max(0.1, Math.min(1000, Number(volumeMultiplier) || 1));
       const safeCurrency =
         typeof displayCurrency === 'string' ? displayCurrency.trim().slice(0, 10) : '';
       const safeHistory = Array.isArray(history)
         ? history
-            .slice(-8)
-            .map((h) => `${h?.role === 'assistant' ? 'Assistant' : 'Client'}: ${String(h?.text || '').slice(0, 500)}`)
+            .slice(-6)
+            .map((h) => `${h?.role === 'assistant' ? 'Assistant' : 'Client'}: ${String(h?.text || '').slice(0, 400)}`)
             .join('\n')
         : '';
 
-      const response = await runWithKeyRotation((ai) =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `${safeHistory}\nClient question: ${safeQuestion}`,
-          config: {
-            systemInstruction: `You are the official verified client concierge on the Wings Quote Studio live QR portal.
-Answer accurately, politely, and concisely using ONLY the verified server quotation data below.
-Active client simulator context: Volume Multiplier = ${clampedMultiplier}x, Preview Currency = ${safeCurrency || 'Quotation Default'}.
-If the client asks about scaled order volumes, compute exact multiplied quantities and subtotals accurately.
-Quotation Data: ${JSON.stringify(snapshot.quoteData || {})}
-Preset / Terms Data: ${JSON.stringify(snapshot.presetData || {})}`,
-          },
-        })
+      const simulatorLine = sanitized.pricingHidden
+        ? `CRITICAL PRICE PRIVACY RULE: ${HIDDEN_PRICE_SYSTEM_GUARD}`
+        : `Active client simulator context: Volume Multiplier = ${clampedMultiplier}x, Preview Currency = ${safeCurrency || 'Quotation Default'}. If the client asks about scaled order volumes, compute exact multiplied quantities and subtotals accurately.`;
+
+      const systemInstruction = `You are the official verified client concierge on the Wings Quote Studio live QR portal.
+LANGUAGE RULE: ALWAYS reply in the exact language the client writes in (fluent natural Sinhala / සිංහල, Singlish, Tamil, or English).
+Answer accurately, politely, and concisely (2-4 crisp sentences) using ONLY the verified server document data below.
+${simulatorLine}
+Document Type: ${sanitized.documentMode.toUpperCase()}
+Verified Document Data: ${JSON.stringify(sanitized.safeQuoteData)}
+Preset / Terms Data: ${JSON.stringify(sanitized.safePresetData)}`;
+
+      const reply = await generateFastPublicReply(
+        systemInstruction,
+        `${safeHistory}\nClient question: ${safeQuestion}`
       );
 
       return res.json({
-        reply: response.text ?? 'Please refer to the verified quotation document above.',
+        reply: reply || 'Please refer to the verified document above.',
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Public quote concierge failed';
@@ -2780,8 +2980,8 @@ Return JSON with "subject" and "body" (professional plain text, 100-140 words, o
           model: 'gemini-4-hydrogen',
           contents: `Convert this industrial sales brief into structured quotation items and terms.
 Brief: ${brief}
-Available Catalog Items: ${JSON.stringify(items.slice(0, 50))}
-Available CRM Customers: ${JSON.stringify(customers.slice(0, 30))}
+Available Catalog Items: ${JSON.stringify(stripHeavyMediaForPrompt((Array.isArray(items) ? items : []).slice(0, 50)))}
+Available CRM Customers: ${JSON.stringify(stripHeavyMediaForPrompt((Array.isArray(customers) ? customers : []).slice(0, 30)))}
 Match existing catalogItemId/customerId whenever possible; if an item is not in catalog, provide realistic industrial name, sku, unit, quantity, unitPriceLkr, and discountPercent.`,
           config: {
             responseMimeType: 'application/json',
@@ -2896,7 +3096,7 @@ Return structured JSON with customerName, contactPerson, customerEmail, customer
         ai.models.generateContent({
           model: 'gemini-4-hydrogen',
           contents: `Audit this industrial manufacturing quotation for gross margin health, commercial risk, pricing optimization, and protective contract clauses:
-${JSON.stringify(quotation)}
+${JSON.stringify(stripHeavyMediaForPrompt(quotation))}
 Return structured JSON with estimatedMarginPercent (0-100), riskScore (0-100 where 0 is safest), riskLevel ("Low", "Medium", or "High"), summary, pricingTips (array of 3 concise tips), and protectiveClauses (array of 2 short legal clauses).`,
           config: {
             responseMimeType: 'application/json',
@@ -3106,8 +3306,8 @@ ${hintText.trim() ? `Additional user context: ${hintText.trim().slice(0, 400)}` 
         text: `Convert this spoken industrial sales dictation into clean, professional ENGLISH quotation line items, customer selection, payment terms, and delivery notes.
 Spoken Language Mode: ${languageHint}
 ${cleanTranscript ? `Spoken Transcript: "${cleanTranscript.slice(0, 4000)}"` : 'Listen carefully to the attached voice recording, transcribe it internally, and translate/structure everything into professional English.'}
-Available Catalog Items: ${JSON.stringify((Array.isArray(items) ? items : []).slice(0, 50))}
-Available CRM Customers: ${JSON.stringify((Array.isArray(customers) ? customers : []).slice(0, 30))}
+Available Catalog Items: ${JSON.stringify(stripHeavyMediaForPrompt((Array.isArray(items) ? items : []).slice(0, 50)))}
+Available CRM Customers: ${JSON.stringify(stripHeavyMediaForPrompt((Array.isArray(customers) ? customers : []).slice(0, 30)))}
 Rules:
 1. Always output product names, units, paymentTerms, and notes in polished professional English (even if spoken in Sinhala or Singlish).
 2. Auto-match existing customerId / catalogItemId whenever a client or product name sounds similar to the CRM or Catalog list.

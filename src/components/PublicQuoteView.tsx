@@ -577,10 +577,49 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     setAsking(true);
     trackPublicActivity('ai_question_asked', q.slice(0, 96));
 
+    const mergedCfg = {
+      ...(snapshot.presetData?.config || {}),
+      ...(simulatedQuote.payload.presetOverrides || {}),
+    };
+    const isDocInvoice =
+      routeKind === 'invoice' ||
+      simulatedQuote.payload.documentMode === 'invoice' ||
+      mergedCfg.documentMode === 'invoice';
+    const isDocNote =
+      !isDocInvoice &&
+      (routeKind === 'notice' ||
+        simulatedQuote.payload.documentMode === 'note' ||
+        mergedCfg.documentMode === 'note');
+    const isDeliveryNoteDoc =
+      simulatedQuote.payload.documentSubtype === 'delivery_note' ||
+      String(simulatedQuote.payload.title || '').toUpperCase().includes('DELIVERY NOTE');
+    const pricingHiddenOnDoc =
+      isDeliveryNoteDoc ||
+      mergedCfg.showItemUnitPrice === false ||
+      mergedCfg.showItemLineTotal === false ||
+      (isDocNote && mergedCfg.showItemUnitPrice !== true);
+
+    const buildSafeFallback = (timedOut: boolean) => {
+      if (isDocNote) {
+        const subj = simulatedQuote.payload.noteSubject?.trim();
+        return timedOut
+          ? `The assistant took too long to respond. Please review Official Note #${simulatedQuote.quoteNumber}${subj ? ` ("${subj}")` : ''} above or contact ${simulatedQuote.payload.companyName || 'Wings Enterprises'} directly.`
+          : `Please refer to Official Note #${simulatedQuote.quoteNumber}${subj ? ` — ${subj}` : ''} above, or reach out to ${simulatedQuote.payload.companyName || 'Wings Enterprises'} for clarification.`;
+      }
+      if (pricingHiddenOnDoc) {
+        return `Please refer to verified document #${simulatedQuote.quoteNumber} above (${simulatedQuote.payload.lineItems.length} item(s)). Pricing is not displayed on this document — please contact ${simulatedQuote.payload.companyName || 'Wings Enterprises'} directly for commercial details.`;
+      }
+      return `Instant summary (${volumeMultiplier}× volume): Net Total is ${formatMoney(simulatedQuote.grandTotal, previewCurrency)} across ${simulatedQuote.payload.lineItems.length} line item(s), valid until ${simulatedQuote.payload.validUntil}.`;
+    };
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 25_000);
+
     try {
       const resp = await fetch('/api/ai/public-quote-qa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           shareId: snapshot.shareId,
           question: q,
@@ -598,22 +637,21 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
         {
           id: `a_${Date.now()}`,
           role: 'assistant',
-          text:
-            data.reply ||
-            data.error ||
-            `At ${volumeMultiplier}× volume (${previewCurrency}), the simulated net total is ${formatMoney(simulatedQuote.grandTotal, previewCurrency)}.`,
+          text: data.reply || data.error || buildSafeFallback(false),
         },
       ]);
-    } catch {
+    } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
       setMessages((prev) => [
         ...prev,
         {
           id: `a_${Date.now()}`,
           role: 'assistant',
-          text: `Instant math summary (${volumeMultiplier}× volume): Net Total is ${formatMoney(simulatedQuote.grandTotal, previewCurrency)} across ${simulatedQuote.payload.lineItems.length} line item(s), valid until ${simulatedQuote.payload.validUntil}.`,
+          text: buildSafeFallback(isAbort),
         },
       ]);
     } finally {
+      window.clearTimeout(timeoutId);
       setAsking(false);
     }
   };

@@ -671,6 +671,15 @@ export interface ExportOptions {
   };
 }
 
+export interface NoteDraftPayload {
+  recipientName?: string;
+  recipientContact?: string;
+  subject: string;
+  salutation?: string;
+  body: string;
+  signOff?: string;
+}
+
 export interface CursorAction {
   type:
     | 'navigate'
@@ -680,8 +689,13 @@ export interface CursorAction {
     | 'toggle_theme'
     | 'save_quote'
     | 'open_export'
-    | 'open_qr';
+    | 'open_qr'
+    | 'create_formatted_note'
+    | 'apply_note_draft'
+    | 'new_quotation'
+    | 'new_invoice';
   targetId?: string;
   label: string;
   quantity?: number;
+  noteDraft?: NoteDraftPayload;
 }

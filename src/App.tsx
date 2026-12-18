@@ -2842,6 +2842,82 @@ function WingsAppContent() {
           setActiveTab('builder');
           setBuilderModalTrigger('qr');
           break;
+        case 'new_quotation':
+          handleNewQuotation('quotation');
+          notify('Created a new Quotation in the Builder.');
+          break;
+        case 'new_invoice':
+          handleNewQuotation('invoice');
+          notify('Created a new Invoice in the Builder.');
+          break;
+        case 'create_formatted_note':
+        case 'apply_note_draft': {
+          const draft = action.noteDraft;
+          const freshNote = createFreshQuotation(
+            ownerId,
+            profile,
+            presets,
+            quotations,
+            ratesFromLkr,
+            'note'
+          );
+          const recipientQuery = (draft?.recipientName || '').trim();
+          const matchedCustomer = recipientQuery
+            ? customers.find(
+                (c) =>
+                  c.businessName.toLowerCase() === recipientQuery.toLowerCase() ||
+                  c.businessName.toLowerCase().includes(recipientQuery.toLowerCase()) ||
+                  (c.contactPerson &&
+                    c.contactPerson.toLowerCase().includes(recipientQuery.toLowerCase()))
+              )
+            : undefined;
+          const nowIso = new Date().toISOString();
+          const populatedNote: Quotation = {
+            ...freshNote,
+            customerId: matchedCustomer?.id || freshNote.customerId,
+            payload: {
+              ...freshNote.payload,
+              documentMode: 'note',
+              customerName:
+                matchedCustomer?.businessName || recipientQuery || freshNote.payload.customerName,
+              customerContact:
+                draft?.recipientContact?.trim() ||
+                matchedCustomer?.contactPerson ||
+                freshNote.payload.customerContact,
+              customerEmail: matchedCustomer?.email || freshNote.payload.customerEmail,
+              customerPhone: matchedCustomer?.phone || freshNote.payload.customerPhone,
+              customerAddress: matchedCustomer?.address || freshNote.payload.customerAddress,
+              customerTaxNumber: matchedCustomer?.taxNumber || freshNote.payload.customerTaxNumber,
+              noteSubject: draft?.subject?.trim() || freshNote.payload.noteSubject,
+              noteSalutation: draft?.salutation?.trim() || freshNote.payload.noteSalutation,
+              noteBody: draft?.body?.trim() || freshNote.payload.noteBody,
+              noteSignOff: draft?.signOff?.trim() || freshNote.payload.noteSignOff,
+              auditLog: [
+                ...freshNote.payload.auditLog,
+                {
+                  id: createSafeId('aud'),
+                  timestamp: nowIso,
+                  actor: 'Wings AI Agent',
+                  action: 'AI Note Draft Applied',
+                  detail: draft?.subject?.trim()
+                    ? `Populated formal Official Note: ${draft.subject.trim()}`
+                    : 'Populated formal Official Note from AI voice/chat draft',
+                },
+              ],
+            },
+            updatedAt: nowIso,
+          };
+          runLiquidMorph(() => {
+            setActiveQuotation(populatedNote);
+            setActiveTab('builder');
+          });
+          notify(
+            draft?.subject?.trim()
+              ? `Created Official Note: "${draft.subject.trim()}"`
+              : 'Created a new formatted Official Note in the Builder.'
+          );
+          break;
+        }
         default:
           break;
       }
@@ -2851,10 +2927,15 @@ function WingsAppContent() {
       customers,
       handleAddItemToQuotation,
       handleAutoFillCustomer,
+      handleNewQuotation,
       handleSaveQuotation,
       items,
       notify,
+      ownerId,
       presets,
+      profile,
+      quotations,
+      ratesFromLkr,
     ]
   );
 
