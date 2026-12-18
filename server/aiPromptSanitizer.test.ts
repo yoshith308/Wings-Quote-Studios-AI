@@ -15,6 +15,7 @@ import {
 } from './aiPromptSanitizer.ts';
 import { EndSensitivity, StartSensitivity } from '@google/genai';
 import { parseCustomAiHeaders, normalizeAlternatingTurns } from './customAiProxy.ts';
+import { issueLiveVoiceTicket, consumeLiveVoiceTicket } from './apiApp.ts';
 
 describe('stripHeavyMediaForPrompt', () => {
   it('strips base64 images, audio, SVGs, standalone >500-char base64 blobs, and long media keys while preserving business text', () => {
@@ -403,5 +404,29 @@ describe('Patient Live Voice VAD, Sinhala (si-LK) TTS & Verbatim Transcription H
     assert.equal(promptSi.includes('සිංහල'), true);
     assert.equal(promptSi.includes('VERBATIM'), true);
     assert.equal(promptSi.includes('Do NOT summarize'), true);
+  });
+
+  it('issues single-use server Live voice session tickets and rejects replay or unknown tickets', () => {
+    const ticket = issueLiveVoiceTicket({
+      mode: 'public',
+      systemInstruction: 'Allowlisted public prompt',
+      voiceName: 'Kore',
+      language: 'si-LK',
+    });
+    assert.equal(ticket.startsWith('wlive_'), true);
+    assert.equal(ticket.length > 30, true);
+
+    const consumed = consumeLiveVoiceTicket(ticket);
+    assert.ok(consumed);
+    assert.equal(consumed.mode, 'public');
+    assert.equal(consumed.voiceName, 'Kore');
+    assert.equal(consumed.language, 'si-LK');
+    assert.equal(consumed.systemInstruction, 'Allowlisted public prompt');
+
+    // Replay must fail (single-use)
+    assert.equal(consumeLiveVoiceTicket(ticket), null);
+    // Unknown or blank ticket must fail
+    assert.equal(consumeLiveVoiceTicket('wlive_invalid'), null);
+    assert.equal(consumeLiveVoiceTicket(''), null);
   });
 });

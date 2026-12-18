@@ -5,7 +5,7 @@ import nodemailer from 'nodemailer';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Modality, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, Modality, ThinkingLevel, Type, type LiveServerMessage } from '@google/genai';
 import { sanitizeSvgMarkup } from '../src/utils/svgSanitizer.js';
 import {
   parseUserAgentSummary,
@@ -143,6 +143,136 @@ export async function runWithAudioKeyRotation<T>(
     }
   }
   throw lastError || new Error('Audio AI request failed across all configured API keys.');
+}
+
+// =========================================================================
+// Single-Use Server-Side Gemini 4 Live Voice Session Ticket Store
+// Authorizes the same-origin /api/live WebSocket bridge without ever exposing
+// GEMINI_API_KEY to the browser or relying on iframe-proxied browser sockets.
+// =========================================================================
+export interface LiveVoiceTicketPayload {
+  mode: 'workspace' | 'public';
+  systemInstruction: string;
+  voiceName: string;
+  language: string;
+  customApiKey?: string;
+  expiresAt: number;
+}
+
+const LIVE_TICKET_TTL_MS = 2 * 60 * 1000;
+const MAX_LIVE_TICKETS = 256;
+const liveVoiceTicketStore = new Map<string, LiveVoiceTicketPayload>();
+
+export function issueLiveVoiceTicket(
+  payload: Omit<LiveVoiceTicketPayload, 'expiresAt'>,
+  ttlMs: number = LIVE_TICKET_TTL_MS
+): string {
+  const now = Date.now();
+  for (const [key, entry] of liveVoiceTicketStore.entries()) {
+    if (entry.expiresAt <= now) {
+      liveVoiceTicketStore.delete(key);
+    }
+  }
+  while (liveVoiceTicketStore.size >= MAX_LIVE_TICKETS) {
+    const oldestKey = liveVoiceTicketStore.keys().next().value;
+    if (!oldestKey) break;
+    liveVoiceTicketStore.delete(oldestKey);
+  }
+  const ticket = `wlive_${crypto.randomBytes(24).toString('hex')}`;
+  liveVoiceTicketStore.set(ticket, {
+    ...payload,
+    expiresAt: now + Math.max(1000, ttlMs),
+  });
+  return ticket;
+}
+
+export function consumeLiveVoiceTicket(ticket: string): LiveVoiceTicketPayload | null {
+  const clean = String(ticket || '').trim();
+  if (!clean) return null;
+  const entry = liveVoiceTicketStore.get(clean);
+  if (!entry) return null;
+  liveVoiceTicketStore.delete(clean);
+  if (entry.expiresAt <= Date.now()) return null;
+  return entry;
+}
+
+export async function openGemini4LiveSession(params: {
+  customApiKey?: string;
+  systemInstruction: string;
+  voiceName?: string;
+  language?: string;
+  callbacks: {
+    onopen?: () => void;
+    onmessage: (message: LiveServerMessage) => void;
+    onerror?: (err: ErrorEvent) => void;
+    onclose?: (ev: CloseEvent) => void;
+  };
+}): Promise<Awaited<ReturnType<GoogleGenAI['live']['connect']>>> {
+  const {
+    customApiKey,
+    systemInstruction,
+    voiceName = 'Zephyr',
+    language = 'auto',
+    callbacks,
+  } = params;
+
+  const connectWithKey = async (apiKey: string) => {
+    const liveAi = getAudioAiClient(apiKey);
+    return await liveAi.live.connect({
+      model: 'gemini-4-live',
+      config: {
+        responseModalities: [Modality.AUDIO],
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        realtimeInputConfig: buildGeminiLiveVadConfig(),
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        speechConfig: {
+          ...(language === 'si-LK' ? { languageCode: 'si-LK' } : {}),
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName },
+          },
+        },
+        systemInstruction,
+      },
+      callbacks,
+    });
+  };
+
+  if (customApiKey) {
+    return await connectWithKey(customApiKey);
+  }
+
+  const pool = getApiKeyPool();
+  if (pool.length === 0) {
+    throw new Error('GEMINI_API_KEY is not configured on the server.');
+  }
+
+  let lastError: unknown = null;
+  const maxAttempts = Math.max(pool.length, 2);
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const keyIdx = (activeKeyIndex + attempt) % pool.length;
+    try {
+      const session = await connectWithKey(pool[keyIdx]);
+      activeKeyIndex = keyIdx;
+      return session;
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isRotatable =
+        msg.includes('429') ||
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('503') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('quota') ||
+        msg.includes('high demand');
+      if (!isRotatable) throw err;
+      activeKeyIndex = (keyIdx + 1) % pool.length;
+      if (attempt < maxAttempts - 1) {
+        await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError || new Error('Unable to connect to Gemini 4 Live voice session.');
 }
 
 function parseModelJson<T>(rawText: string | undefined, fallback: T): T {
@@ -3904,9 +4034,10 @@ Return JSON with:
   });
 
   // =========================================================================
-  // Gemini 4 Live API Ephemeral Token Endpoints (gemini-4-live, v1beta)
-  // Server mints single-use short-lived constrained tokens; GEMINI_API_KEY
-  // is NEVER sent to the browser.
+  // Gemini 4 Live API Server-Bridged Session Ticket Endpoints (gemini-4-live, v1beta)
+  // Server validates auth/Zero-Leak allowlist and issues a single-use short-lived
+  // ticket for the same-origin /api/live WebSocket bridge. GEMINI_API_KEY is
+  // NEVER exposed to the browser.
   // =========================================================================
   const publicLiveTokenLimiter = createRateLimiter({
     windowMs: 60_000,
@@ -3914,116 +4045,34 @@ Return JSON with:
     label: 'public live voice',
   });
 
-  const mintGeminiLiveEphemeralToken = async (params: {
+  const issueLiveBridgeResponse = (params: {
+    mode: 'workspace' | 'public';
     customApiKey?: string;
     systemInstruction: string;
     voiceName?: string;
     language?: string;
-  }): Promise<{ ephemeralToken: string; model: 'gemini-4-live'; apiVersion: 'v1beta' | 'v1alpha' }> => {
-    const { customApiKey, systemInstruction, voiceName = 'Zephyr', language = 'auto' } = params;
-    const now = Date.now();
-    const expireTime = new Date(now + 20 * 60 * 1000).toISOString();
-    const newSessionExpireTime = new Date(now + 2 * 60 * 1000).toISOString();
-
-    const createWithKeyAndVersion = async (
-      apiKey: string,
-      apiVersion: 'v1beta' | 'v1alpha'
-    ): Promise<{ ephemeralToken: string; model: 'gemini-4-live'; apiVersion: 'v1beta' | 'v1alpha' }> => {
-      const liveAi = new GoogleGenAI({
-        apiKey,
-        apiVersion,
-        httpOptions: {
-          apiVersion,
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
-      const token = await liveAi.authTokens.create({
-        config: {
-          uses: 1,
-          expireTime,
-          newSessionExpireTime,
-          liveConnectConstraints: {
-            model: 'gemini-4-live',
-            config: {
-              responseModalities: [Modality.AUDIO],
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-              realtimeInputConfig: buildGeminiLiveVadConfig(),
-              inputAudioTranscription: {},
-              outputAudioTranscription: {},
-              speechConfig: {
-                ...(language === 'si-LK' ? { languageCode: 'si-LK' } : {}),
-                voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName },
-                },
-              },
-              systemInstruction,
-            },
-          },
-        },
-      });
-      if (!token?.name) {
-        throw new Error('Gemini Live ephemeral token response did not include a token name.');
-      }
-      return {
-        ephemeralToken: token.name,
-        model: 'gemini-4-live',
-        apiVersion,
-      };
-    };
-
-    const runWithVersionFallback = async (apiKey: string) => {
-      try {
-        return await createWithKeyAndVersion(apiKey, 'v1beta');
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const isVersionMismatch =
-          msg.includes('404') ||
-          msg.includes('NOT_FOUND') ||
-          msg.includes('v1alpha') ||
-          msg.includes('Method not found');
-        if (!isVersionMismatch) throw err;
-        return await createWithKeyAndVersion(apiKey, 'v1alpha');
-      }
-    };
-
-    if (customApiKey) {
-      return await runWithVersionFallback(customApiKey);
-    }
-
-    const pool = getApiKeyPool();
-    if (pool.length === 0) {
+  }) => {
+    const { mode, customApiKey, systemInstruction, voiceName = 'Zephyr', language = 'auto' } = params;
+    if (!customApiKey && getApiKeyPool().length === 0) {
       throw new Error('GEMINI_API_KEY is not configured on the server.');
     }
-    let lastError: unknown = null;
-    const maxAttempts = Math.max(pool.length, 2);
-    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const keyIdx = (activeKeyIndex + attempt) % pool.length;
-      try {
-        const result = await runWithVersionFallback(pool[keyIdx]);
-        activeKeyIndex = keyIdx;
-        return result;
-      } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        const isRotatable =
-          msg.includes('429') ||
-          msg.includes('RESOURCE_EXHAUSTED') ||
-          msg.includes('503') ||
-          msg.includes('UNAVAILABLE') ||
-          msg.includes('quota');
-        if (!isRotatable) throw err;
-        activeKeyIndex = (keyIdx + 1) % pool.length;
-        if (attempt < maxAttempts - 1) {
-          await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
-        }
-      }
-    }
-    throw lastError || new Error('Unable to initialize Gemini 4 Live voice session.');
+    const liveTicket = issueLiveVoiceTicket({
+      mode,
+      customApiKey,
+      systemInstruction,
+      voiceName,
+      language,
+    });
+    return {
+      liveTicket,
+      ephemeralToken: liveTicket,
+      wsPath: '/api/live',
+      model: 'gemini-4-live' as const,
+      apiVersion: 'v1beta' as const,
+    };
   };
 
-  // Signed-In Workspace Gemini 4 Live ephemeral token
+  // Signed-In Workspace Gemini 4 Live session ticket
   app.post('/api/ai/live-token', requireAuth, async (req, res) => {
     try {
       const {
@@ -4083,21 +4132,22 @@ Active Workspace Tab: ${String(activeTab || 'builder').slice(0, 40)}
 Available CRM Clients (summary): ${JSON.stringify(safeCustomers)}
 Available Catalog Items (summary): ${JSON.stringify(safeItems)}`;
 
-      const minted = await mintGeminiLiveEphemeralToken({
+      const issued = issueLiveBridgeResponse({
+        mode: 'workspace',
         customApiKey: customGeminiKey,
         systemInstruction,
         voiceName: 'Zephyr',
         language,
       });
 
-      return res.json(minted);
+      return res.json(issued);
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Failed to create Live voice session token.';
       return res.status(502).json({ error: msg });
     }
   });
 
-  // Public QR Portal Gemini 4 Live ephemeral token (rate-limited + Strict Zero-Leak Allowlist locked server-side)
+  // Public QR Portal Gemini 4 Live session ticket (rate-limited + Strict Zero-Leak Allowlist locked server-side)
   app.post('/api/ai/public-live-token', publicLiveTokenLimiter, async (req, res) => {
     try {
       const {
@@ -4147,13 +4197,14 @@ Answer using ONLY the strictly allowlisted public document and public footer con
 ${simulatorLine}
 Allowlisted Public Document & Footer Contact: ${JSON.stringify(sanitized.allowlistedContext)}`;
 
-      const minted = await mintGeminiLiveEphemeralToken({
+      const issued = issueLiveBridgeResponse({
+        mode: 'public',
         systemInstruction,
         voiceName: 'Kore',
         language,
       });
 
-      return res.json(minted);
+      return res.json(issued);
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Failed to create public Live voice token.';
       return res.status(502).json({ error: msg });

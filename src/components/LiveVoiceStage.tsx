@@ -196,20 +196,25 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
     setHasBufferedSpeech(false);
   }, [clearSilenceTimer]);
 
-  const stopRecognition = useCallback(() => {
-    clearSilenceTimer();
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.onresult = null;
-        recognitionRef.current.onerror = null;
-        recognitionRef.current.onend = null;
-        recognitionRef.current.abort();
-      } catch {
-        // ignore
+  const stopRecognition = useCallback(
+    (opts?: { preserveSilenceTimer?: boolean }) => {
+      if (!opts?.preserveSilenceTimer) {
+        clearSilenceTimer();
       }
-      recognitionRef.current = null;
-    }
-  }, [clearSilenceTimer]);
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.onresult = null;
+          recognitionRef.current.onerror = null;
+          recognitionRef.current.onend = null;
+          recognitionRef.current.abort();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+      }
+    },
+    [clearSilenceTimer]
+  );
 
   const stopTts = useCallback(() => {
     if (activeAudioRef.current) {
@@ -363,7 +368,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
   );
 
   // Forward ref to cleanly loop listening -> thinking -> speaking -> listening
-  const startListeningRef = useRef<() => void>(() => {});
+  const startListeningRef = useRef<(opts?: { preserveSilenceTimer?: boolean }) => void>(() => {});
   const startServerTranscribeRecordingRef = useRef<() => Promise<void>>(async () => {});
 
   const handleUserTurn = useCallback(
@@ -565,13 +570,14 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
     startServerTranscribeRecordingRef.current = startServerTranscribeRecording;
   }, [startServerTranscribeRecording]);
 
-  const startListening = useCallback(() => {
-    if (!activeRef.current || onHoldRef.current) {
-      setPhaseSynced(onHoldRef.current ? 'on_hold' : 'listening');
-      return;
-    }
+  const startListening = useCallback(
+    (opts?: { preserveSilenceTimer?: boolean }) => {
+      if (!activeRef.current || onHoldRef.current) {
+        setPhaseSynced(onHoldRef.current ? 'on_hold' : 'listening');
+        return;
+      }
 
-    stopRecognition();
+      stopRecognition({ preserveSilenceTimer: opts?.preserveSilenceTimer });
 
     // When Sinhala (si-LK) is active in Workspace fallback mode, prefer high-accuracy MediaRecorder -> /api/ai/transcribe
     // with 1.8s silence auto-stop + tap-to-finish Done / Send pill so long Sinhala sentences are never dropped
@@ -668,11 +674,21 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
         if (!activeRef.current || onHoldRef.current) return;
         if (phaseRef.current !== 'listening' || speechFallbackRef.current) return;
         // If browser ended continuous recognition while user was pausing mid-sentence,
-        // keep buffered clauses intact and gently reopen listening while the 1.8s silence timer runs
+        // keep buffered clauses AND the active 1.8s silenceTimerRef intact while reopening listening
+        const hasBuffered = Boolean(
+          finalBufferRef.current.trim() || interimBufferRef.current.trim()
+        );
+        if (hasBuffered && silenceTimerRef.current === null) {
+          silenceTimerRef.current = window.setTimeout(() => {
+            if (activeRef.current && !onHoldRef.current && phaseRef.current === 'listening') {
+              flushBufferedUtterance();
+            }
+          }, PATIENT_SILENCE_MS);
+        }
         clearRestartTimer();
         restartTimerRef.current = window.setTimeout(() => {
           if (activeRef.current && !onHoldRef.current && phaseRef.current === 'listening') {
-            startListeningRef.current();
+            startListeningRef.current({ preserveSilenceTimer: hasBuffered });
           }
         }, 220);
       };

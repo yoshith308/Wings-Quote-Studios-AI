@@ -4,12 +4,14 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
-import { GoogleGenAI, Modality, LiveServerMessage } from '@google/genai';
+import type { GoogleGenAI, LiveServerMessage } from '@google/genai';
 import {
+  consumeLiveVoiceTicket,
   createApiApp,
-  getAiClient,
   isAllowedOrigin,
+  openGemini4LiveSession,
   verifyFirebaseIdTokenString,
+  type LiveVoiceTicketPayload,
 } from './server/apiApp.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -38,8 +40,15 @@ async function startServer() {
 
   const server = http.createServer(app);
 
-  // Real-time Gemini Live API WebSocket bridge (/api/live) with Origin & Firebase ID Token verification
-  const wss = new WebSocketServer({ server, path: '/api/live' });
+  // Real-time Gemini 4 Live API server-side WebSocket bridge (/api/live)
+  // Authorizes via single-use server tickets issued by /api/ai/live-token or /api/ai/public-live-token
+  // so browser clients never open direct iframe-proxied sockets to generativelanguage.googleapis.com.
+  const wss = new WebSocketServer({
+    server,
+    path: '/api/live',
+    maxPayload: 2 * 1024 * 1024,
+  });
+
   wss.on('connection', (clientWs: WebSocket, req: http.IncomingMessage) => {
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
     if (!isAllowedOrigin(origin, req.headers.host)) {
@@ -55,72 +64,119 @@ async function startServer() {
     let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
     let authenticated = false;
     let authenticating = false;
+    let readySent = false;
+    let setupFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const sendJson = (payload: Record<string, unknown>) => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        try {
+          clientWs.send(JSON.stringify(payload));
+        } catch {
+          // ignore write errors during teardown
+        }
+      }
+    };
+
+    const markReadyOnce = () => {
+      if (readySent) return;
+      readySent = true;
+      if (setupFallbackTimer) {
+        clearTimeout(setupFallbackTimer);
+        setupFallbackTimer = null;
+      }
+      sendJson({ ready: true });
+    };
 
     const authTimeout = setTimeout(() => {
       if (!authenticated && clientWs.readyState === WebSocket.OPEN) {
-        clientWs.send(
-          JSON.stringify({ error: 'Authentication timeout. Sign in to use Live Voice.' })
-        );
+        sendJson({ error: 'Authentication timeout. Please reconnect Live Voice.' });
         clientWs.close(1008, 'Authentication required');
       }
     }, 6000);
 
-    const openLiveSession = async () => {
+    const openLiveSession = async (ticketPayload: LiveVoiceTicketPayload) => {
+      let setupCompleted = false;
       try {
-        const ai = getAiClient();
-        liveSession = await ai.live.connect({
-          model: 'gemini-3.8-live',
-          config: {
-            responseModalities: [Modality.AUDIO],
-            outputAudioTranscription: {},
-            inputAudioTranscription: {},
-            speechConfig: {
-              voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } },
-            },
-            systemInstruction:
-              'You are the Wings Enterprises real-time voice operations assistant. Help the user draft industrial quotations, calculate LKR pricing, check CRM clients, and manage A4 templates concisely.',
-          },
+        liveSession = await openGemini4LiveSession({
+          customApiKey: ticketPayload.customApiKey,
+          systemInstruction: ticketPayload.systemInstruction,
+          voiceName: ticketPayload.voiceName,
+          language: ticketPayload.language,
           callbacks: {
             onmessage: (message: LiveServerMessage) => {
               if (clientWs.readyState !== WebSocket.OPEN) return;
-              const content = message.serverContent;
-              if (content?.inputTranscription?.text) {
-                clientWs.send(JSON.stringify({ inputTranscript: content.inputTranscription.text }));
-              }
-              if (content?.outputTranscription?.text) {
-                clientWs.send(
-                  JSON.stringify({ outputTranscript: content.outputTranscription.text })
-                );
-              }
-              for (const part of content?.modelTurn?.parts ?? []) {
-                if (part.inlineData?.data) {
-                  clientWs.send(JSON.stringify({ audio: part.inlineData.data }));
+
+              if (message.setupComplete) {
+                setupCompleted = true;
+                if (liveSession) {
+                  markReadyOnce();
                 }
               }
-              if (content?.interrupted) {
-                clientWs.send(JSON.stringify({ interrupted: true }));
+
+              const content = message.serverContent;
+              if (!content) return;
+
+              if (content.interrupted) {
+                sendJson({ interrupted: true });
+              }
+              if (content.inputTranscription?.text) {
+                sendJson({ inputTranscript: content.inputTranscription.text });
+              }
+              if (content.outputTranscription?.text) {
+                sendJson({ outputTranscript: content.outputTranscription.text });
+              }
+              for (const part of content.modelTurn?.parts ?? []) {
+                if (part.inlineData?.data) {
+                  sendJson({ audio: part.inlineData.data });
+                }
+              }
+              if (content.turnComplete) {
+                sendJson({ turnComplete: true });
               }
             },
             onerror: (err) => {
-              if (clientWs.readyState === WebSocket.OPEN) {
-                clientWs.send(JSON.stringify({ error: String(err) }));
-              }
+              const message =
+                typeof err?.message === 'string' && err.message.trim()
+                  ? err.message
+                  : 'Gemini 4 Live upstream error.';
+              sendJson({ error: message });
             },
-            onclose: () => {
+            onclose: (ev) => {
+              if (setupFallbackTimer) {
+                clearTimeout(setupFallbackTimer);
+                setupFallbackTimer = null;
+              }
+              const reason =
+                typeof ev?.reason === 'string' && ev.reason.trim()
+                  ? ev.reason
+                  : ev?.code
+                    ? `Live upstream closed (${ev.code})`
+                    : 'Live session closed';
+              if (!readySent) {
+                sendJson({ error: reason });
+              } else {
+                sendJson({ closed: true, reason });
+              }
               if (clientWs.readyState === WebSocket.OPEN) {
-                clientWs.send(JSON.stringify({ closed: true }));
+                clientWs.close(1000, reason.slice(0, 120));
               }
             },
           },
         });
-        if (clientWs.readyState === WebSocket.OPEN) {
-          clientWs.send(JSON.stringify({ ready: true }));
+
+        if (setupCompleted) {
+          markReadyOnce();
+        } else {
+          // Safety fallback in case upstream opens without emitting setupComplete
+          setupFallbackTimer = setTimeout(() => {
+            markReadyOnce();
+          }, 1200);
         }
       } catch (error) {
-        const msg = error instanceof Error ? error.message : 'Failed to connect Live Voice API';
+        const msg = error instanceof Error ? error.message : 'Failed to connect Gemini 4 Live API';
+        sendJson({ error: msg });
         if (clientWs.readyState === WebSocket.OPEN) {
-          clientWs.send(JSON.stringify({ error: msg }));
-          clientWs.close();
+          clientWs.close(1011, msg.slice(0, 120));
         }
       }
     };
@@ -129,42 +185,55 @@ async function startServer() {
       try {
         const msg = JSON.parse(raw.toString()) as {
           type?: string;
+          ticket?: string;
           idToken?: string;
           audio?: string;
           text?: string;
         };
 
         if (!authenticated) {
-          if (msg.type !== 'auth' || typeof msg.idToken !== 'string' || !msg.idToken.trim()) {
-            if (clientWs.readyState === WebSocket.OPEN) {
-              clientWs.send(
-                JSON.stringify({ error: 'Authentication required before starting Live Voice.' })
-              );
-              clientWs.close(1008, 'Authentication required');
-            }
+          if (msg.type !== 'auth') {
+            sendJson({ error: 'Authentication required before starting Live Voice.' });
+            clientWs.close(1008, 'Authentication required');
             return;
           }
           if (authenticating) return;
           authenticating = true;
-          const verified = await verifyFirebaseIdTokenString(msg.idToken);
-          clearTimeout(authTimeout);
-          if (!verified) {
-            if (clientWs.readyState === WebSocket.OPEN) {
-              clientWs.send(JSON.stringify({ error: 'Invalid or expired authentication token.' }));
-              clientWs.close(1008, 'Unauthorized');
+
+          let ticketPayload: LiveVoiceTicketPayload | null = null;
+          if (typeof msg.ticket === 'string' && msg.ticket.trim()) {
+            ticketPayload = consumeLiveVoiceTicket(msg.ticket);
+          } else if (typeof msg.idToken === 'string' && msg.idToken.trim()) {
+            const verified = await verifyFirebaseIdTokenString(msg.idToken);
+            if (verified) {
+              ticketPayload = {
+                mode: 'workspace',
+                voiceName: 'Zephyr',
+                language: 'auto',
+                systemInstruction:
+                  'You are Wings AI Live, the real-time voice operations assistant for Wings Enterprises. Help draft industrial quotations, calculate LKR pricing, check CRM clients, and manage A4 templates calmly and concisely.',
+                expiresAt: Date.now() + 60_000,
+              };
             }
+          }
+
+          clearTimeout(authTimeout);
+          if (!ticketPayload) {
+            sendJson({ error: 'Invalid or expired Live voice session ticket.' });
+            clientWs.close(1008, 'Unauthorized');
             return;
           }
+
           authenticated = true;
-          await openLiveSession();
+          await openLiveSession(ticketPayload);
           return;
         }
 
-        if (msg.audio && liveSession) {
+        if (msg.audio && typeof msg.audio === 'string' && liveSession) {
           liveSession.sendRealtimeInput({
             audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
           });
-        } else if (msg.text && liveSession) {
+        } else if (msg.text && typeof msg.text === 'string' && liveSession) {
           liveSession.sendRealtimeInput({ text: msg.text });
         }
       } catch {
@@ -174,11 +243,16 @@ async function startServer() {
 
     clientWs.on('close', () => {
       clearTimeout(authTimeout);
+      if (setupFallbackTimer) {
+        clearTimeout(setupFallbackTimer);
+        setupFallbackTimer = null;
+      }
       try {
         liveSession?.close();
       } catch {
         // Ignore close errors
       }
+      liveSession = null;
     });
   });
 

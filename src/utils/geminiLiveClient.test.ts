@@ -6,6 +6,7 @@ import {
   int16ToFloat32,
   int16ToBase64,
   base64ToInt16Array,
+  buildLiveBridgeWebSocketUrl,
 } from './geminiLiveClient.ts';
 
 describe('geminiLiveClient PCM audio codec & resampler utilities', () => {
@@ -42,5 +43,20 @@ describe('geminiLiveClient PCM audio codec & resampler utilities', () => {
 
   it('handles empty base64 safely', () => {
     assert.equal(base64ToInt16Array('').length, 0);
+  });
+
+  it('builds same-origin ws/wss bridge URLs and falls back to /api/live for invalid paths', () => {
+    assert.equal(
+      buildLiveBridgeWebSocketUrl({ protocol: 'https:', host: 'app.wings.lk' }, '/api/live'),
+      'wss://app.wings.lk/api/live'
+    );
+    assert.equal(
+      buildLiveBridgeWebSocketUrl({ protocol: 'http:', host: 'localhost:3000' }),
+      'ws://localhost:3000/api/live'
+    );
+    assert.equal(
+      buildLiveBridgeWebSocketUrl({ protocol: 'https:', host: 'app.wings.lk' }, 'https://evil.example/ws'),
+      'wss://app.wings.lk/api/live'
+    );
   });
 });

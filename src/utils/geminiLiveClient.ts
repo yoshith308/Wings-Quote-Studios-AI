@@ -1,23 +1,18 @@
 /**
  * Real-Time Bidirectional Gemini 4 Live API Client (`gemini-4-live`, `v1beta`)
- * Connects exclusively with a server-minted short-lived ephemeral token (NEVER `GEMINI_API_KEY`).
- * - Captures microphone audio and streams 16-bit little-endian PCM at 16 kHz (`audio/pcm;rate=16000`).
+ * Connects over the same-origin `/api/live` WebSocket bridge using a single-use
+ * server-issued session ticket (NEVER exposes `GEMINI_API_KEY` to the browser and
+ * avoids iframe-proxied direct browser sockets to generativelanguage.googleapis.com).
+ * - Captures microphone audio and streams 16-bit little-endian PCM at 16 kHz.
  * - Schedules incoming 24 kHz PCM audio chunks gaplessly on a dedicated 24 kHz AudioContext.
- * - Supports instant barge-in (flushes queued audio immediately on `serverContent.interrupted` or user interrupt).
- * - Emits live `inputTranscription` & `outputTranscription` captions and completed turn transcripts.
+ * - Supports instant barge-in (flushes queued audio immediately on `interrupted` or user interrupt).
+ * - Emits live `inputTranscript` & `outputTranscript` captions and completed turn transcripts.
  */
-
-import {
-  EndSensitivity,
-  GoogleGenAI,
-  Modality,
-  StartSensitivity,
-  ThinkingLevel,
-  type LiveServerMessage,
-} from '@google/genai';
 
 export interface LiveTokenPayload {
   ephemeralToken: string;
+  liveTicket?: string;
+  wsPath?: string;
   model: string;
   apiVersion: 'v1beta' | 'v1alpha' | string;
 }
@@ -31,6 +26,18 @@ export interface GeminiLiveCallbacks {
   onInterrupted?: () => void;
   onError?: (err: Error) => void;
   onClose?: (reason?: string) => void;
+}
+
+interface LiveBridgeServerMessage {
+  ready?: boolean;
+  audio?: string;
+  inputTranscript?: string;
+  outputTranscript?: string;
+  interrupted?: boolean;
+  turnComplete?: boolean;
+  error?: string;
+  closed?: boolean;
+  reason?: string;
 }
 
 /**
@@ -125,13 +132,23 @@ export function base64ToInt16Array(base64: string): Int16Array {
   return out;
 }
 
-type LiveSessionHandle = Awaited<ReturnType<GoogleGenAI['live']['connect']>>;
+/**
+ * Builds the same-origin WebSocket URL for the server Live Voice bridge.
+ */
+export function buildLiveBridgeWebSocketUrl(
+  locationLike: { protocol: string; host: string },
+  wsPath?: string
+): string {
+  const wsProto = locationLike.protocol === 'https:' ? 'wss:' : 'ws:';
+  const normalizedPath =
+    typeof wsPath === 'string' && wsPath.startsWith('/') ? wsPath : '/api/live';
+  return `${wsProto}//${locationLike.host}${normalizedPath}`;
+}
 
 export class GeminiLiveVoiceSession {
   private readonly token: LiveTokenPayload;
   private readonly callbacks: GeminiLiveCallbacks;
-  private sessionPromise: Promise<LiveSessionHandle> | null = null;
-  private session: LiveSessionHandle | null = null;
+  private ws: WebSocket | null = null;
 
   private micStream: MediaStream | null = null;
   private inputAudioCtx: AudioContext | null = null;
@@ -204,98 +221,117 @@ export class GeminiLiveVoiceSession {
     analyser.connect(this.outputAudioCtx.destination);
     this.outputAnalyser = analyser;
 
-    // 3. Connect to Gemini 4 Live API using ONLY the server-minted ephemeral token
-    const apiVersion = this.token.apiVersion || 'v1beta';
-    const ai = new GoogleGenAI({
-      apiKey: this.token.ephemeralToken,
-      apiVersion,
-      httpOptions: { apiVersion },
-    });
+    // 3. Connect to our same-origin Express /api/live WebSocket bridge using the single-use ticket
+    const ticket = this.token.liveTicket || this.token.ephemeralToken;
+    if (!ticket) {
+      throw new Error('Missing Live voice session ticket.');
+    }
+    const wsUrl = buildLiveBridgeWebSocketUrl(window.location, this.token.wsPath);
 
     const connectPromise = new Promise<void>((resolve, reject) => {
       let settled = false;
       const failOnce = (err: Error) => {
         if (!settled) {
           settled = true;
+          clearTimeout(handshakeTimer);
           reject(err);
         }
       };
 
-      const sessionPromise = ai.live.connect({
-        model: this.token.model || 'gemini-4-live',
-        config: {
-          responseModalities: [Modality.AUDIO],
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          realtimeInputConfig: {
-            automaticActivityDetection: {
-              disabled: false,
-              startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
-              endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
-              prefixPaddingMs: 350,
-              silenceDurationMs: 1800,
-            },
-          },
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
-        },
-        callbacks: {
-          onopen: () => {
-            if (this.closed) return;
-            this.opened = true;
-            if (!settled) {
-              settled = true;
-              resolve();
-            }
-            this.callbacks.onOpen?.();
-            this.callbacks.onPhaseChange?.(this.onHold ? 'on_hold' : 'listening');
-          },
-          onmessage: (message: LiveServerMessage) => {
-            if (this.closed) return;
-            this.handleServerMessage(message);
-          },
-          onerror: (ev: ErrorEvent) => {
-            const err = new Error(ev?.message || 'Gemini 4 Live WebSocket error.');
-            failOnce(err);
-            if (!this.closed) {
-              this.callbacks.onError?.(err);
-            }
-          },
-          onclose: (ev: CloseEvent) => {
-            const reason = ev?.reason || (ev?.code ? `Closed (${ev.code})` : 'Session closed');
-            if (!this.opened) {
-              failOnce(new Error(reason));
-            }
-            if (!this.closed) {
-              this.flushPendingTurn();
-              this.callbacks.onClose?.(reason);
-            }
-          },
-        },
-      });
+      const handshakeTimer = window.setTimeout(() => {
+        failOnce(new Error('Gemini 4 Live voice handshake timed out.'));
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }, 12000);
 
-      this.sessionPromise = sessionPromise;
-      sessionPromise
-        .then((sess) => {
-          if (this.closed) {
-            try {
-              sess.close();
-            } catch {
-              // ignore
-            }
-            return;
-          }
-          this.session = sess;
+      const ws = new WebSocket(wsUrl);
+      this.ws = ws;
+
+      ws.onopen = () => {
+        if (this.closed) {
+          ws.close();
+          return;
+        }
+        try {
+          ws.send(JSON.stringify({ type: 'auth', ticket }));
+        } catch (err) {
+          failOnce(err instanceof Error ? err : new Error('Failed to send Live auth ticket.'));
+        }
+      };
+
+      ws.onmessage = (event) => {
+        if (this.closed) return;
+        let msg: LiveBridgeServerMessage;
+        try {
+          msg = JSON.parse(String(event.data || '{}')) as LiveBridgeServerMessage;
+        } catch {
+          return;
+        }
+
+        if (msg.ready) {
+          this.opened = true;
           if (!settled) {
             settled = true;
+            clearTimeout(handshakeTimer);
             resolve();
           }
-        })
-        .catch((err) => {
-          failOnce(err instanceof Error ? err : new Error(String(err)));
-        });
+          this.callbacks.onOpen?.();
+          this.callbacks.onPhaseChange?.(this.onHold ? 'on_hold' : 'listening');
+          return;
+        }
+
+        if (msg.error) {
+          const err = new Error(msg.error);
+          failOnce(err);
+          if (this.opened && !this.closed) {
+            this.callbacks.onError?.(err);
+          }
+          return;
+        }
+
+        if (msg.closed) {
+          const reason = msg.reason || 'Live session closed';
+          if (!this.opened) {
+            failOnce(new Error(reason));
+          } else if (!this.closed) {
+            this.flushPendingTurn();
+            this.callbacks.onClose?.(reason);
+          }
+          return;
+        }
+
+        this.handleBridgeMessage(msg);
+      };
+
+      ws.onerror = () => {
+        const err = new Error('Live voice bridge WebSocket connection error.');
+        failOnce(err);
+        if (this.opened && !this.closed) {
+          this.callbacks.onError?.(err);
+        }
+      };
+
+      ws.onclose = (ev) => {
+        clearTimeout(handshakeTimer);
+        const reason = ev?.reason || (ev?.code ? `Closed (${ev.code})` : 'Session closed');
+        if (!this.opened) {
+          failOnce(new Error(reason));
+        } else if (!this.closed) {
+          this.flushPendingTurn();
+          this.callbacks.onClose?.(reason);
+        }
+      };
     });
 
-    await connectPromise;
+    try {
+      await connectPromise;
+    } catch (err) {
+      this.close();
+      throw err;
+    }
     if (this.closed) return;
 
     // 4. Attach real-time 16 kHz PCM capture pipeline
@@ -317,26 +353,20 @@ export class GeminiLiveVoiceSession {
       const rms = Math.sqrt(sumSq / Math.max(1, channelData.length));
       this.inputRms = this.onHold ? 0 : Math.min(1, rms * 4.2);
 
-      if (this.onHold || !this.sessionPromise) return;
+      if (this.onHold || !this.opened || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        return;
+      }
 
       const actualRate = this.inputAudioCtx?.sampleRate || 16000;
       const resampled = resampleFloat32(channelData, actualRate, 16000);
       const int16 = float32ToInt16Pcm(resampled);
       const base64Pcm = int16ToBase64(int16);
 
-      void this.sessionPromise.then((sess) => {
-        if (this.closed || this.onHold) return;
-        try {
-          sess.sendRealtimeInput({
-            audio: {
-              data: base64Pcm,
-              mimeType: 'audio/pcm;rate=16000',
-            },
-          });
-        } catch {
-          // Ignore send errors during teardown
-        }
-      });
+      try {
+        this.ws.send(JSON.stringify({ audio: base64Pcm }));
+      } catch {
+        // Ignore send errors during teardown
+      }
     };
 
     source.connect(processor);
@@ -348,12 +378,9 @@ export class GeminiLiveVoiceSession {
     this.silentGain = silentGain;
   }
 
-  private handleServerMessage(message: LiveServerMessage): void {
-    const content = message.serverContent;
-    if (!content) return;
-
+  private handleBridgeMessage(msg: LiveBridgeServerMessage): void {
     // 1. Instant server-side barge-in notification -> flush playback queue immediately
-    if (content.interrupted) {
+    if (msg.interrupted) {
       this.interruptPlayback();
       this.callbacks.onInterrupted?.();
       if (!this.onHold) {
@@ -362,32 +389,30 @@ export class GeminiLiveVoiceSession {
     }
 
     // 2. Live user speech transcription
-    if (content.inputTranscription?.text) {
-      const chunk = content.inputTranscription.text;
-      this.currentUserTranscript = this.appendTranscriptChunk(this.currentUserTranscript, chunk);
+    if (msg.inputTranscript) {
+      this.currentUserTranscript = this.appendTranscriptChunk(
+        this.currentUserTranscript,
+        msg.inputTranscript
+      );
       this.callbacks.onInputTranscript?.(this.currentUserTranscript);
     }
 
     // 3. Live model speech transcription
-    if (content.outputTranscription?.text) {
-      const chunk = content.outputTranscription.text;
+    if (msg.outputTranscript) {
       this.currentAssistantTranscript = this.appendTranscriptChunk(
         this.currentAssistantTranscript,
-        chunk
+        msg.outputTranscript
       );
       this.callbacks.onOutputTranscript?.(this.currentAssistantTranscript);
     }
 
     // 4. Incoming 24 kHz PCM audio chunks -> gapless Web Audio scheduling
-    const parts = content.modelTurn?.parts ?? [];
-    for (const part of parts) {
-      if (part.inlineData?.data) {
-        this.schedulePcm24kChunk(part.inlineData.data);
-      }
+    if (msg.audio) {
+      this.schedulePcm24kChunk(msg.audio);
     }
 
     // 5. Turn completion -> persist spoken turn pair into chat history
-    if (content.turnComplete) {
+    if (msg.turnComplete) {
       this.flushPendingTurn();
       if (this.activeSources.size === 0 && !this.onHold) {
         this.callbacks.onPhaseChange?.('listening');
@@ -398,9 +423,6 @@ export class GeminiLiveVoiceSession {
   private appendTranscriptChunk(existing: string, incoming: string): string {
     if (!incoming) return existing;
     if (!existing) return incoming.trimStart();
-    if (existing.endsWith(' ') || incoming.startsWith(' ') || /^[.,!?;:]/.test(incoming)) {
-      return `${existing}${incoming}`;
-    }
     return `${existing}${incoming}`;
   }
 
@@ -477,7 +499,7 @@ export class GeminiLiveVoiceSession {
 
   /**
    * Returns combined real-time audio energy [0..1] across mic input and 24 kHz model output
-   * for driving the Apple Clear Liquid Glass bottom fluid waveform.
+   * for driving the Apple Clear Liquid Glass voice orb & fluid waveform.
    */
   public getAudioEnergy(): number {
     if (this.closed || this.onHold) return 0;
@@ -541,25 +563,20 @@ export class GeminiLiveVoiceSession {
       this.micStream = null;
     }
 
-    if (this.session) {
+    if (this.ws) {
       try {
-        this.session.close();
+        this.ws.onopen = null;
+        this.ws.onmessage = null;
+        this.ws.onerror = null;
+        this.ws.onclose = null;
+        if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
+          this.ws.close(1000, 'Client closed session');
+        }
       } catch {
         // ignore
       }
-      this.session = null;
-    } else if (this.sessionPromise) {
-      void this.sessionPromise
-        .then((s) => {
-          try {
-            s.close();
-          } catch {
-            // ignore
-          }
-        })
-        .catch(() => {});
+      this.ws = null;
     }
-    this.sessionPromise = null;
 
     if (this.inputAudioCtx) {
       void this.inputAudioCtx.close().catch(() => {});

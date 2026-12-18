@@ -1925,15 +1925,20 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                       throw new Error(`Public Live token failed (${resp.status})`);
                     }
                     const payload = (await resp.json()) as {
+                      liveTicket?: string;
                       ephemeralToken?: string;
+                      wsPath?: string;
                       model?: string;
                       apiVersion?: string;
                     };
-                    if (!payload.ephemeralToken) {
-                      throw new Error('Missing ephemeral token');
+                    const ticket = payload.liveTicket || payload.ephemeralToken;
+                    if (!ticket) {
+                      throw new Error('Missing Live voice session ticket');
                     }
                     return {
-                      ephemeralToken: payload.ephemeralToken,
+                      ephemeralToken: ticket,
+                      liveTicket: ticket,
+                      wsPath: payload.wsPath || '/api/live',
                       model: payload.model || 'gemini-4-live',
                       apiVersion: payload.apiVersion || 'v1beta',
                     };

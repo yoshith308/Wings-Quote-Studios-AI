@@ -1023,6 +1023,8 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                 });
                 return await readJsonResponse<{
                   ephemeralToken: string;
+                  liveTicket?: string;
+                  wsPath?: string;
                   model: string;
                   apiVersion: string;
                 }>(resp, 'Unable to initialize Gemini 4 Live token');
