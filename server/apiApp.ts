@@ -7,7 +7,12 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { sanitizeSvgMarkup } from '../src/utils/svgSanitizer.js';
-import { type VerificationChannel } from '../src/utils/accessApproval.js';
+import {
+  parseUserAgentSummary,
+  type VerificationChannel,
+} from '../src/utils/accessApproval.js';
+import type { PublicActivityEvent, PublicActivityEventType, PublicViewTelemetry } from '../src/types.js';
+import { extractClientIpAddress, resolveIpGeolocation } from './ipGeolocation.js';
 import {
   EmailOtpStore,
   buildEmailOtpMessage,
@@ -664,6 +669,111 @@ async function persistClientApprovalToFirestoreRest(
   }
 }
 
+async function persistViewTelemetryToFirestoreRest(
+  shareId: string,
+  viewTelemetry: PublicViewTelemetry
+): Promise<boolean> {
+  const { projectId, firestoreDatabaseId } = getFirebaseRuntimeConfig();
+  if (!projectId) return false;
+  const dbId = firestoreDatabaseId || '(default)';
+  const docName = `projects/${projectId}/databases/${dbId}/documents/public_quotes/${shareId}`;
+  const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents:commit`;
+
+  const safeTotalViews = Math.max(
+    0,
+    Math.min(1_000_000, Math.floor(Number(viewTelemetry.totalViews) || 0))
+  );
+  const safeEvents = Array.isArray(viewTelemetry.recentEvents)
+    ? viewTelemetry.recentEvents.slice(0, 25)
+    : [];
+
+  const telemetryFields: Record<string, unknown> = {
+    totalViews: { integerValue: String(safeTotalViews) },
+    lastViewedAt: { stringValue: String(viewTelemetry.lastViewedAt || '').slice(0, 80) },
+    lastLocation: { stringValue: String(viewTelemetry.lastLocation || 'Unknown location').slice(0, 180) },
+    lastDevice: { stringValue: String(viewTelemetry.lastDevice || 'Desktop').slice(0, 120) },
+    recentEvents: {
+      arrayValue: {
+        values: safeEvents.map((ev) => {
+          const evFields: Record<string, unknown> = {
+            type: { stringValue: String(ev.type || 'page_view').slice(0, 40) },
+            at: { stringValue: String(ev.at || '').slice(0, 80) },
+            location: { stringValue: String(ev.location || 'Unknown location').slice(0, 180) },
+            device: { stringValue: String(ev.device || 'Desktop').slice(0, 120) },
+            browser: { stringValue: String(ev.browser || 'Unknown Browser').slice(0, 80) },
+          };
+          if (typeof ev.detail === 'string' && ev.detail.trim()) {
+            evFields.detail = { stringValue: ev.detail.trim().slice(0, 120) };
+          }
+          return { mapValue: { fields: evFields } };
+        }),
+      },
+    },
+  };
+
+  try {
+    const resp = await fetch(commitUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(5000),
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: docName,
+              fields: {
+                viewTelemetry: {
+                  mapValue: {
+                    fields: telemetryFields,
+                  },
+                },
+              },
+            },
+            updateMask: {
+              fieldPaths: ['viewTelemetry'],
+            },
+            updateTransforms: [
+              {
+                fieldPath: 'updatedAt',
+                setToServerValue: 'REQUEST_TIME',
+              },
+            ],
+            currentDocument: {
+              exists: true,
+            },
+          },
+        ],
+      }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function buildEnrichedSecurityDetails(
+  req: express.Request,
+  clientTimezone: string | undefined,
+  nowIso: string
+) {
+  const resolvedIp = extractClientIpAddress(req) || req.ip || '';
+  const base = extractRequestSecurityContext({
+    ip: resolvedIp,
+    headers: req.headers,
+    clientTimezone,
+    nowIso,
+  });
+  const enrichedLocation = await resolveIpGeolocation(
+    req,
+    resolvedIp,
+    base.timezone !== 'UTC' ? base.timezone : undefined
+  );
+  return {
+    ...base,
+    location: enrichedLocation || base.location,
+  };
+}
+
 function createNodemailerTransport(cfg: NormalizedSmtpConfig, overridePort?: number) {
   const port = overridePort ?? cfg.port;
   return nodemailer.createTransport({
@@ -1060,12 +1170,11 @@ export function createApiApp(): express.Express {
       }
 
       const maskedDestination = result.maskedDestination || authUser.email;
-      const securityDetails = extractRequestSecurityContext({
-        ip: req.ip,
-        headers: req.headers,
-        clientTimezone: typeof body?.timezone === 'string' ? body.timezone : undefined,
-        nowIso: result.verifiedAt,
-      });
+      const securityDetails = await buildEnrichedSecurityDetails(
+        req,
+        typeof body?.timezone === 'string' ? body.timezone : undefined,
+        result.verifiedAt
+      );
 
       dispatchMultiOwnerApprovalAlert({
         req,
@@ -1111,12 +1220,11 @@ export function createApiApp(): express.Express {
 
       const body = req.body as { displayName?: string; timezone?: string } | undefined;
       const verifiedAt = new Date().toISOString();
-      const securityDetails = extractRequestSecurityContext({
-        ip: req.ip,
-        headers: req.headers,
-        clientTimezone: typeof body?.timezone === 'string' ? body.timezone : undefined,
-        nowIso: verifiedAt,
-      });
+      const securityDetails = await buildEnrichedSecurityDetails(
+        req,
+        typeof body?.timezone === 'string' ? body.timezone : undefined,
+        verifiedAt
+      );
 
       dispatchMultiOwnerApprovalAlert({
         req,
@@ -1172,12 +1280,11 @@ export function createApiApp(): express.Express {
       }
 
       const maskedDestination = result.maskedDestination || authUser.email;
-      const securityDetails = extractRequestSecurityContext({
-        ip: req.ip,
-        headers: req.headers,
-        clientTimezone: typeof body?.timezone === 'string' ? body.timezone : undefined,
-        nowIso: result.verifiedAt,
-      });
+      const securityDetails = await buildEnrichedSecurityDetails(
+        req,
+        typeof body?.timezone === 'string' ? body.timezone : undefined,
+        result.verifiedAt
+      );
 
       dispatchMultiOwnerApprovalAlert({
         req,
@@ -1278,12 +1385,11 @@ export function createApiApp(): express.Express {
       }
 
       const maskedDestination = 'Google Authenticator';
-      const securityDetails = extractRequestSecurityContext({
-        ip: req.ip,
-        headers: req.headers,
-        clientTimezone: typeof body?.timezone === 'string' ? body.timezone : undefined,
-        nowIso: result.verifiedAt,
-      });
+      const securityDetails = await buildEnrichedSecurityDetails(
+        req,
+        typeof body?.timezone === 'string' ? body.timezone : undefined,
+        result.verifiedAt
+      );
 
       dispatchMultiOwnerApprovalAlert({
         req,
@@ -1483,6 +1589,9 @@ export function createApiApp(): express.Express {
         ...(safeVerificationConfig ? { verificationConfig: safeVerificationConfig } : {}),
         ...(existing && isPlainObject(existing.clientApproval)
           ? { clientApproval: existing.clientApproval }
+          : {}),
+        ...(existing && isPlainObject(existing.viewTelemetry)
+          ? { viewTelemetry: existing.viewTelemetry }
           : {}),
         createdAt:
           existing && typeof existing.createdAt === 'string'
@@ -1726,6 +1835,160 @@ export function createApiApp(): express.Express {
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Failed to record quotation approval';
+      return res.status(500).json({ error: msg });
+    }
+  });
+
+  const ALLOWED_PUBLIC_ACTIVITY_TYPES = new Set<PublicActivityEventType>([
+    'page_view',
+    'pdf_downloaded',
+    'png_downloaded',
+    'whatsapp_clicked',
+    'email_clicked',
+    'ai_question_asked',
+    'tier_switched',
+    'quote_signed',
+  ]);
+  const publicActivityRateMap = new Map<string, { count: number; resetAt: number }>();
+  const PUBLIC_ACTIVITY_RATE_WINDOW_MS = 5 * 60 * 1000;
+  const PUBLIC_ACTIVITY_RATE_MAX = 40;
+
+  app.post('/api/public-quotes/:shareId/track-activity', async (req, res) => {
+    try {
+      const shareId = String(req.params.shareId || '').trim();
+      if (!SHARE_ID_RE.test(shareId)) {
+        return res.status(400).json({ error: 'Invalid shareId format.' });
+      }
+      const body = req.body as Record<string, unknown> | undefined;
+      if (!isPlainObject(body)) {
+        return res.status(400).json({ error: 'Invalid activity payload.' });
+      }
+
+      const rawType = typeof body.eventType === 'string' ? body.eventType.trim() : '';
+      if (!ALLOWED_PUBLIC_ACTIVITY_TYPES.has(rawType as PublicActivityEventType)) {
+        return res.status(400).json({ error: 'Unsupported activity eventType.' });
+      }
+      const eventType = rawType as PublicActivityEventType;
+
+      const clientIp = extractClientIpAddress(req) || req.ip || 'unknown';
+      const nowMs = Date.now();
+      const rateKey = `${clientIp}:${shareId}`;
+      const existingRate = publicActivityRateMap.get(rateKey);
+      if (existingRate && existingRate.resetAt > nowMs) {
+        if (existingRate.count >= PUBLIC_ACTIVITY_RATE_MAX) {
+          return res.status(429).json({ error: 'Activity rate limit exceeded.' });
+        }
+        existingRate.count += 1;
+      } else {
+        if (publicActivityRateMap.size >= 2000) {
+          for (const [k, v] of publicActivityRateMap.entries()) {
+            if (v.resetAt <= nowMs) publicActivityRateMap.delete(k);
+          }
+          if (publicActivityRateMap.size >= 2000) {
+            const firstKey = publicActivityRateMap.keys().next().value;
+            if (firstKey) publicActivityRateMap.delete(firstKey);
+          }
+        }
+        publicActivityRateMap.set(rateKey, {
+          count: 1,
+          resetAt: nowMs + PUBLIC_ACTIVITY_RATE_WINDOW_MS,
+        });
+      }
+
+      const existingLocal = publicQuotesMap.get(shareId);
+      const existingRemote = existingLocal
+        ? null
+        : await fetchPublicSnapshotFromFirestoreRest(shareId);
+      const existing = existingLocal || existingRemote;
+      if (!existing || !isPlainObject(existing)) {
+        return res.status(404).json({ error: 'Quotation snapshot not found.' });
+      }
+
+      const rawDetail =
+        typeof body.detail === 'string'
+          ? body.detail
+              .replace(/[\u0000-\u001f]+/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 120)
+          : '';
+      const rawTz = typeof body.timezone === 'string' ? body.timezone.trim() : '';
+      const clientTimezone = /^[A-Za-z0-9_/+.-]{1,64}$/.test(rawTz) ? rawTz : undefined;
+
+      const userAgent = String(req.headers['user-agent'] || '').slice(0, 320);
+      const parsedUa = parseUserAgentSummary(userAgent);
+      const location = await resolveIpGeolocation(req, clientIp, clientTimezone);
+      const nowIso = new Date(nowMs).toISOString();
+
+      const deviceSummary =
+        parsedUa.os && !parsedUa.device.toLowerCase().includes(parsedUa.os.toLowerCase())
+          ? `${parsedUa.device} (${parsedUa.os})`.slice(0, 120)
+          : parsedUa.device.slice(0, 120);
+
+      const newEvent: PublicActivityEvent = {
+        type: eventType,
+        at: nowIso,
+        location: location.slice(0, 180),
+        device: deviceSummary,
+        browser: parsedUa.browser.slice(0, 80),
+        ...(rawDetail ? { detail: rawDetail } : {}),
+      };
+
+      const prevTelemetry = isPlainObject(existing.viewTelemetry)
+        ? existing.viewTelemetry
+        : null;
+      const prevTotalViews =
+        prevTelemetry && typeof prevTelemetry.totalViews === 'number' && Number.isFinite(prevTelemetry.totalViews)
+          ? Math.max(0, Math.floor(prevTelemetry.totalViews))
+          : 0;
+      const prevEventsRaw =
+        prevTelemetry && Array.isArray(prevTelemetry.recentEvents)
+          ? prevTelemetry.recentEvents
+          : [];
+      const prevEvents: PublicActivityEvent[] = [];
+      for (const item of prevEventsRaw) {
+        if (!isPlainObject(item)) continue;
+        const t = typeof item.type === 'string' ? item.type : '';
+        if (!ALLOWED_PUBLIC_ACTIVITY_TYPES.has(t as PublicActivityEventType)) continue;
+        prevEvents.push({
+          type: t as PublicActivityEventType,
+          at: typeof item.at === 'string' ? item.at.slice(0, 80) : nowIso,
+          location: typeof item.location === 'string' ? item.location.slice(0, 180) : 'Unknown location',
+          device: typeof item.device === 'string' ? item.device.slice(0, 120) : 'Desktop',
+          browser: typeof item.browser === 'string' ? item.browser.slice(0, 80) : 'Unknown Browser',
+          ...(typeof item.detail === 'string' && item.detail.trim()
+            ? { detail: item.detail.trim().slice(0, 120) }
+            : {}),
+        });
+      }
+
+      const nextTelemetry: PublicViewTelemetry = {
+        totalViews: Math.min(1_000_000, prevTotalViews + (eventType === 'page_view' ? 1 : 0)),
+        lastViewedAt: nowIso,
+        lastLocation: newEvent.location,
+        lastDevice: newEvent.device,
+        recentEvents: [newEvent, ...prevEvents].slice(0, 25),
+      };
+
+      const firestoreSynced = await persistViewTelemetryToFirestoreRest(shareId, nextTelemetry);
+
+      const updatedSnapshot: Record<string, unknown> = {
+        ...existing,
+        shareId,
+        viewTelemetry: nextTelemetry,
+        updatedAt: nowIso,
+      };
+      publicQuotesMap.set(shareId, updatedSnapshot);
+      persistPublicQuotesMirror();
+
+      return res.json({
+        ok: true,
+        shareId,
+        totalViews: nextTelemetry.totalViews,
+        firestoreSynced,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to track activity';
       return res.status(500).json({ error: msg });
     }
   });

@@ -27,6 +27,7 @@ import type {
   DocumentMode,
   GlobalDocumentDefaults,
   PdfBrandingConfig,
+  PublicViewTelemetry,
   Quotation,
   QuotationRevision,
   QuotationStatus,
@@ -59,6 +60,7 @@ import {
   PdfExportProgressOverlay,
   type PdfExportProgressState,
 } from './PdfExportProgressOverlay';
+import { ViewerActivityBadge } from './ViewerActivityBadge';
 
 interface SavedQuotationsViewProps {
   quotations: Quotation[];
@@ -66,6 +68,8 @@ interface SavedQuotationsViewProps {
   pdfBranding: PdfBrandingConfig;
   documentDefaults?: GlobalDocumentDefaults;
   isLoading?: boolean;
+  publicTelemetryByShareId?: Record<string, PublicViewTelemetry>;
+  onRefreshPublicTelemetry?: (shareId: string) => Promise<void>;
   onNewQuotation: (mode?: DocumentMode) => void;
   onOpenQuotation: (quote: Quotation) => void;
   onDuplicateQuotation: (quote: Quotation) => Promise<void>;
@@ -173,6 +177,8 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
   onOpenPublicQuote,
   onConvertDocument,
   onSaveQuotation,
+  publicTelemetryByShareId,
+  onRefreshPublicTelemetry,
 }) => {
   const [activeWorkspaceMode, setActiveWorkspaceMode] = useState<DocumentMode>('quotation');
   const [search, setSearch] = useState('');
@@ -680,6 +686,18 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
                                 Client Approved · {q.clientApproval.signerName} (
                                 {new Date(q.clientApproval.approvedAt).toLocaleDateString()})
                               </span>
+                            </div>
+                          )}
+                          {/* Public Link Viewer Activity Pill (Quotes, Invoices & Notes) */}
+                          {q.publicShareId && (
+                            <div className="mt-1.5 flex items-center flex-wrap gap-1.5">
+                              <ViewerActivityBadge
+                                shareId={q.publicShareId}
+                                quoteNumber={q.quoteNumber}
+                                documentMode={rowMode}
+                                telemetry={publicTelemetryByShareId?.[q.publicShareId]}
+                                onRefresh={onRefreshPublicTelemetry}
+                              />
                             </div>
                           )}
                           {/* Expiry Badge & 1-Click Follow-Up Menu */}

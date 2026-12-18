@@ -44,3 +44,13 @@ test('Firestore rules remove /phone_directory and enforce strict email/authentic
   assert.match(rulesText, /'verifiedPhones'/);
 });
 
+test('Firestore rules enforce bounded viewTelemetry validation and strict affectedKeys allowlist on public_quotes', () => {
+  assert.match(rulesText, /function isValidViewTelemetryEvent\(ev\)/);
+  assert.match(rulesText, /function isValidViewTelemetry\(vt\)/);
+  assert.match(rulesText, /vt\.recentEvents\.size\(\) <= 25/);
+  assert.match(rulesText, /vt\.totalViews is int && vt\.totalViews >= 0 && vt\.totalViews <= 1000000/);
+  assert.match(rulesText, /'viewTelemetry'/);
+  assert.match(rulesText, /affectedKeys\(\)\.hasOnly\(\[\s*'viewTelemetry',\s*'updatedAt'\s*\]\)/);
+});
+
+

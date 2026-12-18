@@ -617,6 +617,33 @@ export interface Quotation {
   updatedAt: string;
 }
 
+export type PublicActivityEventType =
+  | 'page_view'
+  | 'pdf_downloaded'
+  | 'png_downloaded'
+  | 'whatsapp_clicked'
+  | 'email_clicked'
+  | 'ai_question_asked'
+  | 'tier_switched'
+  | 'quote_signed';
+
+export interface PublicActivityEvent {
+  type: PublicActivityEventType;
+  detail?: string;
+  at: string;
+  location: string;
+  device: string;
+  browser: string;
+}
+
+export interface PublicViewTelemetry {
+  totalViews: number;
+  lastViewedAt: string;
+  lastLocation: string;
+  lastDevice: string;
+  recentEvents: PublicActivityEvent[];
+}
+
 export interface PublicQuoteSnapshot {
   shareId: string;
   ownerId: string;
@@ -625,6 +652,7 @@ export interface PublicQuoteSnapshot {
   presetData: TemplatePreset;
   verificationConfig: QrVerificationConfig;
   clientApproval?: ClientApprovalRecord;
+  viewTelemetry?: PublicViewTelemetry;
   createdAt?: string;
   updatedAt?: string;
 }

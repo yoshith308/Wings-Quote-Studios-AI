@@ -298,7 +298,7 @@ export function resolvePortalHeaderBranding(
       ? mode === 'invoice'
         ? 'Welcome to the verified invoice portal. Ask me anything about billed items, payment terms, bank transfer details, due date, or invoice totals.'
         : mode === 'note'
-          ? 'Welcome to the verified note portal. Ask me anything about this official announcement, referenced products, or contact details.'
+          ? DEFAULT_NOTE_AI_GREETING
           : DEFAULT_QR_VERIFICATION.aiGreeting
       : rawGreeting;
 
@@ -307,4 +307,97 @@ export function resolvePortalHeaderBranding(
     verifiedBadgeText,
     aiGreeting,
   };
+}
+
+export const DEFAULT_NOTE_AI_GREETING =
+  'Hello! I can summarize key points, dates, references, and details from this verified Wings Enterprises official note.';
+
+/**
+ * Resolves the initial AI Assistant welcome message for Public QR pages.
+ * In Official Note mode, ensures empty greetings or default Quotation wording
+ * ("pricing, VAT, delivery terms" / "quotation") are replaced with a clean Note-specific greeting.
+ */
+export function resolvePublicAiInitialGreeting(
+  rawConfig: Partial<QrVerificationConfig> | null | undefined,
+  mode: DocumentMode
+): string {
+  if (mode === 'note') {
+    const rawCandidate = (rawConfig?.aiGreeting || '').trim();
+    const hasQuotationWording =
+      !rawCandidate ||
+      /pricing,\s*vat,\s*delivery\s*terms/i.test(rawCandidate) ||
+      /\bquotation\b/i.test(rawCandidate) ||
+      rawCandidate === DEFAULT_QR_VERIFICATION.aiGreeting;
+    if (hasQuotationWording) {
+      return DEFAULT_NOTE_AI_GREETING;
+    }
+    return rawCandidate;
+  }
+  const branding = resolvePortalHeaderBranding(rawConfig, mode);
+  return branding.aiGreeting || DEFAULT_QR_VERIFICATION.aiGreeting;
+}
+
+export interface BuildClientResponseTextInput {
+  mode: 'approve' | 'revision';
+  documentMode: DocumentMode;
+  quoteNumber: string;
+  customerName?: string;
+  noteSubject?: string;
+  formattedTotal?: string;
+  volumeMultiplier?: number;
+  clientPoRef?: string;
+  clientNote?: string;
+  fingerprintHash: string;
+  publicUrl: string;
+}
+
+/**
+ * Builds clean WhatsApp / Email client response copy tailored strictly to Quotation, Invoice, or Official Note.
+ * In Official Note mode, omits Simulated Volume, Totals, PO/Remittance lines, and quotation approval wording.
+ */
+export function buildPublicClientResponseText(input: BuildClientResponseTextInput): string {
+  const customer = (input.customerName || '').trim() || 'Client';
+  const note = (input.clientNote || '').trim();
+  const poRef = (input.clientPoRef || '').trim();
+
+  if (input.documentMode === 'note') {
+    const subject = (input.noteSubject || '').trim();
+    const header =
+      input.mode === 'approve'
+        ? `Note Receipt Acknowledged: #${input.quoteNumber}`
+        : `Inquiry regarding Note #${input.quoteNumber}`;
+    return [
+      header,
+      subject ? `Subject: ${subject}` : '',
+      `Client: ${customer}`,
+      note ? `Notes: ${note}` : '',
+      `Verification Hash: ${input.fingerprintHash}`,
+      `Portal Link: ${input.publicUrl}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  const isInvoice = input.documentMode === 'invoice';
+  const docWord = isInvoice ? 'Invoice' : 'Quotation';
+  const header =
+    input.mode === 'approve'
+      ? isInvoice
+        ? `Payment Confirmation for Invoice #${input.quoteNumber}`
+        : `${docWord} APPROVED: #${input.quoteNumber}`
+      : `Billing / Revision Inquiry for ${docWord} #${input.quoteNumber}`;
+
+  return [
+    header,
+    `Client: ${customer}`,
+    isInvoice
+      ? `Invoice Total: ${input.formattedTotal || ''}`
+      : `Simulated Volume: ${input.volumeMultiplier ?? 1}× · Total: ${input.formattedTotal || ''}`,
+    poRef ? `Client PO / Remittance Ref: ${poRef}` : '',
+    note ? `Notes: ${note}` : '',
+    `Verification Hash: ${input.fingerprintHash}`,
+    `Portal Link: ${input.publicUrl}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }

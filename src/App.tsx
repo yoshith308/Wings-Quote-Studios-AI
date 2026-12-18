@@ -19,6 +19,7 @@ import type {
   EmailTemplate,
   GlobalDocumentDefaults,
   NavTab,
+  PublicViewTelemetry,
   QrVerificationConfig,
   Quotation,
   QuotationLineItem,
@@ -2542,6 +2543,9 @@ function WingsAppContent() {
   );
 
   // Sync online Client Approvals from public quote snapshots back into saved workspace quotations
+  const [publicTelemetryByShareId, setPublicTelemetryByShareId] = useState<
+    Record<string, PublicViewTelemetry>
+  >({});
   const syncedApprovalShareIdsRef = useRef<Set<string>>(new Set());
   const inFlightApprovalShareIdsRef = useRef<Set<string>>(new Set());
   const lastApprovalPollAtRef = useRef<number>(0);
@@ -2552,53 +2556,42 @@ function WingsAppContent() {
     syncedApprovalShareIdsRef.current.clear();
     inFlightApprovalShareIdsRef.current.clear();
     lastApprovalPollAtRef.current = 0;
+    setPublicTelemetryByShareId({});
   }, [ownerId]);
 
-  const pendingApprovalShareKey = useMemo(
+  const sharedPublicDocsKey = useMemo(
     () =>
       quotations
-        .filter((q) => Boolean(q.publicShareId) && !q.clientApproval?.approved)
+        .filter((q) => Boolean(q.publicShareId))
         .map((q) => q.publicShareId!)
         .sort()
         .join('|'),
     [quotations]
   );
 
-  const pollPendingClientApprovals = useCallback(
-    async (force: boolean) => {
-      if (publicShareId || (!isAuthenticated && !localSessionActive)) {
+  const syncSinglePublicSnapshot = useCallback(
+    async (q: Quotation) => {
+      const shareId = q.publicShareId;
+      if (!shareId || inFlightApprovalShareIdsRef.current.has(shareId)) {
         return;
       }
-      const now = Date.now();
-      if (!force && now - lastApprovalPollAtRef.current < 20_000) {
-        return;
-      }
-      const pendingQuotes = quotationsRef.current
-        .filter(
-          (q) =>
-            Boolean(q.publicShareId) &&
-            !q.clientApproval?.approved &&
-            !syncedApprovalShareIdsRef.current.has(q.publicShareId!) &&
-            !inFlightApprovalShareIdsRef.current.has(q.publicShareId!)
-        )
-        .slice(0, 12);
-      if (pendingQuotes.length === 0) return;
+      inFlightApprovalShareIdsRef.current.add(shareId);
+      try {
+        const snap = await fetchPublicQuoteSnapshot(shareId);
+        if (!snap) return;
 
-      lastApprovalPollAtRef.current = now;
-
-      for (const q of pendingQuotes) {
-        const shareId = q.publicShareId;
-        if (
-          !shareId ||
-          syncedApprovalShareIdsRef.current.has(shareId) ||
-          inFlightApprovalShareIdsRef.current.has(shareId)
-        ) {
-          continue;
+        if (snap.viewTelemetry) {
+          setPublicTelemetryByShareId((prev) => ({
+            ...prev,
+            [shareId]: snap.viewTelemetry!,
+          }));
         }
-        inFlightApprovalShareIdsRef.current.add(shareId);
-        try {
-          const snap = await fetchPublicQuoteSnapshot(shareId);
-          if (!snap?.clientApproval?.approved) continue;
+
+        if (
+          snap.clientApproval?.approved &&
+          !q.clientApproval?.approved &&
+          !syncedApprovalShareIdsRef.current.has(shareId)
+        ) {
           syncedApprovalShareIdsRef.current.add(shareId);
           const approvedRecord = snap.clientApproval;
           const latestQuote =
@@ -2623,20 +2616,72 @@ function WingsAppContent() {
           notify(
             `Client Approved: ${q.quoteNumber} signed by ${approvedRecord.signerName}`
           );
-        } catch {
-          // Non-fatal sync poll
-        } finally {
-          inFlightApprovalShareIdsRef.current.delete(shareId);
         }
+      } catch {
+        // Non-fatal sync poll
+      } finally {
+        inFlightApprovalShareIdsRef.current.delete(shareId);
       }
     },
-    [isAuthenticated, localSessionActive, notify, ownerId, publicShareId]
+    [isAuthenticated, notify, ownerId]
+  );
+
+  const handleRefreshPublicTelemetry = useCallback(
+    async (shareId: string) => {
+      const cleanId = shareId.trim();
+      if (!cleanId) return;
+      const targetQuote = quotationsRef.current.find((q) => q.publicShareId === cleanId);
+      if (targetQuote) {
+        await syncSinglePublicSnapshot(targetQuote);
+        return;
+      }
+      try {
+        const snap = await fetchPublicQuoteSnapshot(cleanId);
+        if (snap?.viewTelemetry) {
+          setPublicTelemetryByShareId((prev) => ({
+            ...prev,
+            [cleanId]: snap.viewTelemetry!,
+          }));
+        }
+      } catch {
+        // Ignore transient refresh failure
+      }
+    },
+    [syncSinglePublicSnapshot]
+  );
+
+  const pollPendingClientApprovals = useCallback(
+    async (force: boolean) => {
+      if (publicShareId || (!isAuthenticated && !localSessionActive)) {
+        return;
+      }
+      const now = Date.now();
+      if (!force && now - lastApprovalPollAtRef.current < 20_000) {
+        return;
+      }
+      const sharedQuotes = [...quotationsRef.current]
+        .filter(
+          (q) =>
+            Boolean(q.publicShareId) &&
+            !inFlightApprovalShareIdsRef.current.has(q.publicShareId!)
+        )
+        .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+        .slice(0, 16);
+      if (sharedQuotes.length === 0) return;
+
+      lastApprovalPollAtRef.current = now;
+
+      for (const q of sharedQuotes) {
+        await syncSinglePublicSnapshot(q);
+      }
+    },
+    [isAuthenticated, localSessionActive, publicShareId, syncSinglePublicSnapshot]
   );
 
   useEffect(() => {
-    if (!pendingApprovalShareKey) return;
+    if (!sharedPublicDocsKey) return;
     void pollPendingClientApprovals(true);
-  }, [pendingApprovalShareKey, pollPendingClientApprovals]);
+  }, [sharedPublicDocsKey, pollPendingClientApprovals]);
 
   useEffect(() => {
     if (publicShareId || (!isAuthenticated && !localSessionActive)) {
@@ -3157,6 +3202,8 @@ function WingsAppContent() {
             onOpenPublicQuote={openPublicPreview}
             onConvertDocument={handleConvertDocument}
             onSaveQuotation={handleSaveQuotation}
+            publicTelemetryByShareId={publicTelemetryByShareId}
+            onRefreshPublicTelemetry={handleRefreshPublicTelemetry}
           />
         );
 
@@ -3164,6 +3211,8 @@ function WingsAppContent() {
         return (
           <KanbanPipelineView
             quotations={quotations}
+            publicTelemetryByShareId={publicTelemetryByShareId}
+            onRefreshPublicTelemetry={handleRefreshPublicTelemetry}
             onOpenQuotation={(q) => {
               setActiveQuotation(q);
               setActiveTab('builder');

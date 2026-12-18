@@ -3,7 +3,10 @@ import {
   CurrencyCode,
   ElementTransform,
   PresetLayoutConfig,
+  PublicActivityEvent,
+  PublicActivityEventType,
   PublicQuoteSnapshot,
+  PublicViewTelemetry,
   QrVerificationConfig,
   Quotation,
   QuotationPayload,
@@ -453,6 +456,8 @@ export function normalizePublicQuoteSnapshot(
         }
       : normalizedQuote.clientApproval;
 
+  const normalizedViewTelemetry = normalizeViewTelemetry(raw.viewTelemetry);
+
   return {
     shareId: String(raw.shareId),
     ownerId: String(raw.ownerId || normalizedQuote.ownerId || ''),
@@ -465,8 +470,55 @@ export function normalizePublicQuoteSnapshot(
     presetData: normalizedPreset,
     verificationConfig: normalizedVerification,
     ...(resolvedApproval ? { clientApproval: resolvedApproval } : {}),
+    ...(normalizedViewTelemetry ? { viewTelemetry: normalizedViewTelemetry } : {}),
     createdAt: raw.createdAt || new Date().toISOString(),
     updatedAt: raw.updatedAt || new Date().toISOString(),
+  };
+}
+
+const VALID_PUBLIC_ACTIVITY_TYPES = new Set<PublicActivityEventType>([
+  'page_view',
+  'pdf_downloaded',
+  'png_downloaded',
+  'whatsapp_clicked',
+  'email_clicked',
+  'ai_question_asked',
+  'tier_switched',
+  'quote_signed',
+]);
+
+export function normalizeViewTelemetry(
+  raw: Partial<PublicViewTelemetry> | null | undefined
+): PublicViewTelemetry | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const totalViews = Number.isFinite(Number(raw.totalViews))
+    ? Math.max(0, Math.min(1_000_000, Math.floor(Number(raw.totalViews))))
+    : 0;
+  const recentEvents: PublicActivityEvent[] = Array.isArray(raw.recentEvents)
+    ? raw.recentEvents
+        .filter((ev): ev is PublicActivityEvent => Boolean(ev && typeof ev === 'object'))
+        .filter((ev) => VALID_PUBLIC_ACTIVITY_TYPES.has(ev.type))
+        .slice(0, 25)
+        .map((ev) => ({
+          type: ev.type,
+          ...(typeof ev.detail === 'string' && ev.detail.trim()
+            ? { detail: ev.detail.trim().slice(0, 120) }
+            : {}),
+          at: typeof ev.at === 'string' ? ev.at.slice(0, 64) : '',
+          location: typeof ev.location === 'string' ? ev.location.slice(0, 180) : 'Unknown location',
+          device: typeof ev.device === 'string' ? ev.device.slice(0, 120) : 'Unknown Device',
+          browser: typeof ev.browser === 'string' ? ev.browser.slice(0, 80) : 'Unknown Browser',
+        }))
+    : [];
+  if (totalViews === 0 && recentEvents.length === 0 && !raw.lastViewedAt) {
+    return undefined;
+  }
+  return {
+    totalViews,
+    lastViewedAt: typeof raw.lastViewedAt === 'string' ? raw.lastViewedAt.slice(0, 64) : '',
+    lastLocation: typeof raw.lastLocation === 'string' ? raw.lastLocation.slice(0, 180) : '',
+    lastDevice: typeof raw.lastDevice === 'string' ? raw.lastDevice.slice(0, 120) : '',
+    recentEvents,
   };
 }
 

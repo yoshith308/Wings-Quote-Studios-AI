@@ -277,7 +277,8 @@ export function parseUserAgentSummary(rawUserAgent: string): {
   const firefoxMatch = ua.match(/(?:Firefox|FxiOS)\/([\d.]+)/i);
   const safariMatch = ua.match(/Version\/([\d.]+).*Safari/i);
 
-  if (edgeMatch) browser = `Microsoft Edge ${edgeMatch[1].split('.')[0]}`;
+  if (/\bWhatsApp\b/i.test(ua)) browser = 'WhatsApp In-App Browser';
+  else if (edgeMatch) browser = `Microsoft Edge ${edgeMatch[1].split('.')[0]}`;
   else if (oprMatch) browser = `Opera ${oprMatch[1].split('.')[0]}`;
   else if (chromeMatch && !/Edg|OPR/i.test(ua))
     browser = `Google Chrome ${chromeMatch[1].split('.')[0]}`;

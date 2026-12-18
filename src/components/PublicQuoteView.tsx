@@ -38,6 +38,7 @@ import type {
   ClientApprovalRecord,
   CurrencyCode,
   PackageTierName,
+  PublicActivityEventType,
   PublicQuoteSnapshot,
   QrPortalSectionId,
   Quotation,
@@ -69,7 +70,9 @@ import {
   type PublicRouteKind,
 } from '../utils/quoteShareState';
 import {
+  buildPublicClientResponseText,
   resolvePortalHeaderBranding,
+  resolvePublicAiInitialGreeting,
   resolvePublicPortalContactDetails,
 } from '../utils/qrPortalSync';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
@@ -272,7 +275,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
               : routeKind === 'notice' || normalized.quoteData.payload.documentMode === 'note'
                 ? 'note'
                 : 'quotation';
-          const resolvedBranding = resolvePortalHeaderBranding(
+          const initialGreeting = resolvePublicAiInitialGreeting(
             normalized.verificationConfig,
             resolvedMode
           );
@@ -280,7 +283,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
             {
               id: 'welcome',
               role: 'assistant',
-              text: resolvedBranding.aiGreeting,
+              text: initialGreeting,
             },
           ]);
         }
@@ -321,6 +324,55 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
       onToggleTheme();
     }
   }, [snapshot, isDark, onToggleTheme]);
+
+  // Silent, zero-friction public activity telemetry (never shows popups or blocks UI)
+  const trackPublicActivity = (
+    eventType: PublicActivityEventType,
+    detail?: string,
+    targetShareId?: string
+  ) => {
+    const sid = (targetShareId || snapshot?.shareId || shareId || '').trim();
+    if (!sid || typeof window === 'undefined') return;
+    let timezone: string | undefined;
+    try {
+      timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+    } catch {
+      timezone = undefined;
+    }
+    const cleanDetail = typeof detail === 'string' ? detail.trim().slice(0, 120) : undefined;
+    void fetch(`/api/public-quotes/${encodeURIComponent(sid)}/track-activity`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({
+        eventType,
+        ...(cleanDetail ? { detail: cleanDetail } : {}),
+        ...(timezone ? { timezone } : {}),
+      }),
+    }).catch(() => {
+      // Silent best-effort telemetry; never disturb client experience
+    });
+  };
+
+  // Fire silent page_view once per browser session per shareId once snapshot loads cleanly
+  useEffect(() => {
+    if (!snapshot?.shareId || typeof window === 'undefined') return;
+    const sessionKey = `wings_public_pv_${snapshot.shareId}`;
+    try {
+      if (window.sessionStorage.getItem(sessionKey) === '1') return;
+      window.sessionStorage.setItem(sessionKey, '1');
+    } catch {
+      // Ignore storage access errors in private iframes
+    }
+    const modeLabel =
+      routeKind === 'invoice' || snapshot.quoteData.payload.documentMode === 'invoice'
+        ? 'Invoice'
+        : routeKind === 'notice' || snapshot.quoteData.payload.documentMode === 'note'
+          ? 'Official Note'
+          : 'Quotation';
+    trackPublicActivity('page_view', `${modeLabel} #${snapshot.quoteNumber}`, snapshot.shareId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot?.shareId]);
 
   const availablePackageTiers = useMemo(
     () => extractAvailablePackageTiers(snapshot?.quoteData.payload.lineItems || []),
@@ -462,6 +514,10 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
         }
       );
       setExportNotice(`Downloaded ${snapshot.quoteNumber}.${format}`);
+      trackPublicActivity(
+        format === 'pdf' ? 'pdf_downloaded' : 'png_downloaded',
+        `${snapshot.quoteNumber}.${format}`
+      );
       setTimeout(() => setExportNotice(null), 3000);
       await new Promise((r) => setTimeout(r, 950));
     } catch (err) {
@@ -519,6 +575,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     setMessages(nextHistory);
     setQuestion('');
     setAsking(true);
+    trackPublicActivity('ai_question_asked', q.slice(0, 96));
 
     try {
       const resp = await fetch('/api/ai/public-quote-qa', {
@@ -695,28 +752,20 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     simulatedQuote.payload.companyEmail
   );
   const cleanWhatsAppDigits = resolvedContact.cleanWhatsAppDigits;
-  const buildClientResponseText = (mode: 'approve' | 'revision') => {
-    const docWord = isInvoiceMode ? 'Invoice' : isNoteMode ? 'Note' : 'Quotation';
-    const header =
-      mode === 'approve'
-        ? isInvoiceMode
-          ? `Payment Confirmation for Invoice #${simulatedQuote.quoteNumber}`
-          : `${docWord} APPROVED: #${simulatedQuote.quoteNumber}`
-        : `Billing / Revision Inquiry for ${docWord} #${simulatedQuote.quoteNumber}`;
-    return [
-      header,
-      `Client: ${simulatedQuote.payload.customerName || 'Client'}`,
-      isInvoiceMode
-        ? `Invoice Total: ${formatMoney(simulatedQuote.grandTotal, previewCurrency)}`
-        : `Simulated Volume: ${volumeMultiplier}× · Total: ${formatMoney(simulatedQuote.grandTotal, previewCurrency)}`,
-      clientPoRef.trim() ? `Client PO / Remittance Ref: ${clientPoRef.trim()}` : '',
-      clientNote.trim() ? `Notes: ${clientNote.trim()}` : '',
-      `Verification Hash: ${fingerprintHash}`,
-      `Portal Link: ${publicUrl}`,
-    ]
-      .filter(Boolean)
-      .join('\n');
-  };
+  const buildClientResponseText = (mode: 'approve' | 'revision') =>
+    buildPublicClientResponseText({
+      mode,
+      documentMode: activeDocMode,
+      quoteNumber: simulatedQuote.quoteNumber,
+      customerName: simulatedQuote.payload.customerName,
+      noteSubject: simulatedQuote.payload.noteSubject,
+      formattedTotal: formatMoney(simulatedQuote.grandTotal, previewCurrency),
+      volumeMultiplier,
+      clientPoRef,
+      clientNote,
+      fingerprintHash,
+      publicUrl,
+    });
 
   const safeCtaUrl =
     cfg.customCtaUrl && /^https?:\/\//i.test(cfg.customCtaUrl.trim())
@@ -1192,7 +1241,12 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                                       type="button"
                                       disabled={optionsLocked}
                                       data-testid={`public-tier-btn-${tier}`}
-                                      onClick={() => setClientSelectedTier(tier)}
+                                      onClick={() => {
+                                        setClientSelectedTier(tier);
+                                        if (activeTierForDisplay !== tier) {
+                                          trackPublicActivity('tier_switched', `Selected ${tier} tier`);
+                                        }
+                                      }}
                                       className={`px-4 py-2 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-65 disabled:cursor-not-allowed ${
                                         isSelected
                                           ? 'liquid-btn-primary'
@@ -1387,6 +1441,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                               )}`}
                               target="_blank"
                               rel="noreferrer"
+                              onClick={() => trackPublicActivity('whatsapp_clicked', 'WhatsApp Sales')}
                               className={`liquid-btn-ghost px-4 py-2 ${btnRadius} text-xs font-semibold flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300`}
                             >
                               <MessageCircle className="w-3.5 h-3.5" />
@@ -1446,6 +1501,16 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                               )}`}
                               target="_blank"
                               rel="noreferrer"
+                              onClick={() =>
+                                trackPublicActivity(
+                                  'whatsapp_clicked',
+                                  clientActionMode === 'approve'
+                                    ? isNoteMode
+                                      ? 'WhatsApp Note Acknowledgment'
+                                      : 'WhatsApp Approval / Confirmation'
+                                    : 'WhatsApp Inquiry'
+                                )
+                              }
                               className={`liquid-btn-primary px-4 py-2 ${btnRadius} text-xs font-semibold inline-flex items-center gap-1.5`}
                             >
                               <MessageCircle className="w-3.5 h-3.5" />
@@ -1473,6 +1538,12 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                                   ? `${isInvoiceMode ? 'Payment Confirmation — Invoice' : isNoteMode ? 'Acknowledgment — Note' : 'Order Approval — Quotation'} #${simulatedQuote.quoteNumber}`
                                   : `Inquiry / Revision Request — ${isInvoiceMode ? 'Invoice' : isNoteMode ? 'Note' : 'Quotation'} #${simulatedQuote.quoteNumber}`
                               )}&body=${encodeURIComponent(buildClientResponseText(clientActionMode))}`}
+                              onClick={() =>
+                                trackPublicActivity(
+                                  'email_clicked',
+                                  clientActionMode === 'approve' ? 'Email Response' : 'Email Inquiry'
+                                )
+                              }
                               className={`liquid-btn-ghost px-4 py-2 ${btnRadius} text-xs font-semibold inline-flex items-center gap-1.5`}
                             >
                               <Mail className="w-3.5 h-3.5" />
@@ -1727,6 +1798,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                             <a
                               href={`mailto:${resolvedContact.displayEmail}`}
                               data-testid="public-portal-contact-email"
+                              onClick={() => trackPublicActivity('email_clicked', 'Support Email')}
                               className="inline-flex items-center gap-1 hover:underline"
                             >
                               <Mail className="w-3.5 h-3.5" />
@@ -1739,6 +1811,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                               target="_blank"
                               rel="noreferrer"
                               data-testid="public-portal-contact-whatsapp"
+                              onClick={() => trackPublicActivity('whatsapp_clicked', 'Support WhatsApp')}
                               className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 hover:underline"
                             >
                               <MessageCircle className="w-3.5 h-3.5" />
@@ -1914,6 +1987,10 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
               : prev
           );
           setExportNotice(`Quotation #${simulatedQuote.quoteNumber} approved and signed by ${approval.signerName}.`);
+          trackPublicActivity(
+            'quote_signed',
+            `Signed by ${approval.signerName}${approval.selectedPackageTier ? ` · ${approval.selectedPackageTier}` : ''}`
+          );
         }}
       />
     </div>

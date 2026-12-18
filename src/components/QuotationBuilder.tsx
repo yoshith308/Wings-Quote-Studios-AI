@@ -112,6 +112,7 @@ import {
 } from '../utils/documentSettings';
 import { saveLongTermWorkspaceConfig } from '../utils/liquidGlassTokens';
 import { runLiquidMorph } from '../utils/viewTransitionMorph';
+import { copyTextSafely } from '../utils/safeClipboard';
 import {
   OFFICIAL_WINGS_BOTTOM_BORDER_PATH,
   OFFICIAL_WINGS_LOGO_PATH,
@@ -6086,7 +6087,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   type="button"
                   data-testid="qr-modal-copy-url-btn"
                   onClick={() => {
-                    void navigator.clipboard.writeText(qrShareUrl);
+                    void copyTextSafely(qrShareUrl);
                     setCopiedUrl(true);
                     setTimeout(() => setCopiedUrl(false), 2000);
                   }}

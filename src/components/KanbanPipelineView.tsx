@@ -10,16 +10,25 @@ import {
   Search,
   Sparkles,
 } from 'lucide-react';
-import type { DocumentMode, Quotation, QuotationStatus } from '../types';
+import type {
+  DocumentMode,
+  PublicViewTelemetry,
+  Quotation,
+  QuotationStatus,
+} from '../types';
 import { formatMoney } from '../utils/calculations';
+import { resolveDocumentMode } from '../utils/quoteShareState';
 import {
   KANBAN_COLUMNS,
   groupQuotationsByKanbanStage,
   type KanbanStageId,
 } from '../utils/pipelineEngine';
+import { ViewerActivityBadge } from './ViewerActivityBadge';
 
 interface KanbanPipelineViewProps {
   quotations: Quotation[];
+  publicTelemetryByShareId?: Record<string, PublicViewTelemetry>;
+  onRefreshPublicTelemetry?: (shareId: string) => Promise<void>;
   onOpenQuotation: (quote: Quotation) => void;
   onUpdateStatus: (quoteId: string, status: QuotationStatus) => Promise<void>;
   onNewQuotation: (mode?: DocumentMode) => void;
@@ -27,6 +36,8 @@ interface KanbanPipelineViewProps {
 
 export const KanbanPipelineView: React.FC<KanbanPipelineViewProps> = ({
   quotations,
+  publicTelemetryByShareId,
+  onRefreshPublicTelemetry,
   onOpenQuotation,
   onUpdateStatus,
   onNewQuotation,
@@ -304,6 +315,23 @@ export const KanbanPipelineView: React.FC<KanbanPipelineViewProps> = ({
                               </span>
                             )}
                           </div>
+
+                          {quote.publicShareId && (
+                            <div className="flex items-center">
+                              <ViewerActivityBadge
+                                compact
+                                shareId={quote.publicShareId}
+                                quoteNumber={quote.quoteNumber}
+                                documentMode={resolveDocumentMode(
+                                  quote.payload.documentMode,
+                                  undefined,
+                                  quote
+                                )}
+                                telemetry={publicTelemetryByShareId?.[quote.publicShareId]}
+                                onRefresh={onRefreshPublicTelemetry}
+                              />
+                            </div>
+                          )}
 
                           <div className="pt-2 border-t border-slate-900/8 dark:border-white/10 flex items-center justify-between gap-2">
                             <span className="inline-flex items-center gap-1 text-[10px] font-mono-num text-slate-500 dark:text-slate-400">

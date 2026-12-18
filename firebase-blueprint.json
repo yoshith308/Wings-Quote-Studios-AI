@@ -157,6 +157,7 @@
         "presetData": { "type": "object" },
         "verificationConfig": { "type": "object" },
         "clientApproval": { "type": "object" },
+        "viewTelemetry": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

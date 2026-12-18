@@ -5,11 +5,14 @@ import { DEFAULT_QR_VERIFICATION } from './defaultPresets';
 import { computeQuoteFingerprint, normalizePublicQuoteSnapshot } from './publicQuoteNormalizer';
 import {
   applyVerificationConfigToSnapshotMap,
+  buildPublicClientResponseText,
   collectPropagatableShareIds,
+  DEFAULT_NOTE_AI_GREETING,
   FACTORY_PLACEHOLDER_EMAIL,
   FACTORY_PLACEHOLDER_PHONE,
   FACTORY_PLACEHOLDER_WHATSAPP,
   resolvePortalHeaderBranding,
+  resolvePublicAiInitialGreeting,
   resolvePublicPortalContactDetails,
   syncCompanyContactsIntoQrConfig,
 } from './qrPortalSync';
@@ -240,4 +243,86 @@ test('syncCompanyContactsIntoQrConfig updates empty or factory-default QR contac
   assert.equal(customPreserved.contactWhatsApp, '+94 77 765 4321');
   assert.equal(customPreserved.contactEmail, 'qr-desk@myfactory.lk');
 });
+
+test('buildPublicClientResponseText formats Official Note acknowledgments and inquiries without volume, totals, or quotation approval wording', () => {
+  const ack = buildPublicClientResponseText({
+    mode: 'approve',
+    documentMode: 'note',
+    quoteNumber: 'WE-NTC-2612-900012',
+    customerName: 'Apex Distributors',
+    noteSubject: 'Factory Holiday Closure Schedule',
+    formattedTotal: 'Rs. 120,000.00',
+    volumeMultiplier: 2,
+    clientPoRef: 'PO-9981',
+    clientNote: 'Noted with thanks.',
+    fingerprintHash: 'ABCD-1234',
+    publicUrl: 'https://wings.example.com/?notice=abc123',
+  });
+  assert.match(ack, /^Note Receipt Acknowledged: #WE-NTC-2612-900012/);
+  assert.match(ack, /Subject: Factory Holiday Closure Schedule/);
+  assert.match(ack, /Client: Apex Distributors/);
+  assert.match(ack, /Notes: Noted with thanks\./);
+  assert.match(ack, /Verification Hash: ABCD-1234/);
+  assert.match(ack, /Portal Link: https:\/\/wings\.example\.com\/\?notice=abc123/);
+  assert.doesNotMatch(ack, /Simulated Volume|Total:|Note APPROVED|PO \/ Remittance/i);
+
+  const inquiry = buildPublicClientResponseText({
+    mode: 'revision',
+    documentMode: 'note',
+    quoteNumber: 'WE-NTC-2612-900012',
+    customerName: 'Apex Distributors',
+    noteSubject: 'Factory Holiday Closure Schedule',
+    clientNote: 'Will dispatch resume on Monday?',
+    fingerprintHash: 'ABCD-1234',
+    publicUrl: 'https://wings.example.com/?notice=abc123',
+  });
+  assert.match(inquiry, /^Inquiry regarding Note #WE-NTC-2612-900012/);
+  assert.doesNotMatch(inquiry, /Billing \/ Revision|Simulated Volume|Total:/i);
+
+  // Quotation mode retains full commercial summary
+  const quoteApprove = buildPublicClientResponseText({
+    mode: 'approve',
+    documentMode: 'quotation',
+    quoteNumber: 'WE-Q-2612-100008',
+    customerName: 'Primo Lanka',
+    formattedTotal: 'Rs. 250,000.00',
+    volumeMultiplier: 2,
+    clientPoRef: 'PO-445',
+    fingerprintHash: 'EFGH-5678',
+    publicUrl: 'https://wings.example.com/?quote=q123',
+  });
+  assert.match(quoteApprove, /Quotation APPROVED: #WE-Q-2612-100008/);
+  assert.match(quoteApprove, /Simulated Volume: 2× · Total: Rs\. 250,000\.00/);
+  assert.match(quoteApprove, /Client PO \/ Remittance Ref: PO-445/);
+});
+
+test('resolvePublicAiInitialGreeting uses clean Official Note copy when greeting is empty or contains default Quotation wording', () => {
+  assert.equal(resolvePublicAiInitialGreeting({}, 'note'), DEFAULT_NOTE_AI_GREETING);
+  assert.equal(
+    resolvePublicAiInitialGreeting({ aiGreeting: '' }, 'note'),
+    DEFAULT_NOTE_AI_GREETING
+  );
+  assert.equal(
+    resolvePublicAiInitialGreeting(
+      { aiGreeting: 'Ask me about pricing, VAT, delivery terms, or discounts.' },
+      'note'
+    ),
+    DEFAULT_NOTE_AI_GREETING
+  );
+  assert.equal(
+    resolvePublicAiInitialGreeting(
+      { aiGreeting: 'Hello! I can help with this verified quotation.' },
+      'note'
+    ),
+    DEFAULT_NOTE_AI_GREETING
+  );
+  assert.equal(
+    resolvePublicAiInitialGreeting(
+      { aiGreeting: 'Welcome to Wings Official Notices Desk.' },
+      'note'
+    ),
+    'Welcome to Wings Official Notices Desk.'
+  );
+});
+
 
