@@ -22,6 +22,7 @@ import {
 import { NavTab, UserProfile } from '../types';
 import { classifyDockPointerGesture } from '../utils/tabDockEngine';
 import { useSafeAvatarUrl } from '../utils/safeAvatar';
+import { LiquidGlassVoiceOrb } from './LiquidGlassVoiceOrb';
 
 export interface DockNavItem {
   id: NavTab;
@@ -166,7 +167,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             }`}
             title="Autonomous AI Quotation Assistant & Virtual Cursor"
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <LiquidGlassVoiceOrb size="xs" phase={aiOpen ? 'listening' : 'idle'} />
             <span className="hidden sm:inline">AI Cursor</span>
           </motion.button>
 

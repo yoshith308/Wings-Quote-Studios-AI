@@ -58,10 +58,7 @@ export const AI_PROVIDER_DEFINITIONS: Record<ExternalAiProviderId, AiProviderDef
     label: 'Google Gemini',
     shortLabel: 'Gemini',
     keyHint: 'AIza...',
-    models: [
-      { model: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
-      { model: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' },
-    ],
+    models: [{ model: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' }],
   },
   openai: {
     id: 'openai',
@@ -195,7 +192,9 @@ export function saveCustomAiKeys(keys: CustomAiProviderKey[]): void {
 export function addCustomAiKey(input: {
   apiKey: string;
   nickname?: string;
-}): { ok: true; key: CustomAiProviderKey; keys: CustomAiProviderKey[] } | { ok: false; error: string } {
+}):
+  | { ok: true; key: CustomAiProviderKey; keys: CustomAiProviderKey[]; alreadySaved?: boolean }
+  | { ok: false; error: string } {
   const trimmedKey = String(input.apiKey || '').trim();
   const detected = detectAiProviderFromKey(trimmedKey);
   if (!detected) {
@@ -209,6 +208,10 @@ export function addCustomAiKey(input: {
   const existing = loadCustomAiKeys();
   const duplicate = existing.find((k) => k.apiKey === trimmedKey);
   if (duplicate) {
+    if (duplicate.provider === 'gemini') {
+      saveSelectedAiModelId(`${duplicate.id}::gemini-4-hydrogen`);
+      return { ok: true, key: duplicate, keys: existing, alreadySaved: true };
+    }
     return { ok: false, error: 'This API key is already saved in your browser.' };
   }
 
@@ -242,7 +245,22 @@ export function removeCustomAiKey(keyId: string): CustomAiProviderKey[] {
 export function loadSelectedAiModelId(): string {
   if (typeof window === 'undefined') return WINGS_DEFAULT_MODEL_OPTION.id;
   try {
-    return window.localStorage.getItem(STORAGE_SELECTED_MODEL_KEY) || WINGS_DEFAULT_MODEL_OPTION.id;
+    const raw = window.localStorage.getItem(STORAGE_SELECTED_MODEL_KEY);
+    if (!raw) return WINGS_DEFAULT_MODEL_OPTION.id;
+    const sepIdx = raw.indexOf('::');
+    if (sepIdx > 0) {
+      const keyId = raw.slice(0, sepIdx);
+      const model = raw.slice(sepIdx + 2).trim();
+      const savedKeys = loadCustomAiKeys();
+      const matchedKey = savedKeys.find((k) => k.id === keyId);
+      const isGeminiModelString = /^gemini-/i.test(model) || matchedKey?.provider === 'gemini';
+      if (isGeminiModelString && model !== 'gemini-4-hydrogen') {
+        const migrated = `${keyId}::gemini-4-hydrogen`;
+        window.localStorage.setItem(STORAGE_SELECTED_MODEL_KEY, migrated);
+        return migrated;
+      }
+    }
+    return raw;
   } catch {
     return WINGS_DEFAULT_MODEL_OPTION.id;
   }
@@ -251,10 +269,16 @@ export function loadSelectedAiModelId(): string {
 export function saveSelectedAiModelId(modelOptionId: string): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(
-      STORAGE_SELECTED_MODEL_KEY,
-      modelOptionId || WINGS_DEFAULT_MODEL_OPTION.id
-    );
+    let nextId = modelOptionId || WINGS_DEFAULT_MODEL_OPTION.id;
+    const sepIdx = nextId.indexOf('::');
+    if (sepIdx > 0) {
+      const keyId = nextId.slice(0, sepIdx);
+      const model = nextId.slice(sepIdx + 2).trim();
+      if (/^gemini-/i.test(model) && model !== 'gemini-4-hydrogen') {
+        nextId = `${keyId}::gemini-4-hydrogen`;
+      }
+    }
+    window.localStorage.setItem(STORAGE_SELECTED_MODEL_KEY, nextId);
     emitKeysChanged();
   } catch {
     // ignore
@@ -294,7 +318,7 @@ export function resolveActiveCustomAiHeaders(
   if (!found || !found.apiKey) return {};
   return {
     'x-byok-provider': found.provider,
-    'x-byok-model': model,
+    'x-byok-model': found.provider === 'gemini' ? 'gemini-4-hydrogen' : model,
     'x-byok-key': found.apiKey,
   };
 }

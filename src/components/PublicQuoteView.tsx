@@ -36,6 +36,7 @@ import {
   Radio,
 } from 'lucide-react';
 import { LiveVoiceStage, type LiveVoiceLanguage } from './LiveVoiceStage';
+import { LiquidGlassVoiceOrb } from './LiquidGlassVoiceOrb';
 import type {
   ClientApprovalRecord,
   CurrencyCode,
@@ -1962,18 +1963,17 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                   }}
                   onSubmitTranscript={(spoken) => handleAsk(spoken, { fromLiveVoice: true })}
                   onEnd={() => setPublicLiveOpen(false)}
-                  useServerTts={false}
+                  useServerTts={true}
+                  ttsEndpoint="/api/ai/public-tts"
                   useServerTranscribeFallback={false}
                 />
 
                 <div className="px-5 py-4 border-b border-slate-900/10 dark:border-sky-200/15 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0"
-                      style={{ backgroundColor: cfg.accentColor || '#0284c7' }}
-                    >
-                      <Sparkles className="w-4 h-4" />
-                    </div>
+                    <LiquidGlassVoiceOrb
+                      size="sm"
+                      phase={publicLiveOpen ? 'listening' : 'idle'}
+                    />
                     <div className="min-w-0">
                       <h2 className="font-display font-bold text-sm text-slate-900 dark:text-white truncate">
                         {isInvoiceMode

@@ -32,18 +32,16 @@ export interface CustomAiRequestHeaders {
 
 export const DEFAULT_GEMINI_TEXT_MODEL = 'gemini-4-hydrogen';
 
-const LEGACY_GEMINI_MODEL_RE =
-  /^(gemini-1\.|gemini-2\.|gemini-pro|gemini-flash|gemini-3\.1-flash-lite|default|auto)/i;
-
 /**
- * Normalizes any missing, blank, or legacy Gemini model name to `'gemini-4-hydrogen'`.
+ * Normalizes any custom Gemini text model string strictly to `'gemini-4-hydrogen'`
+ * so all Google Gemini keys always run on Gemini 4 Hydrogen for text/chat operations.
  */
 export function normalizeGeminiModelId(rawModel?: string): string {
   const trimmed = String(rawModel || '').trim();
-  if (!trimmed || LEGACY_GEMINI_MODEL_RE.test(trimmed)) {
+  if (!trimmed || trimmed !== DEFAULT_GEMINI_TEXT_MODEL) {
     return DEFAULT_GEMINI_TEXT_MODEL;
   }
-  return trimmed;
+  return DEFAULT_GEMINI_TEXT_MODEL;
 }
 
 export function parseCustomAiHeaders(

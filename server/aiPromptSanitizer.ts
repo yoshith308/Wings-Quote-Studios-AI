@@ -6,6 +6,7 @@
  *    prices can NEVER reach Gemini or leak to external clients.
  */
 
+import { EndSensitivity, StartSensitivity } from '@google/genai';
 import { resolvePublicPortalContactDetails } from '../src/utils/qrPortalSync.js';
 
 const MEDIA_KEY_NAMES = new Set([
@@ -542,3 +543,89 @@ export function preparePublicSnapshotForAi(
     },
   };
 }
+
+// =========================================================================
+// Live Voice Patient Turn-Taking VAD, Sinhala (si-LK) TTS & Verbatim STT Helpers
+// =========================================================================
+
+export const LIVE_VOICE_VAD_SILENCE_MS = 1800;
+export const LIVE_VOICE_VAD_PREFIX_PADDING_MS = 350;
+
+/**
+ * Returns the patient automatic voice activity detection config for `gemini-4-live`
+ * so the model waits 1.8s of genuine silence before taking its turn and never cuts off
+ * long English or Sinhala sentences mid-thought.
+ */
+export function buildGeminiLiveVadConfig() {
+  return {
+    automaticActivityDetection: {
+      disabled: false,
+      startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
+      endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+      prefixPaddingMs: LIVE_VOICE_VAD_PREFIX_PADDING_MS,
+      silenceDurationMs: LIVE_VOICE_VAD_SILENCE_MS,
+    },
+  };
+}
+
+const SINHALA_UNICODE_RE = /[\u0D80-\u0DFF]/;
+
+export function hasSinhalaScript(text: string): boolean {
+  return SINHALA_UNICODE_RE.test(String(text || ''));
+}
+
+export interface ResolvedTtsSpeechConfig {
+  cleanText: string;
+  languageCode: 'si-LK' | 'en-US';
+  isSinhala: boolean;
+  voiceName: string;
+  style: string;
+}
+
+const ALLOWED_TTS_VOICES = new Set(['Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir', 'Aoede']);
+
+/**
+ * Auto-detects Sinhala Unicode (`\u0D80-\u0DFF`) or explicit `si-LK` language preference
+ * and resolves the calm, unhurried speech configuration for `gemini-3.8-flash-tts`.
+ */
+export function resolveTtsSpeechConfig(
+  text: string,
+  language?: string,
+  voiceName = 'Kore',
+  maxChars = 1200
+): ResolvedTtsSpeechConfig {
+  const safeMax = Math.max(1, Math.min(2000, Math.floor(maxChars)));
+  const cleanText = String(text || '').trim().slice(0, safeMax);
+  const normalizedLang = String(language || 'auto').trim().toLowerCase();
+  const isSinhala =
+    normalizedLang === 'si-lk' || normalizedLang === 'si' || hasSinhalaScript(cleanText);
+  const safeVoice = ALLOWED_TTS_VOICES.has(voiceName) ? voiceName : 'Kore';
+
+  return {
+    cleanText,
+    languageCode: isSinhala ? 'si-LK' : 'en-US',
+    isSinhala,
+    voiceName: safeVoice,
+    style: isSinhala
+      ? 'Warm, natural Sri Lankan Sinhala speaker, calm and unhurried pace, clear pronunciation'
+      : 'Warm, calm, unhurried executive enterprise assistant, clear pronunciation',
+  };
+}
+
+/**
+ * Builds the verbatim transcription prompt for `gemini-3.5-transcribe` so long Sinhala,
+ * Singlish, and English voice turns are transcribed word-for-word without truncation.
+ */
+export function buildVerbatimTranscriptionPrompt(language?: string): string {
+  const normalizedLang = String(language || 'auto').trim().toLowerCase();
+  const hint =
+    normalizedLang === 'si-lk' || normalizedLang === 'si'
+      ? 'The speaker is primarily speaking Sri Lankan Sinhala (සිංහල), possibly mixing English business terms (Singlish). Transcribe Sinhala words in natural Sinhala Unicode script (සිංහල) and English words in English.'
+      : normalizedLang === 'en-us' || normalizedLang === 'en'
+        ? 'The speaker is primarily speaking English, possibly with Sri Lankan business names or Sinhala phrases. Transcribe verbatim in the exact spoken language(s).'
+        : 'The speaker may speak Sri Lankan Sinhala (සිංහල), English, or mixed Sri Lankan Singlish. Transcribe Sinhala in natural Sinhala Unicode script (සිංහල) and English words in English.';
+
+  return `${hint}
+STRICT VERBATIM RULE: Transcribe EVERY word, number, SKU, quantity, and clause of long sentences completely from start to finish. Do NOT summarize, paraphrase, skip clauses, translate, or truncate. Output ONLY the clean verbatim transcript text.`;
+}
+

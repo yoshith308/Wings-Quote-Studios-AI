@@ -8,7 +8,12 @@ import {
   preparePublicSnapshotForAi,
   PUBLIC_AI_ISOLATION_GUARD,
   HIDDEN_PRICE_SYSTEM_GUARD,
+  buildGeminiLiveVadConfig,
+  resolveTtsSpeechConfig,
+  buildVerbatimTranscriptionPrompt,
+  hasSinhalaScript,
 } from './aiPromptSanitizer.ts';
+import { EndSensitivity, StartSensitivity } from '@google/genai';
 import { parseCustomAiHeaders, normalizeAlternatingTurns } from './customAiProxy.ts';
 
 describe('stripHeavyMediaForPrompt', () => {
@@ -350,5 +355,53 @@ describe('parseCustomAiHeaders & normalizeAlternatingTurns', () => {
       'Fallback prompt'
     );
     assert.deepEqual(emptyTurns, [{ role: 'user', content: 'Fallback prompt' }]);
+  });
+});
+
+describe('Patient Live Voice VAD, Sinhala (si-LK) TTS & Verbatim Transcription Helpers', () => {
+  it('configures patient automaticActivityDetection with silenceDurationMs >= 1800 and LOW start/end sensitivities', () => {
+    const vad = buildGeminiLiveVadConfig();
+    assert.equal(vad.automaticActivityDetection.disabled, false);
+    assert.equal(
+      vad.automaticActivityDetection.startOfSpeechSensitivity,
+      StartSensitivity.START_SENSITIVITY_LOW
+    );
+    assert.equal(
+      vad.automaticActivityDetection.endOfSpeechSensitivity,
+      EndSensitivity.END_SENSITIVITY_LOW
+    );
+    assert.equal(vad.automaticActivityDetection.prefixPaddingMs, 350);
+    assert.equal(vad.automaticActivityDetection.silenceDurationMs >= 1800, true);
+  });
+
+  it('auto-detects Sinhala Unicode script and sets si-LK with calm Sri Lankan Sinhala speaking style', () => {
+    const sinhalaText = 'ආයුබෝවන්, මෙම කොටේෂන් පත්‍රයේ මුළු මුදල රුපියල් 425,000 කි.';
+    assert.equal(hasSinhalaScript(sinhalaText), true);
+    assert.equal(hasSinhalaScript('Hello, the quotation total is LKR 425,000.'), false);
+
+    const autoDetected = resolveTtsSpeechConfig(sinhalaText, 'auto', 'Kore', 1200);
+    assert.equal(autoDetected.languageCode, 'si-LK');
+    assert.equal(autoDetected.isSinhala, true);
+    assert.equal(autoDetected.style.toLowerCase().includes('sinhala'), true);
+    assert.equal(autoDetected.style.toLowerCase().includes('calm'), true);
+
+    const explicitSi = resolveTtsSpeechConfig('Total is LKR 425,000', 'si-LK', 'Zephyr', 500);
+    assert.equal(explicitSi.languageCode, 'si-LK');
+    assert.equal(explicitSi.voiceName, 'Zephyr');
+
+    const english = resolveTtsSpeechConfig('Your quotation is ready for review.', 'en-US', 'Kore', 1200);
+    assert.equal(english.languageCode, 'en-US');
+    assert.equal(english.isSinhala, false);
+    assert.equal(english.style.toLowerCase().includes('calm'), true);
+
+    const cappedPublic = resolveTtsSpeechConfig('A'.repeat(900), 'en-US', 'Kore', 500);
+    assert.equal(cappedPublic.cleanText.length, 500);
+  });
+
+  it('builds a verbatim transcription prompt preserving Sinhala, Singlish, and complete long sentences', () => {
+    const promptSi = buildVerbatimTranscriptionPrompt('si-LK');
+    assert.equal(promptSi.includes('සිංහල'), true);
+    assert.equal(promptSi.includes('VERBATIM'), true);
+    assert.equal(promptSi.includes('Do NOT summarize'), true);
   });
 });

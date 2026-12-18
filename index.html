@@ -3,6 +3,42 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      (function () {
+        try {
+          var d = Object.getOwnPropertyDescriptor(window, 'fetch');
+          if (d && typeof d.get === 'function' && !d.set && d.configurable) {
+            var origGet = d.get;
+            Object.defineProperty(window, 'fetch', {
+              configurable: true,
+              enumerable: d.enumerable !== false,
+              get: function () { return origGet.call(this); },
+              set: function () {}
+            });
+          }
+        } catch (e) {}
+        var extRe = /(?:chrome|moz|safari|edge|opera)-extension:\/\//i;
+        var fetchRe = /Cannot set property fetch of #<Window> which has only a getter/i;
+        window.addEventListener('error', function (ev) {
+          var msg = (ev && ev.message) || (ev && ev.error && ev.error.message) || '';
+          var file = (ev && ev.filename) || '';
+          var stack = (ev && ev.error && ev.error.stack) || '';
+          if (extRe.test(file) || extRe.test(stack) || (fetchRe.test(msg) && (!file || extRe.test(file)))) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+          }
+        }, true);
+        window.addEventListener('unhandledrejection', function (ev) {
+          var r = ev && ev.reason;
+          var msg = typeof r === 'string' ? r : (r && r.message) || '';
+          var stack = (r && typeof r === 'object' && r.stack) || '';
+          if (extRe.test(stack) || fetchRe.test(msg)) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+          }
+        }, true);
+      })();
+    </script>
     <link rel="icon" type="image/png" href="/assets/aistudio/Firefly_6fca828b.png" />
     <title>Wings Enterprises — Liquid Glass Quotation &amp; ERP Suite</title>
     <meta

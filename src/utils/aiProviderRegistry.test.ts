@@ -102,18 +102,20 @@ describe('detectAiProviderFromKey', () => {
 });
 
 describe('Gemini 4 Hydrogen auto-activation & defaults', () => {
-  it('uses gemini-4-hydrogen as default for both built-in Wings Gemini and custom Gemini provider', () => {
+  it('uses gemini-4-hydrogen as the sole model for custom Gemini keys and default for built-in Wings Gemini', () => {
     assert.equal(WINGS_DEFAULT_MODEL_OPTION.model, 'gemini-4-hydrogen');
     assert.equal(WINGS_DEFAULT_MODEL_OPTION.label.includes('Gemini 4 Hydrogen'), true);
+    assert.equal(AI_PROVIDER_DEFINITIONS.gemini.models.length, 1);
     assert.equal(AI_PROVIDER_DEFINITIONS.gemini.models[0].model, 'gemini-4-hydrogen');
     assert.equal(AI_PROVIDER_DEFINITIONS.gemini.models[0].label, 'Gemini 4 Hydrogen');
   });
 
-  it('saving ANY AIza... Gemini key auto-detects Google Gemini and auto-selects gemini-4-hydrogen', () => {
+  it('saving ANY AIza... Gemini key auto-detects Google Gemini and auto-selects gemini-4-hydrogen, even if pasted again as duplicate', () => {
     const restore = installMockBrowserStorage();
     try {
+      const apiKey = 'AIzaSyAutoHydrogenTestKey1234567890abcdef';
       const result = addCustomAiKey({
-        apiKey: 'AIzaSyAutoHydrogenTestKey1234567890abcdef',
+        apiKey,
         nickname: 'My Personal Gemini Key',
       });
       assert.equal(result.ok, true);
@@ -125,25 +127,60 @@ describe('Gemini 4 Hydrogen auto-activation & defaults', () => {
         const headers = resolveActiveCustomAiHeaders(activeModelId, result.keys);
         assert.equal(headers['x-byok-provider'], 'gemini');
         assert.equal(headers['x-byok-model'], 'gemini-4-hydrogen');
-        assert.equal(headers['x-byok-key'], 'AIzaSyAutoHydrogenTestKey1234567890abcdef');
+        assert.equal(headers['x-byok-key'], apiKey);
+
+        // Simulate switching back to default, then pasting the SAME AIza key again -> must NOT fail and must auto-switch!
+        window.localStorage.setItem('wings_selected_ai_model_id_v1', 'wings-default');
+        const dupResult = addCustomAiKey({ apiKey });
+        assert.equal(dupResult.ok, true);
+        if (dupResult.ok) {
+          assert.equal(dupResult.alreadySaved, true);
+          assert.equal(dupResult.key.id, result.key.id);
+          assert.equal(loadSelectedAiModelId(), `${result.key.id}::gemini-4-hydrogen`);
+        }
       }
     } finally {
       restore();
     }
   });
 
-  it('normalizes missing or legacy Gemini model names to gemini-4-hydrogen on the server proxy', () => {
+  it('auto-migrates any legacy saved Gemini model IDs (e.g. gemini-3.1-flash-lite, gemini-3.5-flash-lite) to gemini-4-hydrogen on load', () => {
+    const restore = installMockBrowserStorage();
+    try {
+      const saved = addCustomAiKey({ apiKey: 'AIzaSyLegacyMigrateKey1234567890abcdef' });
+      assert.equal(saved.ok, true);
+      if (saved.ok) {
+        for (const legacy of ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-2.0-flash']) {
+          window.localStorage.setItem(
+            'wings_selected_ai_model_id_v1',
+            `${saved.key.id}::${legacy}`
+          );
+          const migrated = loadSelectedAiModelId();
+          assert.equal(migrated, `${saved.key.id}::gemini-4-hydrogen`);
+          assert.equal(
+            window.localStorage.getItem('wings_selected_ai_model_id_v1'),
+            `${saved.key.id}::gemini-4-hydrogen`
+          );
+        }
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it('normalizes ANY Gemini text model string strictly to gemini-4-hydrogen on the server proxy', () => {
     assert.equal(normalizeGeminiModelId(''), 'gemini-4-hydrogen');
     assert.equal(normalizeGeminiModelId(undefined), 'gemini-4-hydrogen');
     assert.equal(normalizeGeminiModelId('gemini-2.0-flash'), 'gemini-4-hydrogen');
     assert.equal(normalizeGeminiModelId('gemini-1.5-pro'), 'gemini-4-hydrogen');
     assert.equal(normalizeGeminiModelId('gemini-3.1-flash-lite'), 'gemini-4-hydrogen');
+    assert.equal(normalizeGeminiModelId('gemini-3.5-flash-lite'), 'gemini-4-hydrogen');
+    assert.equal(normalizeGeminiModelId('gemini-2.5-pro'), 'gemini-4-hydrogen');
     assert.equal(normalizeGeminiModelId('gemini-4-hydrogen'), 'gemini-4-hydrogen');
-    assert.equal(normalizeGeminiModelId('gemini-3.5-flash-lite'), 'gemini-3.5-flash-lite');
 
     const parsed = parseCustomAiHeaders({
       'x-byok-provider': 'gemini',
-      'x-byok-model': 'gemini-2.0-flash',
+      'x-byok-model': 'gemini-3.5-flash-lite',
       'x-byok-key': 'AIzaSyLegacyModelUpgradeTest1234567890',
     });
     assert.ok(parsed);

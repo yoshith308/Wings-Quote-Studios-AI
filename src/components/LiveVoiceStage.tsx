@@ -9,9 +9,14 @@ import {
   Radio,
   Loader2,
   Volume2,
+  Check,
 } from 'lucide-react';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import { GeminiLiveVoiceSession, type LiveTokenPayload } from '../utils/geminiLiveClient';
+import { LiquidGlassVoiceOrb } from './LiquidGlassVoiceOrb';
+
+const PATIENT_SILENCE_MS = 1800;
+const SINHALA_SCRIPT_RE = /[\u0D80-\u0DFF]/;
 
 export type LiveVoiceLanguage = 'auto' | 'si-LK' | 'en-US';
 export type LiveVoicePhase =
@@ -76,6 +81,7 @@ export interface LiveVoiceStageProps {
   onEnd: () => void;
   floatingCard?: React.ReactNode;
   useServerTts?: boolean;
+  ttsEndpoint?: string;
   useServerTranscribeFallback?: boolean;
 }
 
@@ -92,6 +98,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
   onEnd,
   floatingCard,
   useServerTts = false,
+  ttsEndpoint = '/api/ai/tts',
   useServerTranscribeFallback = false,
 }) => {
   const [phase, setPhase] = useState<LiveVoicePhase>('connecting');
@@ -104,11 +111,17 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
   const [aiCaption, setAiCaption] = useState('');
   const [notice, setNotice] = useState('');
   const [fallbackRecording, setFallbackRecording] = useState(false);
+  const [hasBufferedSpeech, setHasBufferedSpeech] = useState(false);
 
   const activeRef = useRef(false);
   const onHoldRef = useRef(false);
   const phaseRef = useRef<LiveVoicePhase>('connecting');
   const languageRef = useRef<LiveVoiceLanguage>(language);
+  const lastDetectedLangRef = useRef<'si-LK' | 'en-US'>(
+    typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('si')
+      ? 'si-LK'
+      : 'en-US'
+  );
   const onSubmitRef = useRef(onSubmitTranscript);
   const fetchLiveTokenRef = useRef(fetchLiveToken);
   const onLiveTurnCompleteRef = useRef(onLiveTurnComplete);
@@ -117,9 +130,12 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
   const restartTimerRef = useRef<number | null>(null);
+  const silenceTimerRef = useRef<number | null>(null);
+  const finalBufferRef = useRef('');
+  const interimBufferRef = useRef('');
   const speechFallbackRef = useRef(false);
 
-  // Web Audio API real-time waveform & barge-in energy refs (used in fallback voice mode)
+  // Web Audio API real-time waveform, barge-in energy, and MediaRecorder silence auto-stop refs
   const micStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -128,12 +144,18 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
   const rafRef = useRef<number | null>(null);
   const bargeInFramesRef = useRef(0);
 
-  // Fallback MediaRecorder refs (Workspace only when SpeechRecognition unavailable)
+  // Fallback MediaRecorder refs (Workspace verbatim Sinhala & browsers without SpeechRecognition)
   const fallbackRecorderRef = useRef<MediaRecorder | null>(null);
   const fallbackChunksRef = useRef<Blob[]>([]);
+  const fallbackRecordingRef = useRef(false);
+  const recorderSpeechStartedRef = useRef(false);
+  const recorderSilenceSinceRef = useRef<number | null>(null);
 
   useEffect(() => {
     languageRef.current = language;
+    if (language === 'si-LK' || language === 'en-US') {
+      lastDetectedLangRef.current = language;
+    }
   }, [language]);
 
   useEffect(() => {
@@ -160,7 +182,22 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
     }
   }, []);
 
+  const clearSilenceTimer = useCallback(() => {
+    if (silenceTimerRef.current !== null) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+  }, []);
+
+  const resetUtteranceBuffer = useCallback(() => {
+    clearSilenceTimer();
+    finalBufferRef.current = '';
+    interimBufferRef.current = '';
+    setHasBufferedSpeech(false);
+  }, [clearSilenceTimer]);
+
   const stopRecognition = useCallback(() => {
+    clearSilenceTimer();
     if (recognitionRef.current) {
       try {
         recognitionRef.current.onresult = null;
@@ -172,7 +209,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
       }
       recognitionRef.current = null;
     }
-  }, []);
+  }, [clearSilenceTimer]);
 
   const stopTts = useCallback(() => {
     if (activeAudioRef.current) {
@@ -193,12 +230,21 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
     }
   }, []);
 
-  const stopFallbackRecorder = useCallback(() => {
-    if (fallbackRecorderRef.current && fallbackRecorderRef.current.state !== 'inactive') {
-      try {
-        fallbackRecorderRef.current.stop();
-      } catch {
-        // ignore
+  const stopFallbackRecorder = useCallback((discard = false) => {
+    recorderSpeechStartedRef.current = false;
+    recorderSilenceSinceRef.current = null;
+    fallbackRecordingRef.current = false;
+    const rec = fallbackRecorderRef.current;
+    if (rec) {
+      if (discard) {
+        rec.onstop = null;
+      }
+      if (rec.state !== 'inactive') {
+        try {
+          rec.stop();
+        } catch {
+          // ignore
+        }
       }
     }
     fallbackRecorderRef.current = null;
@@ -232,10 +278,14 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
         try {
           window.speechSynthesis.cancel();
           const utterance = new SpeechSynthesisUtterance(text);
-          const hasSinhala = /[\u0D80-\u0DFF]/.test(text);
+          const hasSinhala = SINHALA_SCRIPT_RE.test(text);
           utterance.lang =
-            languageRef.current === 'si-LK' || hasSinhala ? 'si-LK' : 'en-US';
-          utterance.rate = 1.02;
+            languageRef.current === 'si-LK' ||
+            hasSinhala ||
+            (languageRef.current === 'auto' && lastDetectedLangRef.current === 'si-LK')
+              ? 'si-LK'
+              : 'en-US';
+          utterance.rate = 0.92;
           utterance.onend = () => resolve();
           utterance.onerror = () => resolve();
           window.speechSynthesis.speak(utterance);
@@ -257,13 +307,24 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
         return;
       }
 
+      const isPublicEndpoint = ttsEndpoint.includes('public-tts') || mode === 'public';
+      const maxChars = isPublicEndpoint ? 500 : 1200;
+      const effectiveLanguage =
+        languageRef.current === 'auto'
+          ? SINHALA_SCRIPT_RE.test(clean)
+            ? 'si-LK'
+            : lastDetectedLangRef.current
+          : languageRef.current;
+
       try {
-        const resp = await authFetch('/api/ai/tts', {
+        const fetcher = isPublicEndpoint ? fetch : authFetch;
+        const resp = await fetcher(ttsEndpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            text: clean.slice(0, 650),
+            text: clean.slice(0, maxChars),
             voiceName: 'Kore',
+            language: effectiveLanguage,
           }),
         });
         if (!resp.ok || !activeRef.current) {
@@ -298,20 +359,28 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
         }
       }
     },
-    [speakWithBrowserSynthesis, stopTts, useServerTts]
+    [mode, speakWithBrowserSynthesis, stopTts, ttsEndpoint, useServerTts]
   );
 
   // Forward ref to cleanly loop listening -> thinking -> speaking -> listening
   const startListeningRef = useRef<() => void>(() => {});
+  const startServerTranscribeRecordingRef = useRef<() => Promise<void>>(async () => {});
 
   const handleUserTurn = useCallback(
     async (spokenText: string) => {
-      const cleaned = spokenText.trim();
+      const cleaned = spokenText.replace(/\s+/g, ' ').trim();
+      resetUtteranceBuffer();
       if (!cleaned || !activeRef.current) {
         if (activeRef.current && !onHoldRef.current) {
           startListeningRef.current();
         }
         return;
+      }
+
+      if (SINHALA_SCRIPT_RE.test(cleaned)) {
+        lastDetectedLangRef.current = 'si-LK';
+      } else if (/[A-Za-z]{4,}/.test(cleaned) && languageRef.current === 'auto') {
+        lastDetectedLangRef.current = 'en-US';
       }
 
       stopRecognition();
@@ -323,6 +392,9 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
         if (!activeRef.current) return;
 
         if (replyText) {
+          if (SINHALA_SCRIPT_RE.test(replyText)) {
+            lastDetectedLangRef.current = 'si-LK';
+          }
           setAiCaption(replyText);
           setPhaseSynced('speaking');
           bargeInFramesRef.current = 0;
@@ -344,13 +416,154 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
           if (activeRef.current && !onHoldRef.current) {
             startListeningRef.current();
           }
-        }, 240);
+        }, 280);
+      } else if (useServerTranscribeFallback && languageRef.current === 'si-LK') {
+        // Automatically resume patient Sinhala recording after AI finishes speaking
+        clearRestartTimer();
+        restartTimerRef.current = window.setTimeout(() => {
+          if (activeRef.current && !onHoldRef.current) {
+            void startServerTranscribeRecordingRef.current();
+          }
+        }, 320);
       } else {
         setPhaseSynced('fallback_idle');
       }
     },
-    [clearRestartTimer, setPhaseSynced, speakReplyAloud, stopRecognition]
+    [
+      clearRestartTimer,
+      resetUtteranceBuffer,
+      setPhaseSynced,
+      speakReplyAloud,
+      stopRecognition,
+      useServerTranscribeFallback,
+    ]
   );
+
+  const flushBufferedUtterance = useCallback(() => {
+    clearSilenceTimer();
+    const combined = `${finalBufferRef.current} ${interimBufferRef.current}`
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!combined) {
+      setHasBufferedSpeech(false);
+      return;
+    }
+    stopRecognition();
+    void handleUserTurn(combined);
+  }, [clearSilenceTimer, handleUserTurn, stopRecognition]);
+
+  const startServerTranscribeRecording = useCallback(async () => {
+    if (!activeRef.current || !useServerTranscribeFallback || onHoldRef.current) return;
+
+    stopRecognition();
+    stopTts();
+    resetUtteranceBuffer();
+
+    try {
+      const stream =
+        micStreamRef.current || (await navigator.mediaDevices.getUserMedia({ audio: true }));
+      if (!activeRef.current || onHoldRef.current) return;
+      micStreamRef.current = stream;
+
+      if (!analyserRef.current) {
+        const AudioCtxCtor =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtxCtor) {
+          const ctx = audioCtxRef.current || new AudioCtxCtor();
+          audioCtxRef.current = ctx;
+          const source = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          analyser.smoothingTimeConstant = 0.82;
+          source.connect(analyser);
+          analyserRef.current = analyser;
+        }
+      }
+
+      const recorder = new MediaRecorder(stream);
+      fallbackChunksRef.current = [];
+      recorderSpeechStartedRef.current = false;
+      recorderSilenceSinceRef.current = null;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) fallbackChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        fallbackRecordingRef.current = false;
+        recorderSpeechStartedRef.current = false;
+        recorderSilenceSinceRef.current = null;
+        setFallbackRecording(false);
+
+        const blob = new Blob(fallbackChunksRef.current, {
+          type: recorder.mimeType || 'audio/webm',
+        });
+        if (blob.size < 400 || !activeRef.current || onHoldRef.current) {
+          if (activeRef.current && !onHoldRef.current) {
+            setPhaseSynced('fallback_idle');
+          }
+          return;
+        }
+        setPhaseSynced('thinking');
+        const reader = new FileReader();
+        reader.onloadend = async () => {
+          const dataUrl = String(reader.result || '');
+          try {
+            const resp = await authFetch('/api/ai/transcribe', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                audioBase64: dataUrl,
+                mimeType: blob.type || 'audio/webm',
+                language: languageRef.current,
+              }),
+            });
+            const json = await readJsonResponse<{ text?: string }>(
+              resp,
+              'Voice transcription failed'
+            );
+            if (json.text && json.text.trim()) {
+              await handleUserTurn(json.text.trim());
+            } else if (activeRef.current) {
+              setNotice('Did not catch that clearly — tap the mic to speak again.');
+              setPhaseSynced('fallback_idle');
+            }
+          } catch {
+            if (activeRef.current) {
+              setNotice('Could not transcribe audio. Tap the mic to try again.');
+              setPhaseSynced('fallback_idle');
+            }
+          }
+        };
+        reader.readAsDataURL(blob);
+      };
+
+      fallbackRecorderRef.current = recorder;
+      fallbackRecordingRef.current = true;
+      recorder.start();
+      setFallbackRecording(true);
+      setPhaseSynced('listening');
+      setNotice(
+        languageRef.current === 'si-LK'
+          ? 'සිංහලෙන් සම්පූර්ණ වාක්‍යය කතා කරන්න — 1.8s නිහඬතාවයෙන් හෝ Done / Send මගින් යැවේ.'
+          : 'Listening — speak your full sentence; auto-sends after 1.8s pause or tap Done / Send.'
+      );
+    } catch {
+      setNotice('Microphone permission is required for Live Voice.');
+      setPhaseSynced('fallback_idle');
+    }
+  }, [
+    handleUserTurn,
+    resetUtteranceBuffer,
+    setPhaseSynced,
+    stopRecognition,
+    stopTts,
+    useServerTranscribeFallback,
+  ]);
+
+  useEffect(() => {
+    startServerTranscribeRecordingRef.current = startServerTranscribeRecording;
+  }, [startServerTranscribeRecording]);
 
   const startListening = useCallback(() => {
     if (!activeRef.current || onHoldRef.current) {
@@ -359,13 +572,24 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
     }
 
     stopRecognition();
+
+    // When Sinhala (si-LK) is active in Workspace fallback mode, prefer high-accuracy MediaRecorder -> /api/ai/transcribe
+    // with 1.8s silence auto-stop + tap-to-finish Done / Send pill so long Sinhala sentences are never dropped
+    if (useServerTranscribeFallback && languageRef.current === 'si-LK') {
+      speechFallbackRef.current = true;
+      void startServerTranscribeRecording();
+      return;
+    }
+
     const SpeechRecCtor = getSpeechRecognitionCtor();
     if (!SpeechRecCtor || speechFallbackRef.current) {
       speechFallbackRef.current = true;
+      if (useServerTranscribeFallback) {
+        void startServerTranscribeRecording();
+        return;
+      }
       setNotice(
-        useServerTranscribeFallback
-          ? 'Tap the microphone button below to speak your next turn.'
-          : 'Live speech recognition is unavailable in this browser. Switch to Chrome or Safari, or type below.'
+        'Live speech recognition is unavailable in this browser. Switch to Chrome or Safari, or type below.'
       );
       setPhaseSynced('fallback_idle');
       return;
@@ -373,22 +597,16 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
 
     try {
       const recognition = new SpeechRecCtor();
-      const browserLang =
-        typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('si')
-          ? 'si-LK'
-          : 'en-US';
       recognition.lang =
         languageRef.current === 'si-LK'
           ? 'si-LK'
           : languageRef.current === 'en-US'
             ? 'en-US'
-            : browserLang;
-      recognition.continuous = false;
+            : lastDetectedLangRef.current;
+      // Patient continuous mode: accumulate ALL final + interim clauses until 1.8s genuine silence or Done/Send tap
+      recognition.continuous = true;
       recognition.interimResults = true;
       recognition.maxAlternatives = 1;
-
-      let finalTranscript = '';
-      let handled = false;
 
       recognition.onstart = () => {
         if (!activeRef.current) return;
@@ -397,23 +615,34 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
       };
 
       recognition.onresult = (ev) => {
+        if (!activeRef.current || onHoldRef.current) return;
         let interim = '';
         for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
           const res = ev.results[i];
           const text = res?.[0]?.transcript || '';
           if (res?.isFinal) {
-            finalTranscript += `${text} `;
+            finalBufferRef.current = `${finalBufferRef.current} ${text}`.replace(/\s+/g, ' ').trim();
           } else {
             interim += text;
           }
         }
-        const combined = `${finalTranscript}${interim}`.trim();
+        interimBufferRef.current = interim.trim();
+        const combined = `${finalBufferRef.current} ${interimBufferRef.current}`
+          .replace(/\s+/g, ' ')
+          .trim();
+
         if (combined) {
           setUserCaption(combined);
-        }
-        if (finalTranscript.trim() && !handled) {
-          handled = true;
-          void handleUserTurn(finalTranscript.trim());
+          setHasBufferedSpeech(true);
+          if (SINHALA_SCRIPT_RE.test(combined)) {
+            lastDetectedLangRef.current = 'si-LK';
+          }
+          clearSilenceTimer();
+          silenceTimerRef.current = window.setTimeout(() => {
+            if (activeRef.current && !onHoldRef.current && phaseRef.current === 'listening') {
+              flushBufferedUtterance();
+            }
+          }, PATIENT_SILENCE_MS);
         }
       };
 
@@ -427,29 +656,25 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
           return;
         }
         speechFallbackRef.current = true;
-        setNotice(
-          useServerTranscribeFallback
-            ? 'Switched to tap-to-speak capture — press the mic button to speak.'
-            : 'Voice service paused — tap the mic button to retry.'
-        );
+        if (useServerTranscribeFallback) {
+          void startServerTranscribeRecording();
+          return;
+        }
+        setNotice('Voice service paused — tap the mic button to retry.');
         setPhaseSynced('fallback_idle');
       };
 
       recognition.onend = () => {
-        if (!activeRef.current || onHoldRef.current || handled) return;
-        if (finalTranscript.trim()) {
-          handled = true;
-          void handleUserTurn(finalTranscript.trim());
-          return;
-        }
-        if (phaseRef.current === 'listening' && !speechFallbackRef.current) {
-          clearRestartTimer();
-          restartTimerRef.current = window.setTimeout(() => {
-            if (activeRef.current && !onHoldRef.current && phaseRef.current === 'listening') {
-              startListeningRef.current();
-            }
-          }, 300);
-        }
+        if (!activeRef.current || onHoldRef.current) return;
+        if (phaseRef.current !== 'listening' || speechFallbackRef.current) return;
+        // If browser ended continuous recognition while user was pausing mid-sentence,
+        // keep buffered clauses intact and gently reopen listening while the 1.8s silence timer runs
+        clearRestartTimer();
+        restartTimerRef.current = window.setTimeout(() => {
+          if (activeRef.current && !onHoldRef.current && phaseRef.current === 'listening') {
+            startListeningRef.current();
+          }
+        }, 220);
       };
 
       recognitionRef.current = recognition;
@@ -457,9 +682,21 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
       recognition.start();
     } catch {
       speechFallbackRef.current = true;
-      setPhaseSynced('fallback_idle');
+      if (useServerTranscribeFallback) {
+        void startServerTranscribeRecording();
+      } else {
+        setPhaseSynced('fallback_idle');
+      }
     }
-  }, [clearRestartTimer, handleUserTurn, setPhaseSynced, stopRecognition, useServerTranscribeFallback]);
+  }, [
+    clearRestartTimer,
+    clearSilenceTimer,
+    flushBufferedUtterance,
+    setPhaseSynced,
+    startServerTranscribeRecording,
+    stopRecognition,
+    useServerTranscribeFallback,
+  ]);
 
   useEffect(() => {
     startListeningRef.current = startListening;
@@ -468,71 +705,34 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
   const toggleFallbackCapture = useCallback(async () => {
     if (!activeRef.current || !useServerTranscribeFallback) return;
 
-    if (fallbackRecording && fallbackRecorderRef.current) {
+    if (fallbackRecordingRef.current && fallbackRecorderRef.current) {
       try {
         fallbackRecorderRef.current.stop();
       } catch {
         // ignore
       }
+      fallbackRecordingRef.current = false;
       setFallbackRecording(false);
       return;
     }
 
-    stopTts();
-    try {
-      const stream =
-        micStreamRef.current || (await navigator.mediaDevices.getUserMedia({ audio: true }));
-      const recorder = new MediaRecorder(stream);
-      fallbackChunksRef.current = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) fallbackChunksRef.current.push(ev.data);
-      };
-      recorder.onstop = () => {
-        setFallbackRecording(false);
-        const blob = new Blob(fallbackChunksRef.current, {
-          type: recorder.mimeType || 'audio/webm',
-        });
-        if (blob.size < 400 || !activeRef.current) return;
-        setPhaseSynced('thinking');
-        const reader = new FileReader();
-        reader.onloadend = async () => {
-          const dataUrl = String(reader.result || '');
-          try {
-            const resp = await authFetch('/api/ai/transcribe', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                audioBase64: dataUrl,
-                mimeType: blob.type || 'audio/webm',
-              }),
-            });
-            const json = await readJsonResponse<{ text?: string }>(
-              resp,
-              'Voice transcription failed'
-            );
-            if (json.text && json.text.trim()) {
-              await handleUserTurn(json.text.trim());
-            } else if (activeRef.current) {
-              setPhaseSynced('fallback_idle');
-            }
-          } catch {
-            if (activeRef.current) {
-              setNotice('Could not transcribe audio. Tap the mic to try again.');
-              setPhaseSynced('fallback_idle');
-            }
-          }
-        };
-        reader.readAsDataURL(blob);
-      };
-      fallbackRecorderRef.current = recorder;
-      recorder.start();
-      setFallbackRecording(true);
-      setPhaseSynced('listening');
-      setNotice('Listening… tap the mic button again when done speaking.');
-    } catch {
-      setNotice('Microphone permission is required for Live Voice.');
+    await startServerTranscribeRecording();
+  }, [startServerTranscribeRecording, useServerTranscribeFallback]);
+
+  const handleDoneSendNow = useCallback(() => {
+    if (!activeRef.current) return;
+    if (fallbackRecordingRef.current && fallbackRecorderRef.current) {
+      try {
+        fallbackRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+      fallbackRecordingRef.current = false;
+      setFallbackRecording(false);
+      return;
     }
-  }, [fallbackRecording, handleUserTurn, setPhaseSynced, stopTts, useServerTranscribeFallback]);
+    flushBufferedUtterance();
+  }, [flushBufferedUtterance]);
 
   const stopLiveSession = useCallback(() => {
     liveActiveRef.current = false;
@@ -592,15 +792,24 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
     }
     if (nextHold) {
       clearRestartTimer();
+      resetUtteranceBuffer();
       stopRecognition();
-      stopFallbackRecorder();
+      stopFallbackRecorder(true);
       stopTts();
       setPhaseSynced('on_hold');
     } else {
       setNotice('');
       startListening();
     }
-  }, [clearRestartTimer, setPhaseSynced, startListening, stopFallbackRecorder, stopRecognition, stopTts]);
+  }, [
+    clearRestartTimer,
+    resetUtteranceBuffer,
+    setPhaseSynced,
+    startListening,
+    stopFallbackRecorder,
+    stopRecognition,
+    stopTts,
+  ]);
 
   const handleEndClick = useCallback(() => {
     stopLiveSession();
@@ -609,15 +818,16 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
 
   // Mount/unmount Live Voice lifecycle:
   // 1) Primary: Real Gemini 4 Live API (`gemini-4-live`, `v1beta`) via server-minted ephemeral token
-  // 2) Graceful fallback: SpeechRecognition + `/api/ai/chat` or `/api/ai/public-quote-qa` + TTS
+  // 2) Graceful fallback: Continuous SpeechRecognition (1.8s silence debounce) / Verbatim Sinhala MediaRecorder + TTS
   useEffect(() => {
     if (!open) {
       activeRef.current = false;
       onHoldRef.current = false;
       stopLiveSession();
       clearRestartTimer();
+      resetUtteranceBuffer();
       stopRecognition();
-      stopFallbackRecorder();
+      stopFallbackRecorder(true);
       stopTts();
       stopMicAnalyser();
       return;
@@ -625,7 +835,9 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
 
     activeRef.current = true;
     onHoldRef.current = false;
-    speechFallbackRef.current = !getSpeechRecognitionCtor();
+    resetUtteranceBuffer();
+    speechFallbackRef.current =
+      !getSpeechRecognitionCtor() || (useServerTranscribeFallback && languageRef.current === 'si-LK');
     setUserCaption('');
     setNotice('');
     setLiveEngine(fetchLiveTokenRef.current ? 'connecting' : 'fallback');
@@ -803,6 +1015,26 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
 
         if (curPhase === 'listening') {
           targetAmp = Math.min(1, Math.max(0.14, rms * 5.2));
+          // Auto-stop MediaRecorder after 1.8s of genuine silence once user has spoken (verbatim Sinhala dictation)
+          if (fallbackRecordingRef.current && fallbackRecorderRef.current?.state === 'recording') {
+            if (rms > 0.032) {
+              recorderSpeechStartedRef.current = true;
+              recorderSilenceSinceRef.current = null;
+            } else if (recorderSpeechStartedRef.current) {
+              const nowMs = Date.now();
+              if (recorderSilenceSinceRef.current === null) {
+                recorderSilenceSinceRef.current = nowMs;
+              } else if (nowMs - recorderSilenceSinceRef.current >= PATIENT_SILENCE_MS) {
+                recorderSpeechStartedRef.current = false;
+                recorderSilenceSinceRef.current = null;
+                try {
+                  fallbackRecorderRef.current.stop();
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          }
         } else if (curPhase === 'speaking') {
           targetAmp = 0.34 + 0.16 * Math.sin(t * 2.4);
           // Natural barge-in: sustained strong voice energy interrupts fallback TTS cleanly
@@ -939,8 +1171,9 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
       onHoldRef.current = false;
       stopLiveSession();
       clearRestartTimer();
+      resetUtteranceBuffer();
       stopRecognition();
-      stopFallbackRecorder();
+      stopFallbackRecorder(true);
       stopTts();
       stopMicAnalyser();
     };
@@ -950,6 +1183,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
     mode,
     open,
     reconnectNonce,
+    resetUtteranceBuffer,
     setPhaseSynced,
     startListening,
     stopFallbackRecorder,
@@ -957,17 +1191,25 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
     stopMicAnalyser,
     stopRecognition,
     stopTts,
+    useServerTranscribeFallback,
   ]);
 
-  // Switch language smoothly (reconnects Gemini 4 Live with updated language prompt, or restarts fallback recognition)
+  // Switch language smoothly (reconnects Gemini 4 Live with updated language prompt, or switches fallback recognition / Sinhala verbatim capture)
   const handleSelectLanguage = (nextLang: LiveVoiceLanguage) => {
     onChangeLanguage(nextLang);
     languageRef.current = nextLang;
+    if (nextLang === 'si-LK' || nextLang === 'en-US') {
+      lastDetectedLangRef.current = nextLang;
+    }
     if (!activeRef.current) return;
     if (liveActiveRef.current) {
       stopLiveSession();
       setReconnectNonce((n) => n + 1);
-    } else if (!onHoldRef.current && phaseRef.current === 'listening') {
+    } else if (!onHoldRef.current) {
+      resetUtteranceBuffer();
+      stopFallbackRecorder(true);
+      speechFallbackRef.current =
+        !getSpeechRecognitionCtor() || (useServerTranscribeFallback && nextLang === 'si-LK');
       startListening();
     }
   };
@@ -1077,9 +1319,15 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
             </div>
           </div>
 
-          {/* Center Open Breathing Space (Live Captions + Workspace Floating Action Card) */}
+          {/* Center Open Breathing Space: Apple Liquid Glass Siri Internal-Wave Orb + Live Captions */}
           <div className="flex-1 flex flex-col items-center justify-center px-5 py-3 text-center relative z-20 overflow-y-auto min-h-0">
-            <div className="mb-3">
+            <div className="mb-3.5 flex flex-col items-center">
+              <LiquidGlassVoiceOrb
+                size="lg"
+                phase={phase}
+                audioLevelRef={audioLevelRef}
+                className="mb-3"
+              />
               <p className="font-display font-bold text-base text-slate-900 dark:text-white tracking-tight">
                 {title}
               </p>
@@ -1110,6 +1358,21 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                 Captions hidden — tap <strong>CC</strong> above to show live transcripts.
               </p>
             )}
+
+            {/* Instant Done / Send Pill whenever patient fallback speech buffer or Sinhala recorder is active */}
+            {liveEngine === 'fallback' &&
+              phase === 'listening' &&
+              (hasBufferedSpeech || fallbackRecording) && (
+                <button
+                  type="button"
+                  data-testid="live-voice-done-send-btn"
+                  onClick={handleDoneSendNow}
+                  className="mt-3 px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm hover:opacity-90 transition-opacity cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Done / Send</span>
+                </button>
+              )}
 
             {notice && (
               <p className="mt-3 px-3 py-1.5 rounded-full bg-amber-500/12 border border-amber-500/25 text-[11px] text-amber-800 dark:text-amber-200 max-w-sm">

@@ -61,6 +61,7 @@ import {
   type AiChatSession,
 } from '../utils/aiChatHistory';
 import { LiveVoiceStage, type LiveVoiceLanguage } from './LiveVoiceStage';
+import { LiquidGlassVoiceOrb } from './LiquidGlassVoiceOrb';
 
 interface AiAssistantOverlayProps {
   open: boolean;
@@ -473,7 +474,11 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         const resp = await authFetch('/api/ai/tts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: text.slice(0, 600), voiceName: 'Kore' }),
+          body: JSON.stringify({
+            text: text.slice(0, 1200),
+            voiceName: 'Kore',
+            language: voiceLanguage,
+          }),
         });
         if (!resp.ok) return;
         const data = (await resp.json()) as { audioDataUrl?: string };
@@ -485,7 +490,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         // Ignore audio errors
       }
     },
-    [autoSpeak]
+    [autoSpeak, voiceLanguage]
   );
 
   const runVirtualCursorSequence = useCallback(
@@ -827,7 +832,11 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
             const resp = await authFetch('/api/ai/transcribe', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ audioBase64: dataUrl, mimeType: blob.type || 'audio/webm' }),
+              body: JSON.stringify({
+                audioBase64: dataUrl,
+                mimeType: blob.type || 'audio/webm',
+                language: voiceLanguage,
+              }),
             });
             const json = await readJsonResponse<{ text?: string }>(
               resp,
@@ -1144,9 +1153,10 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
             {/* Clean Decluttered Header (Brand Title · History · Live · Close ONLY) */}
             <div className="px-4 py-3 border-b border-slate-900/10 dark:border-sky-200/15 flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-2xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-                  <Sparkles className="w-4 h-4" />
-                </div>
+                <LiquidGlassVoiceOrb
+                  size="sm"
+                  phase={liveOpen ? 'listening' : busy ? 'thinking' : 'idle'}
+                />
                 <div className="min-w-0">
                   <h2 className="font-display font-bold text-sm text-slate-900 dark:text-white whitespace-nowrap">
                     Wings AI

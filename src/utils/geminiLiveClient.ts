@@ -7,7 +7,14 @@
  * - Emits live `inputTranscription` & `outputTranscription` captions and completed turn transcripts.
  */
 
-import { GoogleGenAI, Modality, ThinkingLevel, type LiveServerMessage } from '@google/genai';
+import {
+  EndSensitivity,
+  GoogleGenAI,
+  Modality,
+  StartSensitivity,
+  ThinkingLevel,
+  type LiveServerMessage,
+} from '@google/genai';
 
 export interface LiveTokenPayload {
   ephemeralToken: string;
@@ -219,6 +226,15 @@ export class GeminiLiveVoiceSession {
         config: {
           responseModalities: [Modality.AUDIO],
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          realtimeInputConfig: {
+            automaticActivityDetection: {
+              disabled: false,
+              startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
+              endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+              prefixPaddingMs: 350,
+              silenceDurationMs: 1800,
+            },
+          },
           inputAudioTranscription: {},
           outputAudioTranscription: {},
         },

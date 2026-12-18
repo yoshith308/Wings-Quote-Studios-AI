@@ -458,7 +458,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setShowApiKeyPlain(false);
     setApiKeyNotice({
       type: 'ok',
-      text: `${runLiveTest ? 'Verified & saved' : 'Saved'} ${detected.label} key locally (${maskApiKey(trimmed)}). Models are now unlocked in the AI Assistant.`,
+      text:
+        detected.provider === 'gemini'
+          ? 'Google Gemini detected — automatically switched to Gemini 4 Hydrogen (gemini-4-hydrogen)'
+          : `${runLiveTest ? 'Verified & saved' : 'Saved'} ${detected.label} key locally (${maskApiKey(trimmed)}). Models are now unlocked in the AI Assistant.`,
     });
   };
 

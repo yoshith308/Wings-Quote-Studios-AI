@@ -16,7 +16,10 @@ import { extractClientIpAddress, resolveIpGeolocation } from './ipGeolocation.js
 import {
   HIDDEN_PRICE_SYSTEM_GUARD,
   PUBLIC_AI_ISOLATION_GUARD,
+  buildGeminiLiveVadConfig,
+  buildVerbatimTranscriptionPrompt,
   preparePublicSnapshotForAi,
+  resolveTtsSpeechConfig,
   stripHeavyMediaForPrompt,
 } from './aiPromptSanitizer.js';
 import {
@@ -84,6 +87,62 @@ export function getAiClient(overrideKey?: string): GoogleGenAI {
       },
     },
   });
+}
+
+// Audio transcription (gemini-3.5-transcribe) & TTS (gemini-3.8-flash-tts) require v1beta
+export function getAudioAiClient(overrideKey?: string): GoogleGenAI {
+  const pool = getApiKeyPool();
+  const apiKey = overrideKey || pool[activeKeyIndex % Math.max(1, pool.length)];
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured on the server.');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      apiVersion: 'v1beta',
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+export async function runWithAudioKeyRotation<T>(
+  task: (audioAi: GoogleGenAI) => Promise<T>
+): Promise<T> {
+  const pool = getApiKeyPool();
+  if (pool.length === 0) {
+    throw new Error('GEMINI_API_KEY is not configured on the server.');
+  }
+  let lastError: unknown = null;
+  const maxAttempts = Math.max(pool.length, 2);
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const keyIdx = (activeKeyIndex + attempt) % pool.length;
+    const audioAi = getAudioAiClient(pool[keyIdx]);
+    try {
+      const result = await task(audioAi);
+      activeKeyIndex = keyIdx;
+      return result;
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isRotatable =
+        msg.includes('429') ||
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('503') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('quota') ||
+        msg.includes('high demand');
+      if (!isRotatable) throw err;
+      activeKeyIndex = (keyIdx + 1) % pool.length;
+      if (attempt < maxAttempts - 1) {
+        await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError || new Error('Audio AI request failed across all configured API keys.');
 }
 
 function parseModelJson<T>(rawText: string | undefined, fallback: T): T {
@@ -3625,78 +3684,222 @@ Return JSON with:
     }
   });
 
-  // Text-to-Speech via gemini-3.8-flash-tts (routed through key rotation)
-  app.post('/api/ai/tts', requireAuth, async (req, res) => {
-    try {
-      const { text, voiceName = 'Kore' } = req.body as { text: string; voiceName?: string };
-      if (!text?.trim()) {
-        return res.status(400).json({ error: 'Text is required for TTS.' });
-      }
+  // Shared TTS synthesizer via gemini-3.8-flash-tts on v1beta with automatic Sinhala (si-LK) detection & calm pace
+  const synthesizeSpeechWithGemini = async (params: {
+    text: string;
+    language?: string;
+    voiceName?: string;
+    maxChars: number;
+  }): Promise<{ audioDataUrl: string; languageCode: 'si-LK' | 'en-US' }> => {
+    const cfg = resolveTtsSpeechConfig(
+      params.text,
+      params.language,
+      params.voiceName || 'Kore',
+      params.maxChars
+    );
+    if (!cfg.cleanText) {
+      throw new Error('Text is required for TTS.');
+    }
 
-      const response = await runWithKeyRotation((ai) =>
-        ai.models.generateContent({
+    const base64Audio = await runWithAudioKeyRotation(async (audioAi) => {
+      try {
+        const interaction = await audioAi.interactions.create({
           model: 'gemini-3.8-flash-tts',
-          contents: [
+          input: [
             {
-              role: 'user',
-              parts: [
+              type: 'text',
+              text: cfg.cleanText,
+              annotations: [
                 {
-                  text: text.slice(0, 600),
-                  speechMetadata: {
-                    style: 'Clear, calm, executive enterprise assistant',
-                  },
+                  type: 'speech_metadata',
+                  style: cfg.style,
                 },
               ],
             },
           ],
-          config: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName },
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [
+              {
+                language: cfg.languageCode,
+                voice: cfg.voiceName,
               },
+            ],
+          },
+          store: false,
+        });
+        if (interaction.output_audio?.data) {
+          return interaction.output_audio.data;
+        }
+      } catch {
+        // Fall through to v1beta generateContent with explicit languageCode
+      }
+
+      const response = await audioAi.models.generateContent({
+        model: 'gemini-3.8-flash-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: cfg.cleanText,
+                speechMetadata: {
+                  style: cfg.style,
+                },
+              },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            languageCode: cfg.languageCode,
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: cfg.voiceName },
             },
           },
-        })
-      );
+        },
+      });
+      return response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data || '';
+    });
 
-      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-      if (!base64Audio) {
-        return res.status(500).json({ error: 'No audio generated.' });
+    if (!base64Audio) {
+      throw new Error('No audio generated.');
+    }
+    return {
+      audioDataUrl: `data:audio/wav;base64,${base64Audio}`,
+      languageCode: cfg.languageCode,
+    };
+  };
+
+  // Text-to-Speech via gemini-3.8-flash-tts (Workspace authenticated, up to 1200 chars)
+  app.post('/api/ai/tts', requireAuth, async (req, res) => {
+    try {
+      const {
+        text,
+        voiceName = 'Kore',
+        language = 'auto',
+      } = req.body as {
+        text?: string;
+        voiceName?: string;
+        language?: string;
+      };
+      if (typeof text !== 'string' || !text.trim()) {
+        return res.status(400).json({ error: 'Text is required for TTS.' });
       }
-      res.json({ audioDataUrl: `data:audio/wav;base64,${base64Audio}` });
+      const synthesized = await synthesizeSpeechWithGemini({
+        text,
+        language,
+        voiceName,
+        maxChars: 1200,
+      });
+      return res.json(synthesized);
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'TTS generation failed';
-      res.status(500).json({ error: msg });
+      return res.status(500).json({ error: msg });
     }
   });
 
-  // Audio Transcription via gemini-3.5-transcribe (routed through key rotation)
+  // Public rate-limited Text-to-Speech for Public QR Portal (max 500 chars, zero internal data, si-LK auto-detection)
+  const publicTtsLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 18,
+    label: 'public voice playback',
+  });
+
+  app.post('/api/ai/public-tts', publicTtsLimiter, async (req, res) => {
+    try {
+      const {
+        text,
+        language = 'auto',
+        voiceName = 'Kore',
+      } = req.body as {
+        text?: string;
+        language?: string;
+        voiceName?: string;
+      };
+      if (typeof text !== 'string' || !text.trim()) {
+        return res.status(400).json({ error: 'Text is required for public TTS.' });
+      }
+      const trimmed = text.trim();
+      if (trimmed.length > 500) {
+        return res.status(400).json({ error: 'Public TTS text exceeds the 500-character limit.' });
+      }
+      const synthesized = await synthesizeSpeechWithGemini({
+        text: trimmed,
+        language,
+        voiceName,
+        maxChars: 500,
+      });
+      return res.json(synthesized);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Public TTS generation failed';
+      return res.status(500).json({ error: msg });
+    }
+  });
+
+  // Audio Transcription via gemini-3.5-transcribe (verbatim Sinhala / Singlish / English, v1beta)
   app.post('/api/ai/transcribe', requireAuth, async (req, res) => {
     try {
-      const { audioBase64, mimeType = 'audio/webm' } = req.body as {
-        audioBase64: string;
+      const {
+        audioBase64,
+        mimeType = 'audio/webm',
+        language = 'auto',
+      } = req.body as {
+        audioBase64?: string;
         mimeType?: string;
+        language?: string;
       };
-      if (!audioBase64) {
+      if (typeof audioBase64 !== 'string' || !audioBase64.trim()) {
         return res.status(400).json({ error: 'Audio data is required.' });
       }
       const raw = audioBase64.includes(',') ? audioBase64.split(',')[1] : audioBase64;
-      const response = await runWithKeyRotation((ai) =>
-        ai.models.generateContent({
+      const safeMime =
+        typeof mimeType === 'string' && mimeType.startsWith('audio/')
+          ? mimeType.split(';')[0].trim()
+          : 'audio/webm';
+      const promptText = buildVerbatimTranscriptionPrompt(language);
+
+      const transcript = await runWithAudioKeyRotation(async (audioAi) => {
+        try {
+          const interaction = await audioAi.interactions.create({
+            model: 'gemini-3.5-transcribe',
+            input: [
+              {
+                type: 'audio',
+                data: raw,
+                mime_type: safeMime,
+              },
+              {
+                type: 'text',
+                text: promptText,
+              },
+            ],
+            store: false,
+          });
+          if (typeof interaction.output_text === 'string' && interaction.output_text.trim()) {
+            return interaction.output_text.trim();
+          }
+        } catch {
+          // Fall through to v1beta generateContent
+        }
+
+        const response = await audioAi.models.generateContent({
           model: 'gemini-3.5-transcribe',
           contents: {
             parts: [
-              { inlineData: { mimeType, data: raw } },
-              { text: 'Transcribe this voice command accurately for an enterprise quotation assistant.' },
+              { inlineData: { mimeType: safeMime, data: raw } },
+              { text: promptText },
             ],
           },
-        })
-      );
-      res.json({ text: (response.text ?? '').trim() });
+        });
+        return (response.text ?? '').trim();
+      });
+
+      return res.json({ text: transcript });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Audio transcription failed';
-      res.status(500).json({ error: msg });
+      return res.status(500).json({ error: msg });
     }
   });
 
@@ -3715,8 +3918,9 @@ Return JSON with:
     customApiKey?: string;
     systemInstruction: string;
     voiceName?: string;
+    language?: string;
   }): Promise<{ ephemeralToken: string; model: 'gemini-4-live'; apiVersion: 'v1beta' | 'v1alpha' }> => {
-    const { customApiKey, systemInstruction, voiceName = 'Zephyr' } = params;
+    const { customApiKey, systemInstruction, voiceName = 'Zephyr', language = 'auto' } = params;
     const now = Date.now();
     const expireTime = new Date(now + 20 * 60 * 1000).toISOString();
     const newSessionExpireTime = new Date(now + 2 * 60 * 1000).toISOString();
@@ -3745,9 +3949,11 @@ Return JSON with:
             config: {
               responseModalities: [Modality.AUDIO],
               thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              realtimeInputConfig: buildGeminiLiveVadConfig(),
               inputAudioTranscription: {},
               outputAudioTranscription: {},
               speechConfig: {
+                ...(language === 'si-LK' ? { languageCode: 'si-LK' } : {}),
                 voiceConfig: {
                   prebuiltVoiceConfig: { voiceName },
                 },
@@ -3863,13 +4069,14 @@ Return JSON with:
 
       const langGuide =
         language === 'si-LK'
-          ? 'Speak naturally in warm, clear Sinhala (සිංහල) unless the user speaks English.'
+          ? 'Speak fluent, natural Sri Lankan Sinhala (සිංහල) with clear pronunciation unless the user speaks English.'
           : language === 'en-US'
             ? 'Speak clearly in concise executive English unless the user speaks Sinhala or Tamil.'
-            : 'Automatically match the exact language the user speaks in (natural Sinhala / සිංහල, Singlish, Tamil, or English).';
+            : 'Automatically match the exact language the user speaks in — speak fluent, natural Sri Lankan Sinhala (සිංහල) whenever spoken to in Sinhala, or clear English/Singlish/Tamil to match the user.';
 
       const systemInstruction = `You are Wings AI Live, the real-time voice operations assistant for the Wings Enterprises Quotation, Invoice & Official Note Suite.
 ${langGuide}
+VOICE PACE & TURN-TAKING: Always speak at a calm, relaxed, unhurried pace (never rush your words). Always wait patiently until the user finishes their complete sentence or multi-clause thought before responding.
 Keep replies natural, warm, and concise (1-3 spoken sentences) with zero markdown or bullet syntax because you are speaking aloud.
 Guide the user step-by-step when preparing quotations, invoices, or formal official notes (confirming client, items/quantities, terms, or note subject/body).
 Active Workspace Tab: ${String(activeTab || 'builder').slice(0, 40)}
@@ -3880,6 +4087,7 @@ Available Catalog Items (summary): ${JSON.stringify(safeItems)}`;
         customApiKey: customGeminiKey,
         systemInstruction,
         voiceName: 'Zephyr',
+        language,
       });
 
       return res.json(minted);
@@ -3921,10 +4129,10 @@ Available Catalog Items (summary): ${JSON.stringify(safeItems)}`;
 
       const langGuide =
         language === 'si-LK'
-          ? 'Speak naturally in polite Sinhala (සිංහල) unless the visitor speaks English.'
+          ? 'Speak fluent, polite, natural Sri Lankan Sinhala (සිංහල) with clear pronunciation unless the visitor speaks English.'
           : language === 'en-US'
             ? 'Speak clearly in polite executive English unless the visitor speaks Sinhala or Tamil.'
-            : 'ALWAYS reply in the exact language the client speaks in (fluent natural Sinhala / සිංහල, Singlish, Tamil, or English).';
+            : 'ALWAYS reply in the exact language the client speaks in — fluent natural Sri Lankan Sinhala (සිංහල) when spoken to in Sinhala, or clear Singlish, Tamil, or English.';
 
       const simulatorLine = sanitized.pricingHidden
         ? `CRITICAL PRICE PRIVACY RULE: ${HIDDEN_PRICE_SYSTEM_GUARD}`
@@ -3933,6 +4141,7 @@ Available Catalog Items (summary): ${JSON.stringify(safeItems)}`;
       const systemInstruction = `You are the official verified live voice concierge on the Wings Quote Studio Public QR Portal.
 ${PUBLIC_AI_ISOLATION_GUARD}
 ${langGuide}
+VOICE PACE & TURN-TAKING: Always speak at a calm, relaxed, unhurried pace (never rush). Wait patiently until the visitor finishes speaking their entire question before answering.
 Keep your spoken replies warm, polite, and concise (1-3 crisp sentences) with zero markdown formatting.
 Answer using ONLY the strictly allowlisted public document and public footer contact details below.
 ${simulatorLine}
@@ -3941,6 +4150,7 @@ Allowlisted Public Document & Footer Contact: ${JSON.stringify(sanitized.allowli
       const minted = await mintGeminiLiveEphemeralToken({
         systemInstruction,
         voiceName: 'Kore',
+        language,
       });
 
       return res.json(minted);
