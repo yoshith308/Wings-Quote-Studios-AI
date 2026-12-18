@@ -22,6 +22,7 @@ import {
   ChevronDown,
   Wrench,
   SlidersHorizontal,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   A4SectionId,
@@ -71,6 +72,8 @@ interface PresetsStudioViewProps {
   presets: TemplatePreset[];
   assets: BrandAsset[];
   pdfBranding: PdfBrandingConfig;
+  companyPhone?: string;
+  companyEmail?: string;
   qrVerificationConfig: QrVerificationConfig;
   sampleQuotation: Quotation;
   ownerId: string;
@@ -79,7 +82,7 @@ interface PresetsStudioViewProps {
   onApplyPresetToBuilder: (presetId: string) => void;
   onAddAsset: (asset: Omit<BrandAsset, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onDeleteAsset: (assetId: string) => Promise<void>;
-  onSaveQrVerificationConfig: (config: QrVerificationConfig) => Promise<void>;
+  onSaveQrVerificationConfig: (config: QrVerificationConfig) => Promise<number | void>;
 }
 
 type StudioSubTab = 'templates' | 'assets' | 'letterhead' | 'qr_portal';
@@ -88,6 +91,8 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
   presets,
   assets,
   pdfBranding,
+  companyPhone,
+  companyEmail,
   qrVerificationConfig,
   sampleQuotation,
   ownerId,
@@ -1926,14 +1931,39 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
       {/* SUB-TAB 4: PUBLIC QR VERIFICATION PORTAL CUSTOMIZATION (Saved to Firestore!) */}
       {subTab === 'qr_portal' && (
         <div className="liquid-glass rounded-[28px] p-6 max-w-2xl space-y-5">
-          <div>
-            <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
-              Public QR Website &amp; Verification Customization
-            </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-              Customize how customers experience your live QR quotation verification page. Saved to
-              your database and applied automatically every time you publish a QR quote.
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
+                Public QR Website &amp; Verification Customization
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                Customize how customers experience your live QR quotation verification page. Saved to
+                your database and applied automatically across all live QR links.
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="sync-qr-from-company-profile-btn"
+              onClick={() => {
+                const resolvedPhone = (companyPhone || pdfBranding.companyPhone || '').trim();
+                const resolvedEmail = (companyEmail || pdfBranding.companyEmail || '').trim();
+                setQrDraft((p) => ({
+                  ...p,
+                  contactPhone: resolvedPhone,
+                  contactWhatsApp: resolvedPhone,
+                  contactEmail: resolvedEmail,
+                }));
+                setQrSavedNote(
+                  'Copied phone, WhatsApp & email from Company Profile — click Save to update all live QR links.'
+                );
+                setTimeout(() => setQrSavedNote(null), 4500);
+              }}
+              className="liquid-btn-ghost px-3.5 py-2 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              title="Copy your Company Profile phone and email into the Public QR contact fields"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-300" />
+              <span>Sync from Company Profile</span>
+            </button>
           </div>
 
           <div className="grid sm:grid-cols-2 gap-4">
@@ -1946,6 +1976,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 data-testid="qr-portal-title-input"
                 value={qrDraft.portalTitle}
                 onChange={(e) => setQrDraft((p) => ({ ...p, portalTitle: e.target.value }))}
+                placeholder="Leave blank to hide headline"
                 className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
               />
             </div>
@@ -1959,6 +1990,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 data-testid="qr-portal-badge-input"
                 value={qrDraft.verifiedBadgeText}
                 onChange={(e) => setQrDraft((p) => ({ ...p, verifiedBadgeText: e.target.value }))}
+                placeholder="Leave blank to hide badge"
                 className="liquid-input w-full px-3.5 py-2 rounded-full text-sm"
               />
             </div>
@@ -1983,6 +2015,7 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 rows={2}
                 value={qrDraft.supportNote}
                 onChange={(e) => setQrDraft((p) => ({ ...p, supportNote: e.target.value }))}
+                placeholder="Leave blank to hide support note"
                 className="liquid-input w-full px-3.5 py-2 rounded-[24px] text-xs"
               />
             </div>
@@ -1995,7 +2028,36 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
                 rows={2}
                 value={qrDraft.aiGreeting}
                 onChange={(e) => setQrDraft((p) => ({ ...p, aiGreeting: e.target.value }))}
+                placeholder="Leave blank to hide default AI greeting"
                 className="liquid-input w-full px-3.5 py-2 rounded-[24px] text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Direct Support Phone
+              </label>
+              <input
+                type="text"
+                data-testid="qr-portal-contact-phone-input"
+                value={qrDraft.contactPhone || ''}
+                onChange={(e) => setQrDraft((p) => ({ ...p, contactPhone: e.target.value }))}
+                placeholder="+94 76 319 2778"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-xs font-mono-num"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Direct Support Email
+              </label>
+              <input
+                type="email"
+                data-testid="qr-portal-contact-email-input"
+                value={qrDraft.contactEmail || ''}
+                onChange={(e) => setQrDraft((p) => ({ ...p, contactEmail: e.target.value }))}
+                placeholder="e.g. orders@yourcompany.com"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-xs"
               />
             </div>
 
@@ -2005,9 +2067,54 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               </label>
               <input
                 type="text"
+                data-testid="qr-portal-whatsapp-input"
                 value={qrDraft.contactWhatsApp || ''}
                 onChange={(e) => setQrDraft((p) => ({ ...p, contactWhatsApp: e.target.value }))}
-                placeholder="+94772489200"
+                placeholder="+94 76 319 2778"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-xs font-mono-num"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Support Section Heading
+              </label>
+              <input
+                type="text"
+                data-testid="qr-portal-inquiry-heading-input"
+                value={qrDraft.inquiryHeading ?? ''}
+                onChange={(e) => setQrDraft((p) => ({ ...p, inquiryHeading: e.target.value }))}
+                placeholder="Direct Commercial Support"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-xs"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Footer Headline / Subtitle
+              </label>
+              <input
+                type="text"
+                data-testid="qr-portal-banner-subtitle-input"
+                value={qrDraft.bannerSubtitle ?? ''}
+                onChange={(e) => setQrDraft((p) => ({ ...p, bannerSubtitle: e.target.value }))}
+                placeholder="Leave blank to hide footer headline"
+                className="liquid-input w-full px-3.5 py-2 rounded-full text-xs"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Footer Verification Badge Text
+              </label>
+              <input
+                type="text"
+                data-testid="qr-portal-footer-badge-input"
+                value={qrDraft.footerEncryptionBadge ?? ''}
+                onChange={(e) =>
+                  setQrDraft((p) => ({ ...p, footerEncryptionBadge: e.target.value }))
+                }
+                placeholder="Leave blank to hide footer verification badge"
                 className="liquid-input w-full px-3.5 py-2 rounded-full text-xs font-mono-num"
               />
             </div>
@@ -2348,9 +2455,11 @@ export const PresetsStudioView: React.FC<PresetsStudioViewProps> = ({
               onClick={async () => {
                 setSavingQrCfg(true);
                 try {
-                  await onSaveQrVerificationConfig(qrDraft);
+                  const updatedCount = await onSaveQrVerificationConfig(qrDraft);
                   setQrSavedNote(
-                    'Saved & synced live across all existing Quotes, Invoices & Notes (URLs & QR codes unchanged).'
+                    typeof updatedCount === 'number' && updatedCount > 0
+                      ? `Saved & synced live across ${updatedCount} existing QR link${updatedCount === 1 ? '' : 's'} (URLs & QR codes unchanged).`
+                      : 'Saved to database — applies automatically to all Quotes, Invoices & Notes.'
                   );
                   setTimeout(() => setQrSavedNote(null), 4500);
                 } finally {

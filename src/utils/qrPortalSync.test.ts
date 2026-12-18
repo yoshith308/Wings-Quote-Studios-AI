@@ -6,7 +6,12 @@ import { computeQuoteFingerprint, normalizePublicQuoteSnapshot } from './publicQ
 import {
   applyVerificationConfigToSnapshotMap,
   collectPropagatableShareIds,
+  FACTORY_PLACEHOLDER_EMAIL,
+  FACTORY_PLACEHOLDER_PHONE,
+  FACTORY_PLACEHOLDER_WHATSAPP,
   resolvePortalHeaderBranding,
+  resolvePublicPortalContactDetails,
+  syncCompanyContactsIntoQrConfig,
 } from './qrPortalSync';
 
 function makeSnapshot(
@@ -154,4 +159,85 @@ test('resolvePortalHeaderBranding applies custom user portal settings across Quo
     assert.equal(resolved.verifiedBadgeText, 'Certified Official Record');
     assert.equal(resolved.aiGreeting, 'Hi! Ask me anything about this Wings document.');
   }
+
+  // Intentionally cleared header fields stay blank
+  const cleared = resolvePortalHeaderBranding(
+    { portalTitle: '', verifiedBadgeText: '', aiGreeting: '' },
+    'quotation'
+  );
+  assert.equal(cleared.portalTitle, '');
+  assert.equal(cleared.verifiedBadgeText, '');
+  assert.equal(cleared.aiGreeting, '');
 });
+
+test('resolvePublicPortalContactDetails prefers real user contact details over untouched factory placeholders', () => {
+  // Untouched factory phone + custom WhatsApp -> displays custom WhatsApp instead of +94 11 248 9200
+  const waOverride = resolvePublicPortalContactDetails(
+    {
+      contactPhone: FACTORY_PLACEHOLDER_PHONE,
+      contactWhatsApp: '+94 76 319 2778',
+      contactEmail: FACTORY_PLACEHOLDER_EMAIL,
+    },
+    '',
+    'orders@customcompany.lk'
+  );
+  assert.equal(waOverride.displayPhone, '+94 76 319 2778');
+  assert.equal(waOverride.cleanWhatsAppDigits, '94763192778');
+  assert.equal(waOverride.displayEmail, 'orders@customcompany.lk');
+
+  // Explicit custom phone & email always win
+  const explicit = resolvePublicPortalContactDetails(
+    {
+      contactPhone: '+94 71 999 8888',
+      contactWhatsApp: '+94 76 319 2778',
+      contactEmail: 'support@realbiz.com',
+    },
+    '+94 11 555 0000',
+    'fallback@realbiz.com'
+  );
+  assert.equal(explicit.displayPhone, '+94 71 999 8888');
+  assert.equal(explicit.cleanWhatsAppDigits, '94763192778');
+  assert.equal(explicit.displayEmail, 'support@realbiz.com');
+
+  // Empty everywhere stays empty (never hardcodes factory dummy values)
+  const empty = resolvePublicPortalContactDetails(
+    { contactPhone: '', contactWhatsApp: '', contactEmail: '' },
+    '',
+    ''
+  );
+  assert.equal(empty.displayPhone, '');
+  assert.equal(empty.displayEmail, '');
+  assert.equal(empty.cleanWhatsAppDigits, '');
+});
+
+test('syncCompanyContactsIntoQrConfig updates empty or factory-default QR contacts without overwriting custom QR overrides', () => {
+  const fromFactory = syncCompanyContactsIntoQrConfig(
+    {
+      ...DEFAULT_QR_VERIFICATION,
+      contactPhone: FACTORY_PLACEHOLDER_PHONE,
+      contactWhatsApp: FACTORY_PLACEHOLDER_WHATSAPP,
+      contactEmail: FACTORY_PLACEHOLDER_EMAIL,
+    },
+    '+94 76 319 2778',
+    'sales@myfactory.lk'
+  );
+  assert.equal(fromFactory.contactPhone, '+94 76 319 2778');
+  assert.equal(fromFactory.contactWhatsApp, '+94 76 319 2778');
+  assert.equal(fromFactory.contactEmail, 'sales@myfactory.lk');
+
+  // Custom QR-specific overrides must NOT be clobbered when Company Profile saves
+  const customPreserved = syncCompanyContactsIntoQrConfig(
+    {
+      ...DEFAULT_QR_VERIFICATION,
+      contactPhone: '+94 77 123 4567',
+      contactWhatsApp: '+94 77 765 4321',
+      contactEmail: 'qr-desk@myfactory.lk',
+    },
+    '+94 76 319 2778',
+    'hq@myfactory.lk'
+  );
+  assert.equal(customPreserved.contactPhone, '+94 77 123 4567');
+  assert.equal(customPreserved.contactWhatsApp, '+94 77 765 4321');
+  assert.equal(customPreserved.contactEmail, 'qr-desk@myfactory.lk');
+});
+

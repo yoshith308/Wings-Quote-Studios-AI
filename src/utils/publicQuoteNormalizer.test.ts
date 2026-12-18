@@ -5,6 +5,7 @@ import {
   computeQuoteFingerprint,
   computeValidityCountdown,
   normalizePublicQuoteSnapshot,
+  normalizeQrVerificationConfig,
 } from './publicQuoteNormalizer';
 import { PublicQuoteSnapshot } from '../types';
 
@@ -251,4 +252,42 @@ test('normalizePublicQuoteSnapshot preserves invoice documentMode, invoice metad
   assert.equal(inv.presetData.config.documentMode, 'invoice');
   assert.equal(inv.presetData.config.textAlignment, 'center');
 });
+
+test('normalizeQrVerificationConfig preserves intentionally cleared empty strings instead of reverting to hardcoded defaults', () => {
+  const cleared = normalizeQrVerificationConfig({
+    portalTitle: '',
+    verifiedBadgeText: '',
+    supportNote: '',
+    inquiryHeading: '',
+    bannerSubtitle: '',
+    footerEncryptionBadge: '',
+    aiGreeting: '',
+    contactPhone: '',
+    contactEmail: '',
+    contactWhatsApp: '',
+  });
+
+  assert.equal(cleared.portalTitle, '');
+  assert.equal(cleared.verifiedBadgeText, '');
+  assert.equal(cleared.supportNote, '');
+  assert.equal(cleared.inquiryHeading, '');
+  assert.equal(cleared.bannerSubtitle, '');
+  assert.equal(cleared.footerEncryptionBadge, '');
+  assert.equal(cleared.aiGreeting, '');
+  assert.equal(cleared.contactPhone, '');
+  assert.equal(cleared.contactEmail, '');
+  assert.equal(cleared.contactWhatsApp, '');
+
+  const omitted = normalizeQrVerificationConfig({});
+  assert.ok(omitted.portalTitle.length > 0);
+  assert.ok(omitted.verifiedBadgeText.length > 0);
+  assert.ok(omitted.supportNote.length > 0);
+  assert.ok(omitted.inquiryHeading && omitted.inquiryHeading.length > 0);
+  assert.ok(omitted.bannerSubtitle && omitted.bannerSubtitle.length > 0);
+  assert.ok(omitted.footerEncryptionBadge && omitted.footerEncryptionBadge.length > 0);
+  assert.equal(omitted.contactPhone, '');
+  assert.equal(omitted.contactEmail, '');
+  assert.equal(omitted.contactWhatsApp, '');
+});
+
 

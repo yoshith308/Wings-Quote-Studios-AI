@@ -260,7 +260,7 @@ interface QuotationBuilderProps {
     preset: TemplatePreset,
     overrideQrConfig?: QrVerificationConfig
   ) => Promise<PublishPublicQuoteResult>;
-  onSaveQrVerificationConfig: (config: QrVerificationConfig) => Promise<void>;
+  onSaveQrVerificationConfig: (config: QrVerificationConfig) => Promise<number | void>;
   onOpenPublicPreview: (shareId: string, documentMode?: DocumentMode) => void;
   presets: TemplatePreset[];
   savedQuotations?: Quotation[];

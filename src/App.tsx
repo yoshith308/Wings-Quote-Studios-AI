@@ -59,6 +59,7 @@ import {
   saveLongTermWorkspaceConfig,
 } from './utils/liquidGlassTokens';
 import { runLiquidMorph } from './utils/viewTransitionMorph';
+import { syncCompanyContactsIntoQrConfig } from './utils/qrPortalSync';
 import {
   buildDefaultEmailTemplates,
   buildDefaultPresets,
@@ -2056,23 +2057,42 @@ function WingsAppContent() {
   // Profile & QR Verification Portal Customization
   const handleSaveProfile = useCallback(
     async (updated: UserProfile) => {
-      const normalized = { ...updated, updatedAt: new Date().toISOString() };
+      const resolvedPhone = updated.pdfBranding.companyPhone || updated.companyPhone;
+      const resolvedEmail = updated.pdfBranding.companyEmail || updated.companyEmail;
+      const syncedQrConfig = syncCompanyContactsIntoQrConfig(
+        updated.qrVerificationConfig,
+        resolvedPhone,
+        resolvedEmail
+      );
+      const normalized: UserProfile = {
+        ...updated,
+        qrVerificationConfig: syncedQrConfig,
+        updatedAt: new Date().toISOString(),
+      };
       setProfile(normalized);
       if (isAuthenticated) {
         await saveProfileToFirestore(normalized);
       }
-      // If QR Portal config changed via profile save, propagate live across all existing links
+      // If QR Portal config changed via profile save or auto-sync, propagate live across all existing links
+      let syncedLinksCount = 0;
       if (
         JSON.stringify(normalized.qrVerificationConfig) !==
         JSON.stringify(profile.qrVerificationConfig)
       ) {
-        await propagateQrVerificationConfigToAllPublicDocs(
+        const syncStats = await propagateQrVerificationConfigToAllPublicDocs(
           ownerId,
           quotations,
           normalized.qrVerificationConfig,
           isAuthenticated,
           [activeQuotation.publicShareId]
-        ).catch(() => {});
+        ).catch(() => null);
+        if (syncStats) {
+          syncedLinksCount = Math.max(
+            syncStats.updatedLocalCount,
+            syncStats.updatedServerCount,
+            syncStats.updatedCloudCount
+          );
+        }
       }
       // Sync updated company branding into current draft quotation
       setActiveQuotation((prev) => ({
@@ -2086,13 +2106,17 @@ function WingsAppContent() {
           companyTaxNumber: normalized.pdfBranding.taxNumber || normalized.taxNumber,
         },
       }));
-      notify('Saved profile & PDF branding settings');
+      notify(
+        syncedLinksCount > 0
+          ? `Saved profile & updated contact details across ${syncedLinksCount} live QR link${syncedLinksCount === 1 ? '' : 's'}`
+          : 'Saved profile & PDF branding settings'
+      );
     },
     [activeQuotation.publicShareId, isAuthenticated, notify, ownerId, profile.qrVerificationConfig, quotations]
   );
 
   const handleSaveQrVerificationConfig = useCallback(
-    async (qrConfig: QrVerificationConfig) => {
+    async (qrConfig: QrVerificationConfig): Promise<number> => {
       const normalizedQrConfig = normalizeQrVerificationConfig(qrConfig);
       const updatedProfile: UserProfile = {
         ...profile,
@@ -2120,6 +2144,7 @@ function WingsAppContent() {
           ? `Saved & applied Public QR Portal settings live across ${updatedAny} existing link${updatedAny === 1 ? '' : 's'} (URLs & QR codes unchanged)`
           : 'Saved Public QR Portal settings — applies automatically to all Quotes, Invoices & Notes'
       );
+      return updatedAny;
     },
     [activeQuotation.publicShareId, isAuthenticated, notify, ownerId, profile, quotations]
   );
@@ -3180,6 +3205,8 @@ function WingsAppContent() {
             presets={presets}
             assets={assets}
             pdfBranding={profile.pdfBranding}
+            companyPhone={profile.companyPhone || profile.pdfBranding.companyPhone}
+            companyEmail={profile.companyEmail || profile.pdfBranding.companyEmail}
             qrVerificationConfig={profile.qrVerificationConfig}
             sampleQuotation={activeQuotation}
             ownerId={ownerId}

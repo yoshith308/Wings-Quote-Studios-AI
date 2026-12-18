@@ -68,7 +68,10 @@ import {
   resolvePublicUnavailableState,
   type PublicRouteKind,
 } from '../utils/quoteShareState';
-import { resolvePortalHeaderBranding } from '../utils/qrPortalSync';
+import {
+  resolvePortalHeaderBranding,
+  resolvePublicPortalContactDetails,
+} from '../utils/qrPortalSync';
 import { QuotationPreviewA4 } from './QuotationPreviewA4';
 import { LiquidSelect } from './LiquidSelect';
 import { ClientSignQuoteModal } from './ClientSignQuoteModal';
@@ -686,7 +689,12 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
         : {}),
   };
 
-  const cleanWhatsAppDigits = (cfg.contactWhatsApp || cfg.contactPhone || '').replace(/[^0-9]/g, '');
+  const resolvedContact = resolvePublicPortalContactDetails(
+    cfg,
+    simulatedQuote.payload.companyPhone,
+    simulatedQuote.payload.companyEmail
+  );
+  const cleanWhatsAppDigits = resolvedContact.cleanWhatsAppDigits;
   const buildClientResponseText = (mode: 'approve' | 'revision') => {
     const docWord = isInvoiceMode ? 'Invoice' : isNoteMode ? 'Note' : 'Quotation';
     const header =
@@ -745,20 +753,24 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                   cfg.portalHeaderStyle === 'centered-executive' ? 'justify-center' : ''
                 }`}
               >
-                <h1
-                  data-testid="public-portal-title"
-                  className="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-white truncate"
-                >
-                  {resolvedPortalBranding.portalTitle}
-                </h1>
-                <span
-                  data-testid="public-portal-verified-badge"
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold px-3 py-0.5 rounded-full text-white shrink-0"
-                  style={{ backgroundColor: cfg.accentColor || '#0284c7' }}
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>{resolvedPortalBranding.verifiedBadgeText}</span>
-                </span>
+                {resolvedPortalBranding.portalTitle && (
+                  <h1
+                    data-testid="public-portal-title"
+                    className="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-white truncate"
+                  >
+                    {resolvedPortalBranding.portalTitle}
+                  </h1>
+                )}
+                {resolvedPortalBranding.verifiedBadgeText && (
+                  <span
+                    data-testid="public-portal-verified-badge"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold px-3 py-0.5 rounded-full text-white shrink-0"
+                    style={{ backgroundColor: cfg.accentColor || '#0284c7' }}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>{resolvedPortalBranding.verifiedBadgeText}</span>
+                  </span>
+                )}
                 {resolvedHeroBadge && (
                   <span
                     data-testid="qr-hero-certificate-badge"
@@ -1455,7 +1467,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                             </a>
                             <a
                               href={`mailto:${encodeURIComponent(
-                                cfg.contactEmail || simulatedQuote.payload.companyEmail || ''
+                                resolvedContact.displayEmail
                               )}?subject=${encodeURIComponent(
                                 clientActionMode === 'approve'
                                   ? `${isInvoiceMode ? 'Payment Confirmation — Invoice' : isNoteMode ? 'Acknowledgment — Note' : 'Order Approval — Quotation'} #${simulatedQuote.quoteNumber}`
@@ -1644,9 +1656,13 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                                   simulatedQuote.payload.companyAddress ||
                                   DEFAULT_PDF_BRANDING.companyAddress,
                                 companyPhone:
-                                  simulatedQuote.payload.companyPhone || DEFAULT_PDF_BRANDING.companyPhone,
+                                  simulatedQuote.payload.companyPhone ||
+                                  resolvedContact.displayPhone ||
+                                  DEFAULT_PDF_BRANDING.companyPhone,
                                 companyEmail:
-                                  simulatedQuote.payload.companyEmail || DEFAULT_PDF_BRANDING.companyEmail,
+                                  simulatedQuote.payload.companyEmail ||
+                                  resolvedContact.displayEmail ||
+                                  DEFAULT_PDF_BRANDING.companyEmail,
                                 taxNumber:
                                   simulatedQuote.payload.companyTaxNumber || DEFAULT_PDF_BRANDING.taxNumber,
                               }}
@@ -1664,9 +1680,9 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                     !(
                       cfg.supportNote ||
                       cfg.bannerSubtitle ||
-                      cfg.contactPhone ||
-                      cfg.contactEmail ||
-                      cfg.contactWhatsApp ||
+                      resolvedContact.displayPhone ||
+                      resolvedContact.displayEmail ||
+                      cleanWhatsAppDigits ||
                       cfg.footerEncryptionBadge
                     )
                   ) {
@@ -1688,29 +1704,33 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                           {cfg.supportNote}
                         </p>
                       )}
-                      {(cfg.contactPhone || cfg.contactEmail || cfg.contactWhatsApp) && (
+                      {(resolvedContact.displayPhone ||
+                        resolvedContact.displayEmail ||
+                        cleanWhatsAppDigits) && (
                         <div className="flex flex-wrap items-center justify-center gap-4 text-xs text-sky-700 dark:text-sky-300 pt-1">
                           {cfg.inquiryHeading && (
                             <span className="font-semibold text-slate-700 dark:text-slate-200">
                               {cfg.inquiryHeading}:
                             </span>
                           )}
-                          {cfg.contactPhone && (
+                          {resolvedContact.displayPhone && (
                             <a
-                              href={`tel:${cfg.contactPhone}`}
+                              href={`tel:${resolvedContact.displayPhone}`}
+                              data-testid="public-portal-contact-phone"
                               className="inline-flex items-center gap-1 hover:underline"
                             >
                               <Phone className="w-3.5 h-3.5" />
-                              <span className="font-mono-num">{cfg.contactPhone}</span>
+                              <span className="font-mono-num">{resolvedContact.displayPhone}</span>
                             </a>
                           )}
-                          {cfg.contactEmail && (
+                          {resolvedContact.displayEmail && (
                             <a
-                              href={`mailto:${cfg.contactEmail}`}
+                              href={`mailto:${resolvedContact.displayEmail}`}
+                              data-testid="public-portal-contact-email"
                               className="inline-flex items-center gap-1 hover:underline"
                             >
                               <Mail className="w-3.5 h-3.5" />
-                              <span>{cfg.contactEmail}</span>
+                              <span>{resolvedContact.displayEmail}</span>
                             </a>
                           )}
                           {cleanWhatsAppDigits && (
@@ -1718,6 +1738,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                               href={`https://wa.me/${cleanWhatsAppDigits}`}
                               target="_blank"
                               rel="noreferrer"
+                              data-testid="public-portal-contact-whatsapp"
                               className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 hover:underline"
                             >
                               <MessageCircle className="w-3.5 h-3.5" />

@@ -293,72 +293,104 @@
   border: 1px solid var(--glass-edge-dark);
   box-shadow: var(--glass-shadow);
   transition:
-    box-shadow 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 280ms ease,
-    transform 460ms cubic-bezier(0.22, 1.32, 0.36, 1),
-    background-color 280ms ease;
+    box-shadow 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 300ms ease,
+    transform 520ms var(--spring, cubic-bezier(0.22, 1.32, 0.36, 1)),
+    background-color 300ms ease,
+    backdrop-filter 340ms ease;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .liquid-glass:not(.fixed):not(.absolute):not(.sticky):not([role='dialog']):not([aria-modal='true']):hover {
-    transform: translateY(-2.5px) scale(1.012);
-    border-color: rgba(255, 255, 255, 0.52);
+    transform: translateY(-3px) scale(1.012);
+    border-color: rgba(255, 255, 255, 0.64);
     box-shadow:
-      0 18px 46px -8px rgba(15, 23, 42, 0.16),
-      0 4px 14px -4px rgba(15, 23, 42, 0.08),
-      inset 1.5px 1.5px 0 rgba(255, 255, 255, 0.88),
+      0 22px 52px -10px rgba(15, 23, 42, 0.16),
+      0 6px 18px -4px rgba(15, 23, 42, 0.08),
+      inset 1.5px 1.5px 0 rgba(255, 255, 255, 0.94),
       inset -1px -1px 0 var(--glass-border-bottom),
       0 0 0 0.5px var(--glass-edge-dark);
   }
 
   .liquid-glass:not(.fixed):not(.absolute):not(.sticky):not([role='dialog']):not([aria-modal='true']):hover::before {
     opacity: 1;
-    filter: brightness(1.08);
+    filter: brightness(1.14) contrast(1.04);
   }
 
   .liquid-glass:not(.fixed):not(.absolute):not(.sticky):not([role='dialog']):not([aria-modal='true']):hover::after {
     opacity: 1;
-    background: radial-gradient(
-      115% 85% at var(--px, 28%) var(--py, 12%),
-      rgba(255, 255, 255, 0.52) 0%,
-      rgba(224, 242, 254, 0.18) 38%,
-      transparent 64%
-    );
+    background:
+      radial-gradient(
+        115% 85% at var(--px, 28%) var(--py, 12%),
+        rgba(255, 255, 255, 0.62) 0%,
+        rgba(224, 242, 254, 0.22) 34%,
+        transparent 62%
+      ),
+      radial-gradient(
+        70% 52% at calc(100% - var(--px, 28%)) calc(100% - var(--py, 12%)),
+        rgba(255, 255, 255, 0.22) 0%,
+        transparent 58%
+      );
+  }
+
+  .liquid-glass-strong:not(.fixed):not(.absolute):not(.sticky):not([role='dialog']):not([aria-modal='true']):hover {
+    transform: translateY(-2.5px) scale(1.008);
+    border-color: rgba(255, 255, 255, 0.72);
+    box-shadow:
+      0 24px 56px -12px rgba(15, 23, 42, 0.18),
+      0 6px 18px -4px rgba(15, 23, 42, 0.09),
+      inset 1.5px 1.5px 0 rgba(255, 255, 255, 0.96),
+      inset -1px -1px 0 var(--glass-border-bottom);
   }
 
   .dark .liquid-glass:not(.fixed):not(.absolute):not(.sticky):not([role='dialog']):not([aria-modal='true']):hover {
-    border-color: rgba(255, 255, 255, 0.28);
+    border-color: rgba(255, 255, 255, 0.34);
     box-shadow:
-      0 20px 50px -8px rgba(0, 0, 0, 0.54),
-      0 4px 16px -4px rgba(0, 0, 0, 0.34),
-      inset 1.5px 1.5px 0 rgba(255, 255, 255, 0.52),
+      0 22px 54px -8px rgba(0, 0, 0, 0.56),
+      0 6px 18px -4px rgba(0, 0, 0, 0.36),
+      inset 1.5px 1.5px 0 rgba(255, 255, 255, 0.58),
       inset -1px -1px 0 var(--glass-border-bottom),
       0 0 0 0.5px var(--glass-edge-dark);
   }
 
   .dark .liquid-glass:not(.fixed):not(.absolute):not(.sticky):not([role='dialog']):not([aria-modal='true']):hover::after {
     opacity: 1;
-    background: radial-gradient(
-      115% 85% at var(--px, 28%) var(--py, 12%),
-      rgba(255, 255, 255, 0.32) 0%,
-      rgba(186, 230, 253, 0.12) 38%,
-      transparent 64%
-    );
+    background:
+      radial-gradient(
+        115% 85% at var(--px, 28%) var(--py, 12%),
+        rgba(255, 255, 255, 0.38) 0%,
+        rgba(186, 230, 253, 0.15) 36%,
+        transparent 64%
+      ),
+      radial-gradient(
+        68% 50% at calc(100% - var(--px, 28%)) calc(100% - var(--py, 12%)),
+        rgba(255, 255, 255, 0.12) 0%,
+        transparent 56%
+      );
+  }
+
+  .dark .liquid-glass-strong:not(.fixed):not(.absolute):not(.sticky):not([role='dialog']):not([aria-modal='true']):hover {
+    border-color: rgba(255, 255, 255, 0.34);
+    box-shadow:
+      0 24px 58px -10px rgba(0, 0, 0, 0.58),
+      0 6px 18px -4px rgba(0, 0, 0, 0.36),
+      inset 1.5px 1.5px 0 rgba(255, 255, 255, 0.48),
+      inset -1px -1px 0 var(--glass-border-bottom);
   }
 
   .liquid-glass .liquid-glass:not(.fixed):not(.absolute):not(.sticky):hover,
   .liquid-glass-strong .liquid-glass:not(.fixed):not(.absolute):not(.sticky):hover {
-    transform: translateY(-1.5px) scale(1.014);
+    transform: translateY(-1.5px) scale(1.012);
     box-shadow:
-      inset 0 1.5px 0 rgba(255, 255, 255, 0.82),
-      0 10px 26px -4px rgba(15, 23, 42, 0.11);
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.88),
+      0 12px 28px -4px rgba(15, 23, 42, 0.12);
   }
 
   .dark .liquid-glass .liquid-glass:not(.fixed):not(.absolute):not(.sticky):hover,
   .dark .liquid-glass-strong .liquid-glass:not(.fixed):not(.absolute):not(.sticky):hover {
     box-shadow:
-      inset 0 1.5px 0 rgba(255, 255, 255, 0.28),
-      0 10px 28px -4px rgba(0, 0, 0, 0.40);
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.32),
+      0 12px 30px -4px rgba(0, 0, 0, 0.42);
   }
 }
 
