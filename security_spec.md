@@ -22,3 +22,5 @@
 10. **Immutable Field Tamper**: User A attempts `update` changing `createdAt` or `ownerId` on an existing quotation.
 11. **Value Poisoning**: User A updates `unitPrice` on an item with a string `"free"` instead of a number, or a 10MB name string.
 12. **Unbounded Tag Array**: User A attempts to store 50 tags (exceeding max 12) in a preset document.
+13. **Public Telemetry Leak / Injection**: Unauthenticated visitor or client attempts to read `/users/userA/quote_telemetry/share_1`, write to `quote_telemetry`, or inject `viewTelemetry` into `/public_quotes/share_1`.
+

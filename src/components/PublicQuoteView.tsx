@@ -85,7 +85,6 @@ import {
   PdfExportProgressOverlay,
   type PdfExportProgressState,
 } from './PdfExportProgressOverlay';
-import { PublicVisitorAnalyticsWidget } from './PublicVisitorAnalyticsWidget';
 
 interface PublicQuoteViewProps {
   shareId: string;
@@ -179,8 +178,6 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
   const [clientNote, setClientNote] = useState('');
   const [clientPoRef, setClientPoRef] = useState('');
   const [copiedHash, setCopiedHash] = useState(false);
-  const [analyticsRefreshing, setAnalyticsRefreshing] = useState(false);
-  const [analyticsSyncedAt, setAnalyticsSyncedAt] = useState<number | null>(null);
   const appliedPortalThemeRef = useRef(false);
 
   // Universal multi-device A4 responsive viewport scaling (phone, tablet, laptop)
@@ -263,7 +260,6 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           setSnapshot(null);
         } else {
           setSnapshot(normalized);
-          setAnalyticsSyncedAt(Date.now());
           setPreviewCurrency(normalized.quoteData.currency || 'LKR');
           const approvalRecord = normalized.clientApproval || normalized.quoteData.clientApproval;
           const baseItems = normalized.quoteData.payload.lineItems || [];
@@ -408,70 +404,11 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           ...(timezone ? { timezone } : {}),
           ...(clientOsHints ? { clientOsHints } : {}),
         }),
+      }).catch(() => {
+        // Silent best-effort telemetry; never disturb client experience
       })
-        .then((resp) => (resp.ok ? resp.json() : null))
-        .then((data: { viewTelemetry?: PublicQuoteSnapshot['viewTelemetry'] } | null) => {
-          if (data?.viewTelemetry) {
-            setSnapshot((prev) =>
-              prev && prev.shareId === sid
-                ? { ...prev, viewTelemetry: data.viewTelemetry }
-                : prev
-            );
-            setAnalyticsSyncedAt(Date.now());
-          }
-        })
-        .catch(() => {
-          // Silent best-effort telemetry; never disturb client experience
-        })
     );
   };
-
-  const handleRefreshAnalytics = async () => {
-    const sid = (snapshot?.shareId || shareId || '').trim();
-    if (!sid || analyticsRefreshing) return;
-    setAnalyticsRefreshing(true);
-    try {
-      const fresh = await fetchPublicQuoteSnapshot(sid);
-      const normalized = normalizePublicQuoteSnapshot(fresh);
-      if (normalized?.viewTelemetry) {
-        setSnapshot((prev) =>
-          prev && prev.shareId === sid
-            ? { ...prev, viewTelemetry: normalized.viewTelemetry }
-            : prev
-        );
-      }
-      setAnalyticsSyncedAt(Date.now());
-    } catch {
-      // Keep current analytics snapshot on transient network hiccup
-    } finally {
-      setAnalyticsRefreshing(false);
-    }
-  };
-
-  // Live visitor analytics background refresh every 25s while the portal tab is visible
-  useEffect(() => {
-    const sid = (snapshot?.shareId || '').trim();
-    if (!sid || typeof window === 'undefined') return;
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void fetchPublicQuoteSnapshot(sid)
-        .then((fresh) => {
-          const normalized = normalizePublicQuoteSnapshot(fresh);
-          if (normalized?.viewTelemetry) {
-            setSnapshot((prev) =>
-              prev && prev.shareId === sid
-                ? { ...prev, viewTelemetry: normalized.viewTelemetry }
-                : prev
-            );
-            setAnalyticsSyncedAt(Date.now());
-          }
-        })
-        .catch(() => {
-          // Silent live poll retry on next tick
-        });
-    }, 25_000);
-    return () => window.clearInterval(timer);
-  }, [snapshot?.shareId]);
 
   // Fire silent page_view once per browser session per shareId once snapshot loads cleanly
   useEffect(() => {
@@ -2010,17 +1947,6 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                   return null;
               }
             })}
-
-            {/* Dedicated Live Visitor Analytics Widget (Privacy-safe: anonymized scan counts & device types only) */}
-            <PublicVisitorAnalyticsWidget
-              telemetry={snapshot.viewTelemetry}
-              isRefreshing={analyticsRefreshing}
-              lastSyncedAt={analyticsSyncedAt}
-              onRefresh={() => {
-                void handleRefreshAnalytics();
-              }}
-              accentColor={cfg.accentColor}
-            />
           </div>
 
           {/* Client-Facing Verified AI Concierge */}

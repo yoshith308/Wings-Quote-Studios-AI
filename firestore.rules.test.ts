@@ -44,13 +44,26 @@ test('Firestore rules remove /phone_directory and enforce strict email/authentic
   assert.match(rulesText, /'verifiedPhones'/);
 });
 
-test('Firestore rules enforce bounded viewTelemetry validation and strict affectedKeys allowlist on public_quotes', () => {
-  assert.match(rulesText, /function isValidViewTelemetryEvent\(ev\)/);
-  assert.match(rulesText, /function isValidViewTelemetry\(vt\)/);
-  assert.match(rulesText, /vt\.recentEvents\.size\(\) <= 25/);
-  assert.match(rulesText, /vt\.totalViews is int && vt\.totalViews >= 0 && vt\.totalViews <= 1000000/);
-  assert.match(rulesText, /'viewTelemetry'/);
-  assert.match(rulesText, /affectedKeys\(\)\.hasOnly\(\[\s*'viewTelemetry',\s*'updatedAt'\s*\]\)/);
+test('Firestore rules strictly isolate quote_telemetry to active workspace owners and block viewTelemetry on public_quotes', () => {
+  assert.match(rulesText, /match \/quote_telemetry\/\{shareId\}/);
+  assert.match(
+    rulesText,
+    /allow get: if isValidId\(userId\) && isValidId\(shareId\) && isActiveWorkspaceOwner\(userId\);/
+  );
+  assert.match(
+    rulesText,
+    /allow list: if isValidId\(userId\) && isActiveWorkspaceOwner\(userId\) && resource\.data\.ownerId == request\.auth\.uid;/
+  );
+  assert.match(rulesText, /match \/quote_telemetry\/\{shareId\}\s*\{[\s\S]*?allow write: if false;/);
+  assert.doesNotMatch(
+    rulesText,
+    /affectedKeys\(\)\.hasOnly\(\[\s*'viewTelemetry',\s*'updatedAt'\s*\]\)/
+  );
+  // Both create and update on public_quotes strictly forbid viewTelemetry
+  const createUpdateBlock = rulesText.slice(rulesText.indexOf('match /public_quotes/{shareId}'));
+  const forbidCount = (createUpdateBlock.match(/!\('viewTelemetry' in incoming\(\)\)/g) || []).length;
+  assert.equal(forbidCount, 2);
 });
+
 
 

@@ -147,7 +147,7 @@
     },
     "PublicQuote": {
       "title": "PublicQuote",
-      "description": "Public read-only snapshot of a published quotation accessible via direct QR share ID without authentication, with one-time client e-signature approval.",
+      "description": "Public read-only snapshot of a published quotation accessible via direct QR share ID without authentication, with one-time client e-signature approval (strictly zero private telemetry).",
       "type": "object",
       "properties": {
         "shareId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -157,11 +157,26 @@
         "presetData": { "type": "object" },
         "verificationConfig": { "type": "object" },
         "clientApproval": { "type": "object" },
-        "viewTelemetry": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["shareId", "ownerId", "quoteNumber", "quoteData", "presetData", "createdAt", "updatedAt"]
+    },
+    "QuoteTelemetry": {
+      "title": "QuoteTelemetry",
+      "description": "Private owner-only QR quotation viewer analytics (scan counts, locations, device summaries, recent events). Server-only writes; never publicly readable.",
+      "type": "object",
+      "properties": {
+        "shareId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "totalViews": { "type": "integer" },
+        "lastViewedAt": { "type": "string", "maxLength": 64 },
+        "lastLocation": { "type": "string", "maxLength": 180 },
+        "lastDevice": { "type": "string", "maxLength": 120 },
+        "recentEvents": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shareId", "ownerId", "totalViews", "lastViewedAt", "lastLocation", "lastDevice", "recentEvents", "updatedAt"]
     },
     "ApprovedUser": {
       "title": "ApprovedUser",
@@ -317,9 +332,13 @@
       "schema": { "$ref": "#/entities/Quotation" },
       "description": "Account-private saved quotations."
     },
+    "/users/{userId}/quote_telemetry/{shareId}": {
+      "schema": { "$ref": "#/entities/QuoteTelemetry" },
+      "description": "Private owner-only QR quotation viewer telemetry (strictly owner-readable, server-only writes)."
+    },
     "/public_quotes/{shareId}": {
       "schema": { "$ref": "#/entities/PublicQuote" },
-      "description": "Public read-only published quotation snapshots fetched by exact QR share ID (get only; no list scraping)."
+      "description": "Public read-only published quotation snapshots fetched by exact QR share ID (get only; no list scraping; zero private viewTelemetry)."
     },
     "/approved_users/{userId}": {
       "schema": { "$ref": "#/entities/ApprovedUser" },

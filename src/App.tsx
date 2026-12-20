@@ -94,6 +94,7 @@ import {
   deletePresetFromFirestore,
   deleteQuotationFromFirestore,
   enqueueOfflineMutation,
+  fetchOwnerQuoteTelemetry,
   fetchPublicQuoteSnapshot,
   loadLocalWorkspace,
   loadOfflineMutations,
@@ -2591,15 +2592,19 @@ function WingsAppContent() {
       }
       inFlightApprovalShareIdsRef.current.add(shareId);
       try {
-        const snap = await fetchPublicQuoteSnapshot(shareId);
-        if (!snap) return;
+        const [snap, ownerTelemetry] = await Promise.all([
+          fetchPublicQuoteSnapshot(shareId),
+          isAuthenticated ? fetchOwnerQuoteTelemetry(ownerId, shareId) : Promise.resolve(null),
+        ]);
 
-        if (snap.viewTelemetry) {
+        if (ownerTelemetry) {
           setPublicTelemetryByShareId((prev) => ({
             ...prev,
-            [shareId]: snap.viewTelemetry!,
+            [shareId]: ownerTelemetry,
           }));
         }
+
+        if (!snap) return;
 
         if (
           snap.clientApproval?.approved &&
@@ -2649,19 +2654,20 @@ function WingsAppContent() {
         await syncSinglePublicSnapshot(targetQuote);
         return;
       }
+      if (!isAuthenticated) return;
       try {
-        const snap = await fetchPublicQuoteSnapshot(cleanId);
-        if (snap?.viewTelemetry) {
+        const ownerTelemetry = await fetchOwnerQuoteTelemetry(ownerId, cleanId);
+        if (ownerTelemetry) {
           setPublicTelemetryByShareId((prev) => ({
             ...prev,
-            [cleanId]: snap.viewTelemetry!,
+            [cleanId]: ownerTelemetry,
           }));
         }
       } catch {
         // Ignore transient refresh failure
       }
     },
-    [syncSinglePublicSnapshot]
+    [isAuthenticated, ownerId, syncSinglePublicSnapshot]
   );
 
   const pollPendingClientApprovals = useCallback(

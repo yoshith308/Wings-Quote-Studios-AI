@@ -35,6 +35,7 @@ import type {
   EmailTemplate,
   OfflineMutation,
   PublicQuoteSnapshot,
+  PublicViewTelemetry,
   QrVerificationConfig,
   Quotation,
   QuotationRevision,
@@ -59,6 +60,7 @@ import {
 import {
   normalizePublicQuoteSnapshot,
   normalizeQrVerificationConfig,
+  normalizeViewTelemetry,
 } from '../utils/publicQuoteNormalizer';
 import { sanitizeClientApprovalRecord } from '../utils/quoteWorkflows';
 import {
@@ -2393,7 +2395,10 @@ export async function fetchPublicQuoteSnapshot(
         string,
         PublicQuoteSnapshot
       >;
-      return normalizePublicQuoteSnapshot(map[safeId]);
+      const entry = map[safeId];
+      if (!entry) return null;
+      const { viewTelemetry: _omitLegacyTelemetry, ...publicSafeEntry } = entry;
+      return normalizePublicQuoteSnapshot(publicSafeEntry);
     } catch {
       return null;
     }
@@ -2496,6 +2501,61 @@ export async function fetchPublicQuoteSnapshot(
   const firestoreSnap = await firestorePromise;
   if (firestoreSnap) {
     return firestoreSnap;
+  }
+
+  return null;
+}
+
+/**
+ * Fetches private viewer telemetry strictly for the signed-in Workspace owner.
+ * Uses the authenticated owner-only server endpoint `/api/quotes/:shareId/telemetry`
+ * with fallback to owner-only Firestore `users/{ownerId}/quote_telemetry/{shareId}`.
+ * Never callable from unauthenticated Public QR Portal views.
+ */
+export async function fetchOwnerQuoteTelemetry(
+  ownerId: string,
+  shareId: string
+): Promise<PublicViewTelemetry | null> {
+  const safeId = String(shareId || '').trim();
+  const safeOwnerId = String(ownerId || '').trim();
+  if (!safeId || !/^[a-zA-Z0-9_-]{1,128}$/.test(safeId)) return null;
+
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4000);
+    const res = await authFetch(`/api/quotes/${encodeURIComponent(safeId)}/telemetry`, {
+      method: 'GET',
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    window.clearTimeout(timer);
+    if (res.ok) {
+      const json = (await res.json()) as {
+        ok?: boolean;
+        viewTelemetry?: Partial<PublicViewTelemetry> | null;
+      };
+      const normalized = normalizeViewTelemetry(json?.viewTelemetry ?? null);
+      if (normalized) return normalized;
+    }
+  } catch {
+    // Fallback to owner-only Firestore path below
+  }
+
+  if (!safeOwnerId || !/^[a-zA-Z0-9_-]{1,128}$/.test(safeOwnerId)) {
+    return null;
+  }
+
+  try {
+    const snap = await Promise.race([
+      getDoc(doc(db, 'users', safeOwnerId, 'quote_telemetry', safeId)),
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
+    ]);
+    if (snap && snap.exists()) {
+      const d = snap.data();
+      return normalizeViewTelemetry(d as Partial<PublicViewTelemetry>) ?? null;
+    }
+  } catch {
+    // Non-fatal; owner telemetry simply unavailable offline
   }
 
   return null;

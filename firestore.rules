@@ -387,39 +387,11 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidViewTelemetryEvent(ev) {
-      return ev is map
-        && ev.keys().hasAll(['type', 'at', 'location', 'device', 'browser'])
-        && ev.keys().hasOnly(['type', 'detail', 'at', 'location', 'device', 'browser'])
-        && ev.type in [
-          'page_view', 'pdf_downloaded', 'png_downloaded',
-          'whatsapp_clicked', 'email_clicked', 'ai_question_asked',
-          'tier_switched', 'quote_signed'
-        ]
-        && isOptionalString(ev, 'detail', 120)
-        && ev.at is string && ev.at.size() >= 10 && ev.at.size() <= 64
-        && ev.location is string && ev.location.size() <= 180
-        && ev.device is string && ev.device.size() <= 120
-        && ev.browser is string && ev.browser.size() <= 80;
-    }
-
-    function isValidViewTelemetry(vt) {
-      return vt is map
-        && vt.keys().hasAll(['totalViews', 'lastViewedAt', 'lastLocation', 'lastDevice', 'recentEvents'])
-        && vt.keys().hasOnly(['totalViews', 'lastViewedAt', 'lastLocation', 'lastDevice', 'recentEvents'])
-        && vt.totalViews is int && vt.totalViews >= 0 && vt.totalViews <= 1000000
-        && vt.lastViewedAt is string && vt.lastViewedAt.size() <= 64
-        && vt.lastLocation is string && vt.lastLocation.size() <= 180
-        && vt.lastDevice is string && vt.lastDevice.size() <= 120
-        && vt.recentEvents is list && vt.recentEvents.size() <= 25
-        && (vt.recentEvents.size() == 0 || isValidViewTelemetryEvent(vt.recentEvents[0]));
-    }
-
     function isValidPublicQuote(data, shareId) {
       return data.keys().hasAll(['shareId', 'ownerId', 'quoteNumber', 'quoteData', 'presetData', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'shareId', 'ownerId', 'quoteNumber', 'quoteData', 'presetData',
-          'verificationConfig', 'clientApproval', 'viewTelemetry', 'createdAt', 'updatedAt'
+          'verificationConfig', 'clientApproval', 'createdAt', 'updatedAt'
         ])
         && data.shareId == shareId
         && data.ownerId is string && isValidId(data.ownerId)
@@ -428,7 +400,6 @@ service cloud.firestore {
         && data.presetData is map
         && isOptionalMap(data, 'verificationConfig')
         && (!('clientApproval' in data) || isValidClientApproval(data.clientApproval))
-        && (!('viewTelemetry' in data) || isValidViewTelemetry(data.viewTelemetry))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -642,9 +613,16 @@ service cloud.firestore {
           ]);
         allow delete: if isValidId(userId) && isValidId(quotationId) && isActiveWorkspaceOwner(userId);
       }
+
+      // Account-private quote viewer telemetry (owner read-only; server-only writes; never exposed on public_quotes)
+      match /quote_telemetry/{shareId} {
+        allow get: if isValidId(userId) && isValidId(shareId) && isActiveWorkspaceOwner(userId);
+        allow list: if isValidId(userId) && isActiveWorkspaceOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow write: if false;
+      }
     }
 
-    // Public QR quotation snapshots: open read by exact shareId only, zero listing, owner writes + one-time client e-signature approval
+    // Public QR quotation snapshots: open read by exact shareId only, zero listing, zero private telemetry, owner writes + one-time client e-signature approval
     match /public_quotes/{shareId} {
       allow get: if isValidId(shareId);
       allow list: if false;
@@ -662,6 +640,7 @@ service cloud.firestore {
         && incoming().shareId == existing().shareId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && !('viewTelemetry' in incoming())
         && (
           (
             isVerified()
@@ -676,13 +655,6 @@ service cloud.firestore {
             && incoming().quoteNumber == existing().quoteNumber
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'clientApproval', 'updatedAt'
-            ])
-          ) || (
-            ('viewTelemetry' in incoming())
-            && isValidViewTelemetry(incoming().viewTelemetry)
-            && incoming().quoteNumber == existing().quoteNumber
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'viewTelemetry', 'updatedAt'
             ])
           )
         );

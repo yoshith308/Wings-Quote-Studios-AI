@@ -800,6 +800,10 @@ function sanitizeQuoteDataForPublic(rawQuoteData: unknown): Record<string, unkno
     auditLog: _omitRootAudit,
     notes: _omitRootNotes,
     _ownerToken: _omitRootToken,
+    viewTelemetry: _omitRootTelemetry,
+    lastLocation: _omitRootLocation,
+    lastDevice: _omitRootDevice,
+    recentEvents: _omitRootEvents,
     ...restQuote
   } = rawQuoteData;
 
@@ -809,6 +813,10 @@ function sanitizeQuoteDataForPublic(rawQuoteData: unknown): Record<string, unkno
       auditLog: _omitAudit,
       notes: _omitNotes,
       _ownerToken: _omitPayloadToken,
+      viewTelemetry: _omitPayloadTelemetry,
+      lastLocation: _omitPayloadLocation,
+      lastDevice: _omitPayloadDevice,
+      recentEvents: _omitPayloadEvents,
       ...safePayload
     } = restQuote.payload;
     restQuote.payload = safePayload;
@@ -831,10 +839,17 @@ function sanitizePresetDataForStorage(
   return cloned;
 }
 
-function stripInternalSnapshotFields(
+export function stripInternalSnapshotFields(
   snapshot: Record<string, unknown>
 ): Record<string, unknown> {
-  const { _ownerToken: _omit, ...publicSafe } = snapshot;
+  const {
+    _ownerToken: _omitToken,
+    viewTelemetry: _omitTelemetry,
+    lastLocation: _omitLocation,
+    lastDevice: _omitDevice,
+    recentEvents: _omitEvents,
+    ...publicSafe
+  } = snapshot;
   if (isPlainObject(publicSafe.quoteData)) {
     publicSafe.quoteData = sanitizeQuoteDataForPublic(publicSafe.quoteData);
   }
@@ -882,6 +897,15 @@ async function fetchPublicSnapshotFromFirestoreRest(
     if (!isPlainObject(json.fields)) return null;
     const decoded: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(json.fields)) {
+      if (
+        k === 'viewTelemetry' ||
+        k === '_ownerToken' ||
+        k === 'lastLocation' ||
+        k === 'lastDevice' ||
+        k === 'recentEvents'
+      ) {
+        continue;
+      }
       if (isPlainObject(v)) {
         decoded[k] = decodeFirestoreRestValue(v);
       }
@@ -977,85 +1001,79 @@ async function persistClientApprovalToFirestoreRest(
   }
 }
 
-async function persistViewTelemetryToFirestoreRest(
-  shareId: string,
-  viewTelemetry: PublicViewTelemetry
-): Promise<boolean> {
-  const { projectId, firestoreDatabaseId } = getFirebaseRuntimeConfig();
-  if (!projectId) return false;
-  const dbId = firestoreDatabaseId || '(default)';
-  const docName = `projects/${projectId}/databases/${dbId}/documents/public_quotes/${shareId}`;
-  const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents:commit`;
+const ALLOWED_OWNER_TELEMETRY_EVENT_TYPES = new Set<PublicActivityEventType>([
+  'page_view',
+  'pdf_downloaded',
+  'png_downloaded',
+  'whatsapp_clicked',
+  'email_clicked',
+  'ai_question_asked',
+  'tier_switched',
+  'quote_signed',
+]);
 
-  const safeTotalViews = Math.max(
-    0,
-    Math.min(1_000_000, Math.floor(Number(viewTelemetry.totalViews) || 0))
-  );
-  const safeEvents = Array.isArray(viewTelemetry.recentEvents)
-    ? viewTelemetry.recentEvents.slice(0, 25)
-    : [];
-
-  const telemetryFields: Record<string, unknown> = {
-    totalViews: { integerValue: String(safeTotalViews) },
-    lastViewedAt: { stringValue: String(viewTelemetry.lastViewedAt || '').slice(0, 80) },
-    lastLocation: { stringValue: String(viewTelemetry.lastLocation || 'Unknown location').slice(0, 180) },
-    lastDevice: { stringValue: String(viewTelemetry.lastDevice || 'Desktop').slice(0, 120) },
-    recentEvents: {
-      arrayValue: {
-        values: safeEvents.map((ev) => {
-          const evFields: Record<string, unknown> = {
-            type: { stringValue: String(ev.type || 'page_view').slice(0, 40) },
-            at: { stringValue: String(ev.at || '').slice(0, 80) },
-            location: { stringValue: String(ev.location || 'Unknown location').slice(0, 180) },
-            device: { stringValue: String(ev.device || 'Desktop').slice(0, 120) },
-            browser: { stringValue: String(ev.browser || 'Unknown Browser').slice(0, 80) },
-          };
-          if (typeof ev.detail === 'string' && ev.detail.trim()) {
-            evFields.detail = { stringValue: ev.detail.trim().slice(0, 120) };
-          }
-          return { mapValue: { fields: evFields } };
-        }),
-      },
-    },
-  };
-
-  try {
-    const resp = await fetch(commitUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(5000),
-      body: JSON.stringify({
-        writes: [
-          {
-            update: {
-              name: docName,
-              fields: {
-                viewTelemetry: {
-                  mapValue: {
-                    fields: telemetryFields,
-                  },
-                },
-              },
-            },
-            updateMask: {
-              fieldPaths: ['viewTelemetry'],
-            },
-            updateTransforms: [
-              {
-                fieldPath: 'updatedAt',
-                setToServerValue: 'REQUEST_TIME',
-              },
-            ],
-            currentDocument: {
-              exists: true,
-            },
-          },
-        ],
-      }),
+function coercePublicViewTelemetry(raw: unknown): PublicViewTelemetry | null {
+  if (!isPlainObject(raw)) return null;
+  const totalViews =
+    typeof raw.totalViews === 'number' && Number.isFinite(raw.totalViews)
+      ? Math.max(0, Math.min(1_000_000, Math.floor(raw.totalViews)))
+      : 0;
+  const rawEvents = Array.isArray(raw.recentEvents) ? raw.recentEvents : [];
+  const recentEvents: PublicActivityEvent[] = [];
+  for (const item of rawEvents) {
+    if (!isPlainObject(item)) continue;
+    const t = typeof item.type === 'string' ? item.type : '';
+    if (!ALLOWED_OWNER_TELEMETRY_EVENT_TYPES.has(t as PublicActivityEventType)) continue;
+    recentEvents.push({
+      type: t as PublicActivityEventType,
+      at: typeof item.at === 'string' ? item.at.slice(0, 80) : '',
+      location:
+        typeof item.location === 'string' ? item.location.slice(0, 180) : 'Unknown location',
+      device: typeof item.device === 'string' ? item.device.slice(0, 120) : 'Desktop',
+      browser:
+        typeof item.browser === 'string' ? item.browser.slice(0, 80) : 'Unknown Browser',
+      ...(typeof item.detail === 'string' && item.detail.trim()
+        ? { detail: item.detail.trim().slice(0, 120) }
+        : {}),
     });
-    return resp.ok;
+    if (recentEvents.length >= 25) break;
+  }
+  const lastViewedAt = typeof raw.lastViewedAt === 'string' ? raw.lastViewedAt.slice(0, 80) : '';
+  if (totalViews === 0 && recentEvents.length === 0 && !lastViewedAt) return null;
+  return {
+    totalViews,
+    lastViewedAt,
+    lastLocation:
+      typeof raw.lastLocation === 'string' ? raw.lastLocation.slice(0, 180) : 'Unknown location',
+    lastDevice: typeof raw.lastDevice === 'string' ? raw.lastDevice.slice(0, 120) : 'Desktop',
+    recentEvents,
+  };
+}
+
+async function fetchOwnerTelemetryFromFirestoreRest(
+  ownerId: string,
+  shareId: string,
+  bearerToken: string
+): Promise<PublicViewTelemetry | null> {
+  const { projectId, firestoreDatabaseId } = getFirebaseRuntimeConfig();
+  if (!projectId || !ownerId || !shareId || !bearerToken) return null;
+  const dbId = firestoreDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/users/${encodeURIComponent(ownerId)}/quote_telemetry/${encodeURIComponent(shareId)}`;
+  try {
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${bearerToken}` },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as { fields?: Record<string, Record<string, unknown>> };
+    if (!isPlainObject(json.fields)) return null;
+    const decoded: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(json.fields)) {
+      if (isPlainObject(v)) decoded[k] = decodeFirestoreRestValue(v);
+    }
+    return coercePublicViewTelemetry(decoded);
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -1798,11 +1816,44 @@ export function createApiApp(): express.Express {
     res.json({ ok: true, timestamp: new Date().toISOString() });
   });
 
-  // Resilient server-side mirror for Live Public QR Quotation Snapshots
+  // Resilient server-side mirror for Live Public QR Quotation Snapshots (strictly zero-telemetry)
   const PUBLIC_QUOTES_FILE = path.join(os.tmpdir(), 'wings-public-quotes.json');
+  const QUOTE_TELEMETRY_FILE = path.join(os.tmpdir(), 'wings-quote-telemetry.json');
   const SHARE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
   const publicQuotesMap = new Map<string, Record<string, unknown>>();
+  interface StoredQuoteTelemetryRecord {
+    shareId: string;
+    ownerId: string;
+    telemetry: PublicViewTelemetry;
+    updatedAt: string;
+  }
+  const quoteTelemetryMap = new Map<string, StoredQuoteTelemetryRecord>();
 
+  try {
+    if (fs.existsSync(QUOTE_TELEMETRY_FILE)) {
+      const parsedTelemetry = JSON.parse(
+        fs.readFileSync(QUOTE_TELEMETRY_FILE, 'utf8')
+      ) as Record<string, StoredQuoteTelemetryRecord>;
+      if (parsedTelemetry && typeof parsedTelemetry === 'object') {
+        for (const [k, rec] of Object.entries(parsedTelemetry)) {
+          if (!SHARE_ID_RE.test(k) || !isPlainObject(rec)) continue;
+          const coerced = coercePublicViewTelemetry(rec.telemetry);
+          if (!coerced) continue;
+          quoteTelemetryMap.set(k, {
+            shareId: k,
+            ownerId: typeof rec.ownerId === 'string' ? rec.ownerId.trim().slice(0, 128) : '',
+            telemetry: coerced,
+            updatedAt:
+              typeof rec.updatedAt === 'string' ? rec.updatedAt : new Date().toISOString(),
+          });
+        }
+      }
+    }
+  } catch {
+    // Start with empty private telemetry cache if disk mirror is unreadable
+  }
+
+  let migratedLegacyTelemetry = false;
   try {
     if (fs.existsSync(PUBLIC_QUOTES_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(PUBLIC_QUOTES_FILE, 'utf8')) as Record<
@@ -1812,7 +1863,29 @@ export function createApiApp(): express.Express {
       if (parsed && typeof parsed === 'object') {
         for (const [k, v] of Object.entries(parsed)) {
           if (SHARE_ID_RE.test(k) && v && typeof v === 'object') {
-            publicQuotesMap.set(k, v);
+            if ('viewTelemetry' in v) {
+              const legacyTelemetry = coercePublicViewTelemetry(v.viewTelemetry);
+              if (legacyTelemetry && !quoteTelemetryMap.has(k)) {
+                quoteTelemetryMap.set(k, {
+                  shareId: k,
+                  ownerId: typeof v.ownerId === 'string' ? v.ownerId.trim().slice(0, 128) : '',
+                  telemetry: legacyTelemetry,
+                  updatedAt:
+                    typeof v.updatedAt === 'string' ? v.updatedAt : new Date().toISOString(),
+                });
+              }
+              const {
+                viewTelemetry: _omitLegacyTelemetry,
+                lastLocation: _omitLegacyLoc,
+                lastDevice: _omitLegacyDev,
+                recentEvents: _omitLegacyEvents,
+                ...scrubbed
+              } = v;
+              publicQuotesMap.set(k, scrubbed);
+              migratedLegacyTelemetry = true;
+            } else {
+              publicQuotesMap.set(k, v);
+            }
           }
         }
       }
@@ -1834,6 +1907,25 @@ export function createApiApp(): express.Express {
       // Non-fatal; in-memory mirror remains live
     }
   };
+
+  const persistQuoteTelemetryMirror = () => {
+    try {
+      while (quoteTelemetryMap.size > 500) {
+        const oldestKey = quoteTelemetryMap.keys().next().value;
+        if (!oldestKey) break;
+        quoteTelemetryMap.delete(oldestKey);
+      }
+      const obj = Object.fromEntries(quoteTelemetryMap.entries());
+      fs.writeFileSync(QUOTE_TELEMETRY_FILE, JSON.stringify(obj), 'utf8');
+    } catch {
+      // Non-fatal; in-memory private telemetry remains live
+    }
+  };
+
+  if (migratedLegacyTelemetry) {
+    persistPublicQuotesMirror();
+    persistQuoteTelemetryMirror();
+  }
 
   const resolveServerSidePublicSnapshot = async (
     shareId: string
@@ -1897,9 +1989,6 @@ export function createApiApp(): express.Express {
         ...(safeVerificationConfig ? { verificationConfig: safeVerificationConfig } : {}),
         ...(existing && isPlainObject(existing.clientApproval)
           ? { clientApproval: existing.clientApproval }
-          : {}),
-        ...(existing && isPlainObject(existing.viewTelemetry)
-          ? { viewTelemetry: existing.viewTelemetry }
           : {}),
         createdAt:
           existing && typeof existing.createdAt === 'string'
@@ -2255,9 +2344,8 @@ export function createApiApp(): express.Express {
         ...(rawDetail ? { detail: rawDetail } : {}),
       };
 
-      const prevTelemetry = isPlainObject(existing.viewTelemetry)
-        ? existing.viewTelemetry
-        : null;
+      const existingTelemetryRecord = quoteTelemetryMap.get(shareId) ?? null;
+      const prevTelemetry = existingTelemetryRecord?.telemetry ?? null;
       const prevTotalViews =
         prevTelemetry && typeof prevTelemetry.totalViews === 'number' && Number.isFinite(prevTelemetry.totalViews)
           ? Math.max(0, Math.floor(prevTelemetry.totalViews))
@@ -2291,26 +2379,95 @@ export function createApiApp(): express.Express {
         recentEvents: [newEvent, ...prevEvents].slice(0, 25),
       };
 
-      const firestoreSynced = await persistViewTelemetryToFirestoreRest(shareId, nextTelemetry);
+      const snapshotOwnerId =
+        typeof existing.ownerId === 'string' && existing.ownerId.trim()
+          ? existing.ownerId.trim().slice(0, 128)
+          : existingTelemetryRecord?.ownerId || '';
 
-      const updatedSnapshot: Record<string, unknown> = {
-        ...existing,
+      quoteTelemetryMap.set(shareId, {
         shareId,
-        viewTelemetry: nextTelemetry,
+        ownerId: snapshotOwnerId,
+        telemetry: nextTelemetry,
         updatedAt: nowIso,
-      };
-      publicQuotesMap.set(shareId, updatedSnapshot);
-      persistPublicQuotesMirror();
+      });
+      persistQuoteTelemetryMirror();
 
+      // Never return viewTelemetry, counts, locations, or devices to public callers
       return res.json({
         ok: true,
         shareId,
-        totalViews: nextTelemetry.totalViews,
-        viewTelemetry: nextTelemetry,
-        firestoreSynced,
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Failed to track activity';
+      return res.status(500).json({ error: msg });
+    }
+  });
+
+  // Owner-only authenticated telemetry reader (strictly isolated from public QR portal routes)
+  app.get('/api/quotes/:shareId/telemetry', requireAuth, async (req, res) => {
+    try {
+      const shareId = String(req.params.shareId || '').trim();
+      if (!SHARE_ID_RE.test(shareId)) {
+        return res.status(400).json({ error: 'Invalid shareId format.' });
+      }
+
+      const verifiedUser = (req as AuthenticatedRequest).authUser!;
+      const verifiedUid = verifiedUser.uid;
+      const authHeader = String(req.headers.authorization || '').trim();
+      const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+
+      const localSnapshot = publicQuotesMap.get(shareId);
+      const telemetryRecord = quoteTelemetryMap.get(shareId) ?? null;
+      const remoteSnapshot =
+        localSnapshot || telemetryRecord
+          ? null
+          : await fetchPublicSnapshotFromFirestoreRest(shareId);
+      const snapshotRef = localSnapshot || remoteSnapshot;
+
+      const resolvedOwnerId =
+        (snapshotRef && typeof snapshotRef.ownerId === 'string' ? snapshotRef.ownerId.trim() : '') ||
+        (telemetryRecord?.ownerId || '');
+
+      if (!snapshotRef && !telemetryRecord) {
+        const ownerFirestoreTelemetry = await fetchOwnerTelemetryFromFirestoreRest(
+          verifiedUid,
+          shareId,
+          bearerToken
+        );
+        if (ownerFirestoreTelemetry) {
+          return res.json({ ok: true, shareId, viewTelemetry: ownerFirestoreTelemetry });
+        }
+        return res.status(404).json({ error: 'Quotation snapshot not found.' });
+      }
+
+      if (!resolvedOwnerId || resolvedOwnerId !== verifiedUid) {
+        return res.status(403).json({
+          error: 'You are not authorized to view telemetry for this quotation.',
+        });
+      }
+
+      if (telemetryRecord?.telemetry) {
+        return res.json({
+          ok: true,
+          shareId,
+          viewTelemetry: telemetryRecord.telemetry,
+        });
+      }
+
+      const ownerFirestoreTelemetry = await fetchOwnerTelemetryFromFirestoreRest(
+        verifiedUid,
+        shareId,
+        bearerToken
+      );
+      return res.json({
+        ok: true,
+        shareId,
+        viewTelemetry: ownerFirestoreTelemetry,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to load quotation telemetry';
       return res.status(500).json({ error: msg });
     }
   });
@@ -2337,6 +2494,10 @@ export function createApiApp(): express.Express {
     const existed = publicQuotesMap.delete(shareId);
     if (existed) {
       persistPublicQuotesMirror();
+    }
+    const telemetryDeleted = quoteTelemetryMap.delete(shareId);
+    if (telemetryDeleted) {
+      persistQuoteTelemetryMirror();
     }
     return res.json({ ok: true, shareId, removed: existed });
   });
