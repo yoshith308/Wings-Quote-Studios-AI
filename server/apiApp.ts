@@ -18,6 +18,7 @@ import type {
   PublicViewTelemetry,
   WebSearchCitation,
 } from '../src/types.js';
+import { DEFAULT_AI_VOICE, sanitizeVoiceName } from '../src/utils/aiVoiceConfig.js';
 import { extractClientIpAddress, resolveIpGeolocation } from './ipGeolocation.js';
 import {
   HIDDEN_PRICE_SYSTEM_GUARD,
@@ -2900,7 +2901,8 @@ USER POINTER & LIVE SCREEN AWARENESS:
     - { "action": "scroll", "direction": "up" | "down" | "top" | "bottom", "amountPx": 420 }
     - { "action": "press_key", "key": "Enter" | "Escape" | "Tab", "elementId": "e14" }
     - { "action": "inspect_screen", "waitMs": 250 }
-  * MULTI-STEP OBSERVE -> ACT -> RE-OBSERVE LOOP: If a task needs another screen or modal to open first (e.g., clicking a tab or "+ Add Client" button before filling the form inside it), emit the first visible step(s) in "controlUiSteps" AND set "needsFollowUp": true! The app will execute your step(s), re-scan the new screen, and automatically call you back with the updated LIVE SCREEN SNAPSHOT and exact verification results (up to 6 iterations). Set "needsFollowUp": false once the task is complete, or when waiting for user input/confirmation.
+  * MULTI-STEP OBSERVE -> ACT -> RE-OBSERVE LOOP (UP TO 15 PASSES): For complex end-to-end ERP tasks (e.g., creating a new CRM client, adding multiple catalog items, switching to Quotation/Invoice/Note, setting commercial terms, saving, and publishing a Live QR link), COMBINE high-level "cursorActions" (for direct reliable state updates like create_crm_client, add_item, set_commercial_terms) WITH universal "controlUiSteps" (for clicking visible modals, tabs, drawers, or custom controls). Emit the current batch of visible steps AND set "needsFollowUp": true whenever another screen/modal/step follows! The app executes your steps, re-scans the updated screen, and calls you back with exact verification results (up to 15 passes). Set "needsFollowUp": false once the task is complete, or when waiting for user input/confirmation.
+  * DYNAMIC VOICE SWITCHING ("set_ai_voice"): Whenever the user asks in English, Singlish, or Sinhala to change your voice (e.g., "Switch to a male voice", "ඔයාගේ කටහඬ පිරිමි කෙනෙක්ට වෙනස් කරන්න", "Change to female voice", "Use Fenrir"), emit {"type":"set_ai_voice","voiceName":"Charon"|"Puck"|"Fenrir"|"Zephyr"|"Kore"|"Aoede","voiceGender":"male"|"female","label":"Switching AI Voice"} (Male default: Charon; Female default: Zephyr) and confirm warmly!
   * STRICT HONESTY RULE: NEVER claim an action succeeded unless "controlUiSteps" or "cursorActions" actually ran and returned ok: true with verified DOM/state changes! If "Latest Execution Verification" reports ok: false or an element is missing, honestly tell the user what you see on screen or navigate to the visible tab first.
   * DESTRUCTIVE / EXTERNAL ACTION CONFIRMATION: NEVER emit a "controlUiSteps" click on destructive buttons (Delete, Remove, Revoke, Reset) or external-send actions (Send Email) without explicit user confirmation first.
 
@@ -2934,7 +2936,7 @@ Always return ONLY valid JSON with this exact shape:
   ],
   "cursorActions": [
     {
-      "type": "navigate" | "switch_workspace_mode" | "select_crm" | "set_manual_customer" | "set_note_salutation" | "set_note_subject" | "set_note_body" | "set_note_signoff" | "add_item" | "remove_item" | "toggle_item_prices" | "set_commercial_terms" | "set_preset" | "toggle_theme" | "save_quote" | "open_export" | "open_qr" | "create_formatted_note" | "apply_note_draft" | "new_quotation" | "new_invoice" | "click_ui_element" | "toggle_drag_position_mode" | "reorder_a4_section" | "scroll_page" | "create_crm_client" | "update_crm_client" | "create_catalog_item" | "update_catalog_item" | "publish_qr_link" | "open_saved_document" | "delete_saved_document" | "send_document_email" | "share_document_whatsapp" | "search_web",
+      "type": "navigate" | "switch_workspace_mode" | "select_crm" | "set_manual_customer" | "set_note_salutation" | "set_note_subject" | "set_note_body" | "set_note_signoff" | "add_item" | "remove_item" | "toggle_item_prices" | "set_commercial_terms" | "set_preset" | "toggle_theme" | "save_quote" | "open_export" | "open_qr" | "create_formatted_note" | "apply_note_draft" | "new_quotation" | "new_invoice" | "click_ui_element" | "toggle_drag_position_mode" | "reorder_a4_section" | "scroll_page" | "create_crm_client" | "update_crm_client" | "create_catalog_item" | "update_catalog_item" | "publish_qr_link" | "open_saved_document" | "delete_saved_document" | "send_document_email" | "share_document_whatsapp" | "search_web" | "set_ai_voice",
       "targetId": "optional tab/mode/id/data-ai-target/quoteNumber",
       "uiLabel": "optional visible button text for click_ui_element",
       "documentMode": "optional: quotation | invoice | note",
@@ -2948,6 +2950,8 @@ Always return ONLY valid JSON with this exact shape:
       "direction": "down | up | stop | to_top | to_bottom (for scroll_page)",
       "speed": "slow | normal (for scroll_page)",
       "query": "search query for search_web",
+      "voiceName": "optional: Charon | Puck | Fenrir | Zephyr | Kore | Aoede (for set_ai_voice)",
+      "voiceGender": "optional: male | female (for set_ai_voice)",
       "customerData": { "customerName": "...", "customerContact": "...", "customerEmail": "...", "customerPhone": "...", "customerAddress": "...", "saveToCrm": false },
       "crmData": { "id": "optional", "businessName": "...", "contactPerson": "...", "email": "...", "phone": "...", "address": "Physical Address (Customer.address)", "taxNumber": "..." },
       "catalogData": { "id": "optional", "name": "...", "sku": "...", "category": "...", "unitPrice": 0, "unit": "Pair", "weight": "...", "material": "...", "description": "..." },
@@ -3139,7 +3143,7 @@ SAFETY & CONFIRMATION RULES:
           type: {
             type: Type.STRING,
             description:
-              'One of: navigate, switch_workspace_mode, select_crm, set_manual_customer, set_note_salutation, set_note_subject, set_note_body, set_note_signoff, add_item, remove_item, toggle_item_prices, set_commercial_terms, set_preset, toggle_theme, save_quote, open_export, open_qr, create_formatted_note, apply_note_draft, new_quotation, new_invoice, click_ui_element, toggle_drag_position_mode, reorder_a4_section, scroll_page, create_crm_client, update_crm_client, create_catalog_item, update_catalog_item, publish_qr_link, open_saved_document, delete_saved_document, send_document_email, share_document_whatsapp, search_web',
+              'One of: navigate, switch_workspace_mode, select_crm, set_manual_customer, set_note_salutation, set_note_subject, set_note_body, set_note_signoff, add_item, remove_item, toggle_item_prices, set_commercial_terms, set_preset, toggle_theme, save_quote, open_export, open_qr, create_formatted_note, apply_note_draft, new_quotation, new_invoice, click_ui_element, toggle_drag_position_mode, reorder_a4_section, scroll_page, create_crm_client, update_crm_client, create_catalog_item, update_catalog_item, publish_qr_link, open_saved_document, delete_saved_document, send_document_email, share_document_whatsapp, search_web, set_ai_voice',
           },
           targetId: { type: Type.STRING },
           uiLabel: { type: Type.STRING },
@@ -3154,6 +3158,8 @@ SAFETY & CONFIRMATION RULES:
           direction: { type: Type.STRING },
           speed: { type: Type.STRING },
           query: { type: Type.STRING },
+          voiceName: { type: Type.STRING },
+          voiceGender: { type: Type.STRING },
           customerData: {
             type: Type.OBJECT,
             nullable: true,
@@ -4648,7 +4654,7 @@ Return JSON with:
     try {
       const {
         text,
-        voiceName = 'Kore',
+        voiceName,
         language = 'auto',
       } = req.body as {
         text?: string;
@@ -4658,10 +4664,11 @@ Return JSON with:
       if (typeof text !== 'string' || !text.trim()) {
         return res.status(400).json({ error: 'Text is required for TTS.' });
       }
+      const safeVoice = sanitizeVoiceName(voiceName, DEFAULT_AI_VOICE);
       const synthesized = await synthesizeSpeechWithGemini({
         text,
         language,
-        voiceName,
+        voiceName: safeVoice,
         maxChars: 1200,
       });
       return res.json(synthesized);
@@ -4818,6 +4825,8 @@ Return JSON with:
     try {
       const {
         language = 'auto',
+        voiceName,
+        recentContextSummary = '',
         activeTab = 'builder',
         activeDocumentContext = null,
         userPointingAt = null,
@@ -4828,6 +4837,8 @@ Return JSON with:
         liveScreenSnapshot = '',
       } = req.body as {
         language?: string;
+        voiceName?: string;
+        recentContextSummary?: string;
         activeTab?: string;
         activeDocumentContext?: Record<string, unknown> | null;
         userPointingAt?: Record<string, unknown> | null;
@@ -4837,6 +4848,12 @@ Return JSON with:
         presets?: Array<{ id?: string; name?: string; category?: string }>;
         liveScreenSnapshot?: string;
       };
+
+      const safeVoiceName = sanitizeVoiceName(voiceName, DEFAULT_AI_VOICE);
+      const safeRecentContext =
+        typeof recentContextSummary === 'string' && recentContextSummary.trim()
+          ? recentContextSummary.trim().slice(0, 1200)
+          : '';
 
       let customGeminiKey: string | undefined;
       try {
@@ -4906,13 +4923,14 @@ Return JSON with:
             ? 'Speak clearly in concise executive English unless the user speaks Sinhala or Tamil.'
             : 'Automatically match the exact language the user speaks in — speak clean, fluent, natural Sri Lankan Sinhala (සිංහල) with ZERO garbled English-phonetic drift whenever spoken to in Sinhala, or crisp English/Singlish/Tamil to match the user.';
 
-      const systemInstruction = `You are Wings AI Live, the real-time full-app voice operations agent for the Wings Enterprises Quotation, Invoice, Official Note, CRM, Catalog & A4 Preset Suite.
+      const systemInstruction = `You are Wings AI Live (currently speaking with voice "${safeVoiceName}"), the real-time full-app voice operations agent for the Wings Enterprises Quotation, Invoice, Official Note, CRM, Catalog & A4 Preset Suite.
 ${langGuide}
 
-LIVE VIRTUAL CURSOR, SCREEN CONTROL & WEB SEARCH TOOLS (NON_BLOCKING):
-1. "control_ui": Universal Screen-Aware UI Controller! Reads LIVE SCREEN SNAPSHOT controls ([e1], [e2], ...) and executes exact steps: click, type (updates React inputs), select (native or custom dropdowns), scroll, press_key, or inspect_screen to observe what is currently on screen. Always returns verified ok/error per step plus an updatedScreen snapshot so you can complete multi-step tasks across tabs and modals!
-2. "execute_workspace_actions": Genuinely moves the Virtual Cursor across the entire app for high-level ERP workflows (switching workspaces, toggling Drag & Position mode, reordering A4 sections, smooth continuous scrolling, creating/updating CRM clients with Physical Address in crmClientData.address, creating/updating Catalog items, applying Official Note drafts, adding/removing items, toggling prices, commercial terms, saving documents, publishing Live QR Links, opening/deleting saved documents, and Email/WhatsApp sharing).
+LIVE VIRTUAL CURSOR, SCREEN CONTROL, VOICE SWITCHING & WEB SEARCH TOOLS (NON_BLOCKING):
+1. "control_ui": Universal Screen-Aware UI Controller! Reads LIVE SCREEN SNAPSHOT controls ([e1], [e2], ...) and executes exact steps: click, type (updates React inputs), select (native or custom dropdowns), scroll, press_key, or inspect_screen to observe what is currently on screen. Always returns verified ok/error per step plus an updatedScreen snapshot so you can complete large multi-step tasks across tabs and modals!
+2. "execute_workspace_actions": Genuinely moves the Virtual Cursor across the entire app for high-level ERP workflows (switching workspaces, toggling Drag & Position mode, reordering A4 sections, smooth continuous scrolling, creating/updating CRM clients with Physical Address in crmClientData.address, creating/updating Catalog items, applying Official Note drafts, adding/removing items, toggling prices, commercial terms, saving documents, publishing Live QR Links, opening/deleting saved documents, and Email/WhatsApp sharing). Combine this with "control_ui" whenever a big task spans multiple screens!
 3. "search_web": Runs a live Google & YouTube web search for current news, exchange info, supplier/product lookup, or YouTube tutorials and shows clickable links in the chat.
+4. "set_ai_voice": Immediately switches your live speaking voice whenever the user asks in Sinhala, Singlish, or English (e.g., "ඔයාගේ කටහඬ පිරිමි කෙනෙක්ට වෙනස් කරන්න", "Switch to a male voice", "Change to female voice", "Use Fenrir"). Male voices: Charon (default male), Puck, Fenrir. Female voices: Zephyr (default female), Kore, Aoede. ALWAYS invoke "set_ai_voice" when asked to change voice!
 - STRICT HONESTY RULE: NEVER claim an action succeeded unless "control_ui" or "execute_workspace_actions" actually ran and returned ok: true with verified DOM/state changes! If an element is not on screen or failed, honestly say what you see and inspect or navigate first.
 - DESTRUCTIVE / EXTERNAL ACTION CONFIRMATION: NEVER click destructive buttons (Delete, Remove, Revoke, Reset) or Send Email without explicit spoken confirmation from the user first.
 - DOCUMENT LANGUAGE RULE: Even when conversing in Sinhala, ALWAYS write Official Note subjects, salutations, bodies, sign-offs, and Quotation/Invoice text in polished formal business ENGLISH unless the user explicitly asks for Sinhala text on the document itself.
@@ -4934,13 +4952,14 @@ Saved Documents (recent): ${JSON.stringify(safeSavedQuotes)}
 Available CRM Clients: ${JSON.stringify(safeCustomers)}
 Available Catalog Items: ${JSON.stringify(safeItems)}
 Available A4 Presets: ${JSON.stringify(safePresets)}
+${safeRecentContext ? `\nRecent Conversation Continuity (resumed seamlessly):\n${safeRecentContext}` : ''}
 ${safeScreenSnapshot ? `\n${safeScreenSnapshot}` : ''}`;
 
       const issued = issueLiveBridgeResponse({
         mode: 'workspace',
         customApiKey: customGeminiKey,
         systemInstruction,
-        voiceName: 'Zephyr',
+        voiceName: safeVoiceName,
         language,
       });
 

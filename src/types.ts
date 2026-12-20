@@ -801,7 +801,8 @@ export type CursorActionType =
   | 'delete_saved_document'
   | 'send_document_email'
   | 'share_document_whatsapp'
-  | 'search_web';
+  | 'search_web'
+  | 'set_ai_voice';
 
 export interface CursorAction {
   type: CursorActionType;
@@ -834,4 +835,6 @@ export interface CursorAction {
   whatsappData?: ShareWhatsAppPayload;
   whatsappShare?: ShareWhatsAppPayload;
   searchQuery?: string;
+  voiceName?: string;
+  voiceGender?: 'male' | 'female';
 }

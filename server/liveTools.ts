@@ -14,11 +14,20 @@ import {
 } from '@google/genai';
 import type { CursorAction, CursorActionType, DocumentMode } from '../src/types.js';
 import type { UniversalUiStep } from '../src/utils/universalDomAgent.js';
+import {
+  DEFAULT_AI_VOICE,
+  getAiVoiceOption,
+  resolveRequestedAiVoice,
+  sanitizeVoiceName,
+  type AiVoiceGender,
+  type AiVoiceName,
+} from '../src/utils/aiVoiceConfig.js';
 import { buildGeminiLiveVadConfig } from './aiPromptSanitizer.js';
 
 export const WORKSPACE_LIVE_TOOL_NAME = 'execute_workspace_actions';
 export const WORKSPACE_CONTROL_UI_TOOL_NAME = 'control_ui';
 export const WORKSPACE_SEARCH_TOOL_NAME = 'search_web';
+export const WORKSPACE_SET_VOICE_TOOL_NAME = 'set_ai_voice';
 
 export const ALLOWED_CURSOR_ACTION_TYPES: ReadonlySet<CursorActionType> = new Set<CursorActionType>([
   'navigate',
@@ -56,6 +65,7 @@ export const ALLOWED_CURSOR_ACTION_TYPES: ReadonlySet<CursorActionType> = new Se
   'send_document_email',
   'share_document_whatsapp',
   'search_web',
+  'set_ai_voice',
 ]);
 
 export const EXECUTE_WORKSPACE_ACTIONS_DECLARATION: FunctionDeclaration = {
@@ -329,6 +339,27 @@ export const SEARCH_WEB_DECLARATION: FunctionDeclaration = {
   },
 };
 
+export const SET_AI_VOICE_DECLARATION: FunctionDeclaration = {
+  name: WORKSPACE_SET_VOICE_TOOL_NAME,
+  description:
+    'Switches the Wings AI Assistant voice in real time (Male: Charon [default male], Puck, Fenrir; Female: Zephyr [default female], Kore, Aoede) whenever the user asks in English, Singlish, or Sinhala to change to a male voice, female voice, or a specific named voice.',
+  behavior: Behavior.NON_BLOCKING,
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      voiceName: {
+        type: Type.STRING,
+        description:
+          'Optional exact Gemini voice name: Charon, Puck, Fenrir (male) or Zephyr, Kore, Aoede (female).',
+      },
+      gender: {
+        type: Type.STRING,
+        description: 'Optional requested voice gender: "male" (defaults to Charon) or "female" (defaults to Zephyr).',
+      },
+    },
+  },
+};
+
 export function buildWorkspaceLiveTools() {
   return [
     {
@@ -336,6 +367,7 @@ export function buildWorkspaceLiveTools() {
         EXECUTE_WORKSPACE_ACTIONS_DECLARATION,
         CONTROL_UI_DECLARATION,
         SEARCH_WEB_DECLARATION,
+        SET_AI_VOICE_DECLARATION,
       ],
     },
   ];
@@ -347,8 +379,9 @@ export function buildGemini4LiveConfig(params: {
   voiceName?: string;
   language?: string;
 }): LiveConnectConfig {
-  const { mode, systemInstruction, voiceName = 'Zephyr', language = 'auto' } = params;
+  const { mode, systemInstruction, voiceName = DEFAULT_AI_VOICE, language = 'auto' } = params;
   const isWorkspace = mode === 'workspace';
+  const safeVoice = sanitizeVoiceName(voiceName, DEFAULT_AI_VOICE);
 
   return {
     responseModalities: [Modality.AUDIO],
@@ -361,12 +394,26 @@ export function buildGemini4LiveConfig(params: {
     speechConfig: {
       ...(language === 'si-LK' ? { languageCode: 'si-LK' } : {}),
       voiceConfig: {
-        prebuiltVoiceConfig: { voiceName },
+        prebuiltVoiceConfig: { voiceName: safeVoice },
       },
     },
     ...(isWorkspace ? { tools: buildWorkspaceLiveTools() } : {}),
     systemInstruction,
   };
+}
+
+export function sanitizeSetAiVoiceArgs(
+  rawArgs: unknown
+): { voiceName: AiVoiceName; gender: AiVoiceGender } | null {
+  if (!rawArgs || typeof rawArgs !== 'object') return null;
+  const obj = rawArgs as Record<string, unknown>;
+  const resolved = resolveRequestedAiVoice({
+    voiceName: obj.voiceName ?? obj.voice ?? obj.name,
+    gender: obj.gender ?? obj.voiceGender,
+  });
+  if (!resolved) return null;
+  const opt = getAiVoiceOption(resolved);
+  return { voiceName: opt.name, gender: opt.gender };
 }
 
 function capString(value: unknown, maxLen: number): string | undefined {
@@ -686,6 +733,18 @@ export function sanitizeLiveToolActions(rawArgs: unknown): CursorAction[] {
 
     const searchQuery = capString(obj.searchQuery, 320);
     if (searchQuery) action.searchQuery = searchQuery;
+
+    if (action.type === 'set_ai_voice') {
+      const resolvedVoice = resolveRequestedAiVoice({
+        voiceName: obj.voiceName ?? obj.value ?? obj.targetId,
+        gender: obj.voiceGender ?? obj.gender,
+      });
+      if (resolvedVoice) {
+        const opt = getAiVoiceOption(resolvedVoice);
+        action.voiceName = opt.name;
+        action.voiceGender = opt.gender;
+      }
+    }
 
     sanitized.push(action);
   }

@@ -10,6 +10,13 @@ import {
   Loader2,
   Volume2,
   Check,
+  PanelRightOpen,
+  PanelRightClose,
+  Square,
+  ChevronDown,
+  Minimize2,
+  Maximize2,
+  AudioLines,
 } from 'lucide-react';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import {
@@ -19,6 +26,16 @@ import {
   type LiveToolCallPayload,
   type LiveToolResponsePayload,
 } from '../utils/geminiLiveClient';
+import {
+  AI_VOICE_OPTIONS,
+  DEFAULT_AI_VOICE,
+  DEFAULT_FEMALE_VOICE,
+  DEFAULT_MALE_VOICE,
+  formatVoiceSwitchConfirmation,
+  getAiVoiceOption,
+  type AiVoiceName,
+} from '../utils/aiVoiceConfig';
+import { LIQUID_DROPDOWN_VARIANTS, LIQUID_MODAL_SPRING } from '../utils/liquidModalMotion';
 import { LiquidGlassVoiceOrb } from './LiquidGlassVoiceOrb';
 
 const PATIENT_SILENCE_MS = 1800;
@@ -74,15 +91,28 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 export interface LiveVoiceStageProps {
   open: boolean;
   mode: 'workspace' | 'public';
+  presentation?: 'panel' | 'dynamic-island';
   title?: string;
   subtitle?: string;
   language: LiveVoiceLanguage;
   onChangeLanguage: (lang: LiveVoiceLanguage) => void;
+  voiceName?: AiVoiceName;
+  onChangeVoice?: (voice: AiVoiceName) => void;
+  drawerExpanded?: boolean;
+  onToggleDrawer?: () => void;
+  onTogglePresentation?: () => void;
+  agentBusy?: boolean;
+  agentProgressLabel?: string;
+  onStopAgent?: () => void;
   onSubmitTranscript: (
     spokenText: string,
     language: LiveVoiceLanguage
   ) => Promise<{ replyText: string }>;
-  fetchLiveToken?: (language: LiveVoiceLanguage) => Promise<LiveTokenPayload>;
+  fetchLiveToken?: (
+    language: LiveVoiceLanguage,
+    voiceName?: AiVoiceName,
+    recentContextSummary?: string
+  ) => Promise<LiveTokenPayload>;
   onLiveTurnComplete?: (turn: { userText: string; assistantText: string }) => void;
   onLiveToolCall?: (
     call: LiveToolCallPayload
@@ -98,10 +128,19 @@ export interface LiveVoiceStageProps {
 export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
   open,
   mode,
+  presentation = 'panel',
   title = 'Wings Live',
   subtitle,
   language,
   onChangeLanguage,
+  voiceName = DEFAULT_AI_VOICE,
+  onChangeVoice,
+  drawerExpanded = false,
+  onToggleDrawer,
+  onTogglePresentation,
+  agentBusy = false,
+  agentProgressLabel = '',
+  onStopAgent,
   onSubmitTranscript,
   fetchLiveToken,
   onLiveTurnComplete,
@@ -124,11 +163,21 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
   const [notice, setNotice] = useState('');
   const [fallbackRecording, setFallbackRecording] = useState(false);
   const [hasBufferedSpeech, setHasBufferedSpeech] = useState(false);
+  const [islandExpanded, setIslandExpanded] = useState(false);
+  const [islandPinned, setIslandPinned] = useState(false);
+  const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
 
   const activeRef = useRef(false);
   const onHoldRef = useRef(false);
   const phaseRef = useRef<LiveVoicePhase>('connecting');
   const languageRef = useRef<LiveVoiceLanguage>(language);
+  const voiceNameRef = useRef<AiVoiceName>(voiceName);
+  const connectedVoiceRef = useRef<AiVoiceName>(voiceName);
+  const pendingVoiceAnnouncementRef = useRef<AiVoiceName | null>(null);
+  const recentContextRef = useRef<string>('');
+  const userCaptionRef = useRef('');
+  const aiCaptionRef = useRef('');
+  const islandHoverTimerRef = useRef<number | null>(null);
   const lastDetectedLangRef = useRef<'si-LK' | 'en-US'>(
     typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('si')
       ? 'si-LK'
@@ -171,6 +220,18 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
       lastDetectedLangRef.current = language;
     }
   }, [language]);
+
+  useEffect(() => {
+    userCaptionRef.current = userCaption;
+  }, [userCaption]);
+
+  useEffect(() => {
+    aiCaptionRef.current = aiCaption;
+  }, [aiCaption]);
+
+  useEffect(() => {
+    voiceNameRef.current = voiceName;
+  }, [voiceName]);
 
   useEffect(() => {
     onSubmitRef.current = onSubmitTranscript;
@@ -350,7 +411,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             text: clean.slice(0, maxChars),
-            voiceName: 'Kore',
+            voiceName: voiceNameRef.current || DEFAULT_AI_VOICE,
             language: effectiveLanguage,
           }),
         });
@@ -952,7 +1013,13 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
       let liveSession: GeminiLiveVoiceSession | null = null;
       let opened = false;
       try {
-        const tokenPayload = await fetcher(languageRef.current);
+        const requestedVoice = voiceNameRef.current || DEFAULT_AI_VOICE;
+        connectedVoiceRef.current = requestedVoice;
+        const tokenPayload = await fetcher(
+          languageRef.current,
+          requestedVoice,
+          recentContextRef.current || undefined
+        );
         if (!activeRef.current) return;
 
         liveSession = new GeminiLiveVoiceSession(tokenPayload, {
@@ -963,13 +1030,32 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
             setLiveEngine('gemini-4-live');
             setNotice('');
             setPhaseSynced('listening');
-            setAiCaption(
-              languageRef.current === 'si-LK'
-                ? 'Gemini 4 Live සක්‍රීයයි — සිංහලෙන් හෝ ඉංග්‍රීසියෙන් ස්වභාවිකව කතා කරන්න.'
-                : mode === 'public'
-                  ? 'Gemini 4 Live connected — ask anything about this verified document.'
-                  : 'Gemini 4 Live connected — speak naturally in Sinhala or English.'
-            );
+
+            const switchedTo = pendingVoiceAnnouncementRef.current;
+            pendingVoiceAnnouncementRef.current = null;
+            if (switchedTo) {
+              const confirmLine = formatVoiceSwitchConfirmation(
+                switchedTo,
+                languageRef.current === 'si-LK' || SINHALA_SCRIPT_RE.test(userCaptionRef.current)
+                  ? 'si-LK'
+                  : 'en-US'
+              );
+              setAiCaption(confirmLine);
+              // Prompt the newly connected Gemini 4 Live voice to greet/confirm naturally in the new voice
+              liveSession?.sendText(
+                languageRef.current === 'si-LK' || SINHALA_SCRIPT_RE.test(userCaptionRef.current)
+                  ? `[System: Voice switched to ${switchedTo}. Briefly confirm in 1 warm Sinhala sentence using your new voice that you switched to ${switchedTo}, and ask how to continue.]`
+                  : `[System: Voice switched to ${switchedTo}. Briefly confirm in 1 warm sentence using your new voice that you switched to ${switchedTo}, and ask how to continue.]`
+              );
+            } else {
+              setAiCaption(
+                languageRef.current === 'si-LK'
+                  ? 'Gemini 4 Live සක්‍රීයයි — සිංහලෙන් හෝ ඉංග්‍රීසියෙන් ස්වභාවිකව කතා කරන්න.'
+                  : mode === 'public'
+                    ? 'Gemini 4 Live connected — ask anything about this verified document.'
+                    : 'Gemini 4 Live connected — speak naturally in Sinhala or English.'
+              );
+            }
           },
           onPhaseChange: (nextPhase) => {
             if (!activeRef.current) return;
@@ -985,6 +1071,15 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
           },
           onTurnComplete: (turn) => {
             if (!activeRef.current) return;
+            if (turn.userText || turn.assistantText) {
+              recentContextRef.current = [
+                turn.userText ? `User: ${turn.userText}` : '',
+                turn.assistantText ? `Assistant: ${turn.assistantText}` : '',
+              ]
+                .filter(Boolean)
+                .join('\n')
+                .slice(0, 900);
+            }
             onLiveTurnCompleteRef.current?.(turn);
           },
           onToolCall: async (call) => {
@@ -1267,6 +1362,41 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
     useServerTranscribeFallback,
   ]);
 
+  // Reconnect Gemini 4 Live seamlessly whenever the selected voice changes mid-session
+  useEffect(() => {
+    if (!open || !activeRef.current) return;
+    if (voiceName === connectedVoiceRef.current) return;
+
+    const prevContext = [
+      userCaptionRef.current ? `Last user request: ${userCaptionRef.current}` : '',
+      aiCaptionRef.current ? `Last assistant reply: ${aiCaptionRef.current}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    if (prevContext) {
+      recentContextRef.current = prevContext.slice(0, 900);
+    }
+
+    connectedVoiceRef.current = voiceName;
+    pendingVoiceAnnouncementRef.current = voiceName;
+    const opt = getAiVoiceOption(voiceName);
+    setNotice(`Switching voice to ${opt.label} (${opt.gender})…`);
+
+    if (liveActiveRef.current) {
+      stopLiveSession();
+      setReconnectNonce((n) => n + 1);
+    } else {
+      const confirmLine = formatVoiceSwitchConfirmation(
+        voiceName,
+        languageRef.current === 'si-LK' || SINHALA_SCRIPT_RE.test(userCaptionRef.current)
+          ? 'si-LK'
+          : 'en-US'
+      );
+      setAiCaption(confirmLine);
+      void speakReplyAloud(confirmLine);
+    }
+  }, [open, speakReplyAloud, stopLiveSession, voiceName]);
+
   // Switch language smoothly (reconnects Gemini 4 Live with updated language prompt, or switches fallback recognition / Sinhala verbatim capture)
   const handleSelectLanguage = (nextLang: LiveVoiceLanguage) => {
     onChangeLanguage(nextLang);
@@ -1287,6 +1417,40 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
     }
   };
 
+  const handleSelectVoice = (nextVoice: AiVoiceName) => {
+    voiceNameRef.current = nextVoice;
+    onChangeVoice?.(nextVoice);
+    setVoiceMenuOpen(false);
+  };
+
+  const handleIslandMouseEnter = () => {
+    if (islandHoverTimerRef.current) {
+      window.clearTimeout(islandHoverTimerRef.current);
+      islandHoverTimerRef.current = null;
+    }
+    setIslandExpanded(true);
+  };
+
+  const handleIslandMouseLeave = () => {
+    if (islandPinned) return;
+    if (islandHoverTimerRef.current) {
+      window.clearTimeout(islandHoverTimerRef.current);
+    }
+    islandHoverTimerRef.current = window.setTimeout(() => {
+      setIslandExpanded(false);
+      setVoiceMenuOpen(false);
+    }, 260);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (islandHoverTimerRef.current) {
+        window.clearTimeout(islandHoverTimerRef.current);
+      }
+    };
+  }, []);
+
+  const currentVoiceOption = getAiVoiceOption(voiceName);
   const phaseText =
     phase === 'connecting'
       ? 'Connecting…'
@@ -1302,20 +1466,371 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                 ? 'Listening…'
                 : 'Tap Mic';
 
+  const islandStatusLine =
+    (agentBusy && agentProgressLabel) ||
+    notice ||
+    (phase === 'speaking' && aiCaption) ||
+    (phase === 'listening' && userCaption) ||
+    phaseText;
+
+  // Compact iOS 27 Top-Center Dynamic Island Liquid Glass Siri Orb (unobstructed Workspace view!)
+  if (presentation === 'dynamic-island') {
+    return (
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            data-ai-overlay-root="true"
+            data-testid="live-dynamic-island-orb"
+            initial={{ opacity: 0, y: -26, scale: 0.9 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -22, scale: 0.92 }}
+            transition={LIQUID_MODAL_SPRING}
+            onMouseEnter={handleIslandMouseEnter}
+            onMouseLeave={handleIslandMouseLeave}
+            className="fixed top-3 left-1/2 -translate-x-1/2 z-[90] flex flex-col items-center pointer-events-auto"
+          >
+            {/* Compact Refracting Crystal Capsule */}
+            <div
+              role="region"
+              aria-label="Wings AI Live Voice Dynamic Island"
+              onClick={() => {
+                setIslandPinned((prev) => {
+                  const next = !prev;
+                  setIslandExpanded(next);
+                  return next;
+                });
+              }}
+              className="relative flex items-center gap-2.5 pl-1.5 pr-3 py-1.5 rounded-full cursor-pointer select-none border border-white/85 dark:border-white/25 bg-white/62 dark:bg-slate-900/68 backdrop-blur-[22px] saturate-[190%] shadow-[0_16px_40px_-10px_rgba(15,23,42,0.24),inset_0_1.5px_1px_rgba(255,255,255,0.92),inset_0_-1px_1.5px_rgba(255,255,255,0.45)] dark:shadow-[0_18px_46px_-8px_rgba(0,0,0,0.72),inset_0_1.5px_1px_rgba(255,255,255,0.34)] transition-shadow hover:shadow-[0_20px_48px_-10px_rgba(15,23,42,0.3),inset_0_1.5px_1px_rgba(255,255,255,0.96)]"
+            >
+              {/* Crisp top specular hairline */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-6 top-[1px] h-[1.5px] rounded-full bg-gradient-to-r from-transparent via-white to-transparent opacity-90 dark:opacity-45"
+              />
+
+              {/* Audio-Reactive Apple Clear Liquid Glass Siri Orb */}
+              <div className="shrink-0 rounded-full ring-1 ring-white/85 dark:ring-white/25 shadow-xs">
+                <LiquidGlassVoiceOrb
+                  size="sm"
+                  phase={phase}
+                  audioLevelRef={audioLevelRef}
+                />
+              </div>
+
+              {/* Compact Status & Progress Readout */}
+              <div className="min-w-0 max-w-[210px] sm:max-w-[270px] flex flex-col">
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      phase === 'on_hold'
+                        ? 'bg-amber-500'
+                        : phase === 'speaking'
+                          ? 'bg-sky-500'
+                          : phase === 'connecting'
+                            ? 'bg-slate-400 animate-pulse'
+                            : 'bg-emerald-500'
+                    }`}
+                  />
+                  <span className="text-[11px] font-bold text-slate-900 dark:text-white tracking-tight truncate">
+                    {agentBusy && agentProgressLabel ? agentProgressLabel : phaseText}
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                    · {currentVoiceOption.label}
+                  </span>
+                </div>
+                {(notice || userCaption || aiCaption) && !(agentBusy && agentProgressLabel) && (
+                  <span className="text-[10px] text-slate-600 dark:text-slate-300 truncate leading-tight">
+                    {islandStatusLine}
+                  </span>
+                )}
+              </div>
+
+              {/* Quick inline Stop button whenever an autonomous multi-step action is running */}
+              {agentBusy && onStopAgent && (
+                <button
+                  type="button"
+                  data-testid="live-island-stop-agent-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onStopAgent();
+                  }}
+                  title="Stop current AI action"
+                  className="px-2 py-1 rounded-full text-[10px] font-bold bg-rose-600 hover:bg-rose-700 text-white inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  <span>Stop</span>
+                </button>
+              )}
+
+              {/* Quick End Call icon on the capsule */}
+              <button
+                type="button"
+                data-testid="live-island-end-quick-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleEndClick();
+                }}
+                aria-label="End Live Voice"
+                title="End Live Voice"
+                className="w-6 h-6 rounded-full flex items-center justify-center bg-rose-600/12 hover:bg-rose-600 text-rose-700 dark:text-rose-300 hover:text-white transition-colors shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Hover / Click Expandable Floating Liquid Glass Control Pill */}
+            <AnimatePresence>
+              {(islandExpanded || islandPinned) && (
+                <motion.div
+                  key="live-island-expanded-pill"
+                  data-testid="live-dynamic-island-controls"
+                  variants={LIQUID_DROPDOWN_VARIANTS}
+                  initial="hidden"
+                  animate="visible"
+                  exit="exit"
+                  className="mt-2 w-[min(92vw,420px)] rounded-[24px] p-3 border border-white/85 dark:border-white/20 bg-white/78 dark:bg-slate-900/82 backdrop-blur-[24px] saturate-[195%] shadow-[0_22px_54px_-12px_rgba(15,23,42,0.28),inset_0_1.5px_1px_rgba(255,255,255,0.92)] dark:shadow-[0_24px_60px_-10px_rgba(0,0,0,0.78),inset_0_1.5px_1px_rgba(255,255,255,0.28)] space-y-2.5 origin-top"
+                >
+                  {/* Live Status / Caption / Multi-Step Progress Line */}
+                  <div className="rounded-2xl px-3 py-2 bg-white/65 dark:bg-slate-950/55 border border-slate-900/8 dark:border-white/10 space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Radio className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                        <span>
+                          {liveEngine === 'gemini-4-live' ? 'Gemini 4 Live' : 'Live Voice'} ·{' '}
+                          {phaseText}
+                        </span>
+                      </span>
+                      <div className="inline-flex items-center gap-0.5 rounded-full bg-slate-900/[0.05] dark:bg-white/[0.08] p-0.5">
+                        {(
+                          [
+                            { id: 'auto', label: 'Auto' },
+                            { id: 'si-LK', label: 'සිංහල' },
+                            { id: 'en-US', label: 'EN' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => handleSelectLanguage(opt.id)}
+                            className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold cursor-pointer transition-colors ${
+                              language === opt.id
+                                ? 'bg-sky-600 text-white'
+                                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {agentBusy && agentProgressLabel && (
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-sky-800 dark:text-sky-200">
+                        <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                        <span className="truncate">{agentProgressLabel}</span>
+                      </div>
+                    )}
+
+                    {captionsEnabled && (userCaption || aiCaption || notice) && (
+                      <div className="space-y-1 pt-0.5">
+                        {userCaption && (
+                          <p className="text-[11px] text-sky-800 dark:text-sky-200 line-clamp-2">
+                            <span className="font-semibold">You:</span> {userCaption}
+                          </p>
+                        )}
+                        {aiCaption && (
+                          <p className="text-[11px] text-slate-700 dark:text-slate-200 line-clamp-2">
+                            {aiCaption}
+                          </p>
+                        )}
+                        {notice && (
+                          <p className="text-[10.5px] font-medium text-amber-700 dark:text-amber-300 truncate">
+                            {notice}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Quick Voice Switcher (Male / Female + 6 Gemini Voices) */}
+                  {onChangeVoice && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-slate-600 dark:text-slate-300">
+                          <AudioLines className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                          <span>
+                            Voice: {currentVoiceOption.label} ({currentVoiceOption.gender})
+                          </span>
+                        </span>
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            data-testid="live-voice-female-btn"
+                            onClick={() => handleSelectVoice(DEFAULT_FEMALE_VOICE)}
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer transition-colors ${
+                              currentVoiceOption.gender === 'female'
+                                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                                : 'bg-white/75 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border border-slate-900/10 dark:border-white/15'
+                            }`}
+                          >
+                            Female
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="live-voice-male-btn"
+                            onClick={() => handleSelectVoice(DEFAULT_MALE_VOICE)}
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer transition-colors ${
+                              currentVoiceOption.gender === 'male'
+                                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                                : 'bg-white/75 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border border-slate-900/10 dark:border-white/15'
+                            }`}
+                          >
+                            Male
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {AI_VOICE_OPTIONS.map((v) => {
+                          const selected = v.name === voiceName;
+                          return (
+                            <button
+                              key={v.name}
+                              type="button"
+                              onClick={() => handleSelectVoice(v.name)}
+                              title={`${v.label} (${v.gender} · ${v.description})`}
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer transition-colors ${
+                                selected
+                                  ? 'bg-sky-600 text-white shadow-2xs'
+                                  : 'bg-white/70 dark:bg-slate-800/75 text-slate-700 dark:text-slate-200 border border-slate-900/10 dark:border-white/12 hover:bg-white dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              {v.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Compact Control Bar: Mute/Hold · Mic/Interrupt · Stop Action · Chat Drawer · End Live */}
+                  <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-900/8 dark:border-white/10">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="live-voice-hold-btn"
+                        onClick={handleToggleHold}
+                        className={`h-8 px-2.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                          phase === 'on_hold'
+                            ? 'bg-amber-500 text-white'
+                            : 'bg-white/85 dark:bg-slate-800/85 text-slate-700 dark:text-slate-200 border border-slate-900/10 dark:border-white/15 hover:bg-white dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {phase === 'on_hold' ? (
+                          <Play className="w-3.5 h-3.5" />
+                        ) : (
+                          <Pause className="w-3.5 h-3.5" />
+                        )}
+                        <span>{phase === 'on_hold' ? 'Resume' : 'Mute'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="live-voice-mic-btn"
+                        onClick={handleInterruptOrTapMic}
+                        title={phase === 'speaking' ? 'Interrupt & Speak' : 'Tap to Speak'}
+                        className={`h-8 w-8 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+                          phase === 'listening' || fallbackRecording
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-white/85 dark:bg-slate-800/85 text-sky-700 dark:text-sky-300 border border-sky-500/30'
+                        }`}
+                      >
+                        <Mic className="w-3.5 h-3.5" />
+                      </button>
+
+                      {liveEngine === 'fallback' &&
+                        phase === 'listening' &&
+                        (hasBufferedSpeech || fallbackRecording) && (
+                          <button
+                            type="button"
+                            data-testid="live-voice-done-send-btn"
+                            onClick={handleDoneSendNow}
+                            className="h-8 px-2.5 rounded-full text-[11px] font-semibold bg-slate-900 dark:bg-white text-white dark:text-slate-900 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Check className="w-3 h-3" />
+                            <span>Send</span>
+                          </button>
+                        )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {onToggleDrawer && (
+                        <button
+                          type="button"
+                          data-testid="live-island-expand-drawer-btn"
+                          onClick={onToggleDrawer}
+                          className="h-8 px-2.5 rounded-full text-[11px] font-semibold bg-white/85 dark:bg-slate-800/85 text-slate-800 dark:text-slate-100 border border-slate-900/10 dark:border-white/15 hover:bg-white dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer transition-colors"
+                        >
+                          {drawerExpanded ? (
+                            <PanelRightClose className="w-3.5 h-3.5" />
+                          ) : (
+                            <PanelRightOpen className="w-3.5 h-3.5" />
+                          )}
+                          <span>{drawerExpanded ? 'Hide Chat' : 'Chat'}</span>
+                        </button>
+                      )}
+
+                      {onTogglePresentation && (
+                        <button
+                          type="button"
+                          data-testid="live-island-full-stage-btn"
+                          onClick={onTogglePresentation}
+                          title="Open Full Voice Stage"
+                          aria-label="Open Full Voice Stage"
+                          className="h-8 w-8 rounded-full flex items-center justify-center bg-white/85 dark:bg-slate-800/85 text-slate-700 dark:text-slate-200 border border-slate-900/10 dark:border-white/15 hover:bg-white dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                        >
+                          <Maximize2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        data-testid="live-voice-end-btn"
+                        onClick={handleEndClick}
+                        className="h-8 px-2.5 rounded-full text-[11px] font-semibold bg-rose-600 hover:bg-rose-700 text-white inline-flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>End</span>
+                      </button>
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    );
+  }
+
   return (
     <AnimatePresence>
       {open && (
         <motion.div
+          data-ai-overlay-root="true"
           data-testid={`live-voice-stage-${mode}`}
           initial={{ opacity: 0, scale: 0.98 }}
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.98 }}
           transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-          className="absolute inset-0 z-40 flex flex-col justify-between overflow-hidden rounded-[inherit] bg-gradient-to-b from-white/[0.98] via-[#f4f9ff]/[0.97] to-[#eef4ff]/[0.97] dark:from-slate-950/[0.98] dark:via-slate-900/[0.97] dark:to-slate-950/[0.98] backdrop-blur-2xl"
+          className={
+            mode === 'workspace' && onTogglePresentation
+              ? 'fixed top-[72px] right-4 left-4 sm:left-auto z-[85] sm:w-[448px] h-[min(640px,calc(100vh-100px))] rounded-[28px] border border-white/80 dark:border-white/20 shadow-2xl flex flex-col justify-between overflow-hidden bg-gradient-to-b from-white/[0.96] via-[#f4f9ff]/[0.95] to-[#eef4ff]/[0.95] dark:from-slate-950/[0.97] dark:via-slate-900/[0.96] dark:to-slate-950/[0.97] backdrop-blur-2xl'
+              : 'absolute inset-0 z-40 flex flex-col justify-between overflow-hidden rounded-[inherit] bg-gradient-to-b from-white/[0.98] via-[#f4f9ff]/[0.97] to-[#eef4ff]/[0.97] dark:from-slate-950/[0.98] dark:via-slate-900/[0.97] dark:to-slate-950/[0.98] backdrop-blur-2xl'
+          }
         >
           {/* Minimal Gemini-Live Top Bar */}
           <div className="px-4 pt-3.5 pb-2 flex items-center justify-between gap-2 relative z-20 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border backdrop-blur-md ${
                   phase === 'on_hold'
@@ -1338,13 +1853,66 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                     }`}
                   />
                 )}
-                <span>
+                <span className="truncate">
                   {liveEngine === 'gemini-4-live' ? 'Gemini 4 Live' : 'Live'} · {phaseText}
                 </span>
               </span>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {/* Compact Voice Switcher Dropdown (Workspace mode) */}
+              {onChangeVoice && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    data-testid="live-panel-voice-trigger"
+                    onClick={() => setVoiceMenuOpen((v) => !v)}
+                    className="h-7 px-2 rounded-full text-[10.5px] font-semibold inline-flex items-center gap-1 bg-white/85 dark:bg-slate-800/85 text-slate-800 dark:text-slate-100 border border-slate-900/10 dark:border-white/15 cursor-pointer"
+                  >
+                    <AudioLines className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                    <span>{currentVoiceOption.label}</span>
+                    <ChevronDown className="w-2.5 h-2.5 opacity-60" />
+                  </button>
+                  <AnimatePresence>
+                    {voiceMenuOpen && (
+                      <motion.div
+                        variants={LIQUID_DROPDOWN_VARIANTS}
+                        initial="hidden"
+                        animate="visible"
+                        exit="exit"
+                        className="absolute right-0 top-full mt-1.5 w-48 rounded-2xl p-1.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-900/12 dark:border-white/15 shadow-xl z-40 space-y-0.5 origin-top-right"
+                      >
+                        {(['female', 'male'] as const).map((g) => (
+                          <div key={g} className="space-y-0.5">
+                            <p className="px-2 pt-1 text-[9.5px] font-bold uppercase tracking-wider text-slate-400">
+                              {g === 'female' ? 'Female Voices' : 'Male Voices'}
+                            </p>
+                            {AI_VOICE_OPTIONS.filter((v) => v.gender === g).map((v) => (
+                              <button
+                                key={v.name}
+                                type="button"
+                                onClick={() => handleSelectVoice(v.name)}
+                                className={`w-full text-left px-2 py-1.5 rounded-xl text-[11px] flex items-center justify-between gap-2 cursor-pointer ${
+                                  v.name === voiceName
+                                    ? 'bg-sky-600/12 text-sky-900 dark:text-sky-100 font-semibold'
+                                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                <span>
+                                  {v.label}{' '}
+                                  <span className="text-[10px] opacity-65">· {v.description}</span>
+                                </span>
+                                {v.name === voiceName && <Check className="w-3 h-3 text-sky-600" />}
+                              </button>
+                            ))}
+                          </div>
+                        ))}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              )}
+
               {/* Compact Language Pill (Auto · සිංහල · EN) */}
               <div
                 role="group"
@@ -1389,6 +1957,20 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                 <Subtitles className="w-3 h-3" />
                 <span>CC</span>
               </button>
+
+              {/* Minimize to Top-Center Dynamic Island Orb (Workspace mode) */}
+              {onTogglePresentation && (
+                <button
+                  type="button"
+                  data-testid="live-panel-minimize-island-btn"
+                  onClick={onTogglePresentation}
+                  title="Collapse to Top-Center Dynamic Island Orb"
+                  aria-label="Collapse to Dynamic Island Orb"
+                  className="h-7 w-7 rounded-full flex items-center justify-center bg-white/85 dark:bg-slate-800/85 text-slate-700 dark:text-slate-200 border border-slate-900/10 dark:border-white/15 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Minimize2 className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
 

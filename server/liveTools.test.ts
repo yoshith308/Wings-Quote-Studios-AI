@@ -5,17 +5,20 @@ import {
   WORKSPACE_LIVE_TOOL_NAME,
   WORKSPACE_CONTROL_UI_TOOL_NAME,
   WORKSPACE_SEARCH_TOOL_NAME,
+  WORKSPACE_SET_VOICE_TOOL_NAME,
   EXECUTE_WORKSPACE_ACTIONS_DECLARATION,
   CONTROL_UI_DECLARATION,
   SEARCH_WEB_DECLARATION,
+  SET_AI_VOICE_DECLARATION,
   buildGemini4LiveConfig,
   sanitizeLiveToolActions,
   sanitizeControlUiSteps,
   sanitizeSearchWebQuery,
+  sanitizeSetAiVoiceArgs,
 } from './liveTools.ts';
 
 describe('Gemini 4 Live Workspace Tool Schema & Security Isolation', () => {
-  it('declares execute_workspace_actions, control_ui, and search_web as Behavior.NON_BLOCKING', () => {
+  it('declares execute_workspace_actions, control_ui, search_web, and set_ai_voice as Behavior.NON_BLOCKING', () => {
     assert.equal(EXECUTE_WORKSPACE_ACTIONS_DECLARATION.name, WORKSPACE_LIVE_TOOL_NAME);
     assert.equal(EXECUTE_WORKSPACE_ACTIONS_DECLARATION.name, 'execute_workspace_actions');
     assert.equal(EXECUTE_WORKSPACE_ACTIONS_DECLARATION.behavior, Behavior.NON_BLOCKING);
@@ -31,13 +34,17 @@ describe('Gemini 4 Live Workspace Tool Schema & Security Isolation', () => {
     assert.equal(SEARCH_WEB_DECLARATION.name, 'search_web');
     assert.equal(SEARCH_WEB_DECLARATION.behavior, Behavior.NON_BLOCKING);
     assert.deepEqual(SEARCH_WEB_DECLARATION.parameters?.required, ['query']);
+
+    assert.equal(SET_AI_VOICE_DECLARATION.name, WORKSPACE_SET_VOICE_TOOL_NAME);
+    assert.equal(SET_AI_VOICE_DECLARATION.name, 'set_ai_voice');
+    assert.equal(SET_AI_VOICE_DECLARATION.behavior, Behavior.NON_BLOCKING);
   });
 
-  it('attaches workspace tools (actions + control_ui + search_web) and ThinkingLevel.MINIMAL ONLY for signed-in workspace sessions', () => {
+  it('attaches workspace tools (actions + control_ui + search_web + set_ai_voice) and ThinkingLevel.MINIMAL ONLY for signed-in workspace sessions', () => {
     const wsConfig = buildGemini4LiveConfig({
       mode: 'workspace',
       systemInstruction: 'Workspace instruction',
-      voiceName: 'Zephyr',
+      voiceName: 'Charon',
       language: 'si-LK',
     });
 
@@ -46,17 +53,20 @@ describe('Gemini 4 Live Workspace Tool Schema & Security Isolation', () => {
     assert.equal(wsConfig.tools?.length, 1);
     const decls = (wsConfig.tools?.[0] as { functionDeclarations?: Array<{ name?: string; behavior?: string }> })
       ?.functionDeclarations;
-    assert.equal(decls?.length, 3);
+    assert.equal(decls?.length, 4);
     assert.equal(decls?.[0]?.name, 'execute_workspace_actions');
     assert.equal(decls?.[0]?.behavior, Behavior.NON_BLOCKING);
     assert.equal(decls?.[1]?.name, 'control_ui');
     assert.equal(decls?.[1]?.behavior, Behavior.NON_BLOCKING);
     assert.equal(decls?.[2]?.name, 'search_web');
     assert.equal(decls?.[2]?.behavior, Behavior.NON_BLOCKING);
+    assert.equal(decls?.[3]?.name, 'set_ai_voice');
+    assert.equal(decls?.[3]?.behavior, Behavior.NON_BLOCKING);
     assert.equal(wsConfig.speechConfig?.languageCode, 'si-LK');
+    assert.equal(wsConfig.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName, 'Charon');
   });
 
-  it('STRICTLY omits all tools (including control_ui and search_web) and keeps ThinkingLevel.MINIMAL for Public QR Portal sessions', () => {
+  it('STRICTLY omits all tools (including control_ui, search_web, and set_ai_voice) and keeps ThinkingLevel.MINIMAL for Public QR Portal sessions', () => {
     const publicConfig = buildGemini4LiveConfig({
       mode: 'public',
       systemInstruction: 'Public zero-leak instruction',
@@ -67,6 +77,24 @@ describe('Gemini 4 Live Workspace Tool Schema & Security Isolation', () => {
     assert.equal(publicConfig.thinkingConfig?.thinkingLevel, ThinkingLevel.MINIMAL);
     assert.equal(publicConfig.tools, undefined);
     assert.equal('tools' in publicConfig, false);
+    assert.equal(publicConfig.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName, 'Kore');
+  });
+
+  it('sanitizes set_ai_voice tool arguments for male/female defaults and explicit Gemini voices', () => {
+    assert.deepEqual(sanitizeSetAiVoiceArgs({ gender: 'male' }), {
+      voiceName: 'Charon',
+      gender: 'male',
+    });
+    assert.deepEqual(sanitizeSetAiVoiceArgs({ gender: 'female' }), {
+      voiceName: 'Zephyr',
+      gender: 'female',
+    });
+    assert.deepEqual(sanitizeSetAiVoiceArgs({ voiceName: 'fenrir' }), {
+      voiceName: 'Fenrir',
+      gender: 'male',
+    });
+    assert.equal(sanitizeSetAiVoiceArgs({ voiceName: 'UnknownVoice' }), null);
+    assert.equal(sanitizeSetAiVoiceArgs(null), null);
   });
 
   it('sanitizes search_web queries safely for both tool objects and raw strings', () => {

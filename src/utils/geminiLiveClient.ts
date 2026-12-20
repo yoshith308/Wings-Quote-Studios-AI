@@ -25,6 +25,8 @@ export interface LiveToolCallPayload {
   name: string;
   actions?: CursorAction[];
   steps?: UniversalUiStep[];
+  voiceName?: string;
+  voiceGender?: 'male' | 'female';
 }
 
 export interface LiveToolResponsePayload {
@@ -564,6 +566,16 @@ export class GeminiLiveVoiceSession {
           response,
         })
       );
+    } catch {
+      // Ignore send errors during teardown
+    }
+  }
+
+  public sendText(text: string): void {
+    const clean = text.trim();
+    if (!clean || this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    try {
+      this.ws.send(JSON.stringify({ text: clean }));
     } catch {
       // Ignore send errors during teardown
     }

@@ -604,8 +604,9 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
                     }}
                     className="absolute -inset-y-1 inset-x-0 rounded-full liquid-jelly-pill pointer-events-none"
                   >
-                    {/* Crisp white specular top glint inside clear glass pill */}
-                    <span className="absolute inset-x-3 top-[1.5px] h-[2px] rounded-full bg-gradient-to-r from-transparent via-white to-transparent opacity-95" />
+                    {/* Crisp convex specular top glint & subtle bottom caustic edge inside clear glass droplet */}
+                    <span className="absolute inset-x-3 top-[1.5px] h-[1.5px] rounded-full bg-gradient-to-r from-transparent via-white to-transparent opacity-95" />
+                    <span className="absolute inset-x-4 bottom-[1.5px] h-[1.5px] rounded-full bg-gradient-to-r from-transparent via-white/65 to-transparent dark:via-white/35 opacity-80" />
                   </motion.div>
                 )}
 

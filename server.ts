@@ -18,9 +18,11 @@ import {
   sanitizeControlUiSteps,
   sanitizeLiveToolActions,
   sanitizeSearchWebQuery,
+  sanitizeSetAiVoiceArgs,
   WORKSPACE_CONTROL_UI_TOOL_NAME,
   WORKSPACE_LIVE_TOOL_NAME,
   WORKSPACE_SEARCH_TOOL_NAME,
+  WORKSPACE_SET_VOICE_TOOL_NAME,
 } from './server/liveTools.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -198,6 +200,31 @@ async function startServer() {
                           });
                         }
                       });
+                  } else if (call.name === WORKSPACE_SET_VOICE_TOOL_NAME) {
+                    const resolved = sanitizeSetAiVoiceArgs(call.args);
+                    if (resolved) {
+                      sendJson({
+                        toolCall: {
+                          id: call.id,
+                          name: call.name,
+                          voiceName: resolved.voiceName,
+                          voiceGender: resolved.gender,
+                        },
+                      });
+                    } else if (liveSession) {
+                      liveSession.sendToolResponse({
+                        functionResponses: [
+                          {
+                            id: call.id,
+                            name: call.name,
+                            response: {
+                              ok: false,
+                              appliedSummary: 'Requested voice name was not recognized.',
+                            },
+                          },
+                        ],
+                      });
+                    }
                   }
                 }
               }
@@ -328,7 +355,8 @@ async function startServer() {
           typeof msg.id === 'string' &&
           msg.id.trim() &&
           (msg.name === WORKSPACE_LIVE_TOOL_NAME ||
-            msg.name === WORKSPACE_CONTROL_UI_TOOL_NAME)
+            msg.name === WORKSPACE_CONTROL_UI_TOOL_NAME ||
+            msg.name === WORKSPACE_SET_VOICE_TOOL_NAME)
         ) {
           const safeResponse =
             msg.response && typeof msg.response === 'object'

@@ -39,6 +39,7 @@ import {
   Tag,
   Move,
   Square,
+  AudioLines,
 } from 'lucide-react';
 import type {
   CatalogItem,
@@ -80,6 +81,18 @@ import {
   type UniversalExecutionResult,
   type UniversalUiStep,
 } from '../utils/universalDomAgent';
+import {
+  AI_VOICE_OPTIONS,
+  DEFAULT_FEMALE_VOICE,
+  DEFAULT_MALE_VOICE,
+  detectVoiceSwitchIntent,
+  formatVoiceSwitchConfirmation,
+  getAiVoiceOption,
+  loadSavedAiVoice,
+  resolveRequestedAiVoice,
+  saveAiVoice,
+  type AiVoiceName,
+} from '../utils/aiVoiceConfig';
 import { LiveVoiceStage, type LiveVoiceLanguage } from './LiveVoiceStage';
 import { LiquidGlassVoiceOrb } from './LiquidGlassVoiceOrb';
 import {
@@ -518,12 +531,34 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
   const scrollRafRef = useRef<number | null>(null);
   const scrollActiveRef = useRef(false);
 
-  // Universal Screen-Aware Agent loop abort & live status
+  // Universal Screen-Aware Agent loop abort & live multi-step progress
   const agentLoopAbortRef = useRef(false);
   const [agentLoopStatus, setAgentLoopStatus] = useState<string>('');
+  const [agentStepProgress, setAgentStepProgress] = useState<{
+    current: number;
+    total: number;
+    label: string;
+    completedCount: number;
+  } | null>(null);
 
-  // Live Voice Stage state (Gemini-Live-inspired full-panel voice experience)
+  // Dynamic AI Voice state (persisted in localStorage: wings_ai_voice_name)
+  const [aiVoiceName, setAiVoiceName] = useState<AiVoiceName>(() => loadSavedAiVoice());
+  const aiVoiceNameRef = useRef<AiVoiceName>(aiVoiceName);
+  const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
+
+  const handleSelectAiVoice = useCallback((nextVoice: AiVoiceName) => {
+    setAiVoiceName(nextVoice);
+    aiVoiceNameRef.current = nextVoice;
+    saveAiVoice(nextVoice);
+    setVoiceMenuOpen(false);
+  }, []);
+
+  // Live Voice Stage state (morphs cleanly between iOS 27 Top-Center Dynamic Island Orb & Full Stage without dropping session)
   const [liveOpen, setLiveOpen] = useState(false);
+  const [livePresentation, setLivePresentation] = useState<'dynamic-island' | 'panel'>(
+    'dynamic-island'
+  );
+  const [drawerCollapsedForLive, setDrawerCollapsedForLive] = useState(false);
   const [voiceLanguage, setVoiceLanguage] = useState<LiveVoiceLanguage>('auto');
   const [latestLiveNoteDraft, setLatestLiveNoteDraft] = useState<NoteDraftPayload | null>(null);
   const [latestLiveActions, setLatestLiveActions] = useState<CursorAction[]>([]);
@@ -883,7 +918,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
   );
 
   const speakOptionalChatReply = useCallback(
-    async (text: string) => {
+    async (text: string, overrideVoice?: AiVoiceName) => {
       if (!autoSpeak || !text.trim()) return;
       try {
         const resp = await authFetch('/api/ai/tts', {
@@ -891,7 +926,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             text: text.slice(0, 1200),
-            voiceName: 'Kore',
+            voiceName: overrideVoice || aiVoiceNameRef.current,
             language: voiceLanguage,
           }),
         });
@@ -1099,6 +1134,20 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           continue;
         }
 
+        if (action.type === 'set_ai_voice') {
+          const resolvedVoice = resolveRequestedAiVoice({
+            voiceName: action.voiceName || action.value || action.targetId,
+            gender: action.voiceGender,
+          });
+          if (resolvedVoice) {
+            handleSelectAiVoice(resolvedVoice);
+            summaries.push(formatVoiceSwitchConfirmation(resolvedVoice, voiceLanguageRef.current));
+          } else {
+            summaries.push('Requested AI voice was not recognized.');
+          }
+          continue;
+        }
+
         const subTabNeeded = getRequiredBuilderSubTab(action);
         if (subTabNeeded && typeof window !== 'undefined') {
           window.dispatchEvent(
@@ -1171,13 +1220,14 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
 
       return { appliedSummary: summaries.join('; ') || 'Workspace updated.' };
     },
-    [onExecuteCursorAction, startContinuousScroll, stopContinuousScroll]
+    [handleSelectAiVoice, onExecuteCursorAction, startContinuousScroll, stopContinuousScroll]
   );
 
   const handleStopAgent = useCallback(() => {
     agentLoopAbortRef.current = true;
     stopContinuousScroll();
     setAgentLoopStatus('Stopping…');
+    setAgentStepProgress(null);
     setCursor((prev) => ({ ...prev, visible: false, clicking: false }));
   }, [stopContinuousScroll]);
 
@@ -1199,9 +1249,25 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           const stepTitle =
             step.label ||
             `${step.action}${'elementId' in step && step.elementId ? ` [${step.elementId}]` : ''}`;
-          setAgentLoopStatus(`Step ${idx + 1}/${steps.length}: ${stepTitle}`);
+          setAgentLoopStatus(`Step ${idx + 1} of ${steps.length} · ${stepTitle}`);
+          setAgentStepProgress({
+            current: idx + 1,
+            total: steps.length,
+            label: stepTitle,
+            completedCount: idx,
+          });
         },
       });
+      if (execResult.ok && steps.length > 0) {
+        const lastStep = steps[steps.length - 1];
+        const lastTitle = lastStep?.label || lastStep?.action || 'Completed';
+        setAgentStepProgress({
+          current: steps.length,
+          total: steps.length,
+          label: `${lastTitle} ✓`,
+          completedCount: steps.length,
+        });
+      }
       window.setTimeout(() => {
         setCursor((prev) => ({ ...prev, visible: false, clicking: false }));
       }, 650);
@@ -1230,11 +1296,40 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       if (!opts?.fromLiveVoice) {
         setInput('');
       }
+
+      // Instant deterministic voice-switch command handler (Sinhala / Singlish / English)
+      const directVoiceIntent = detectVoiceSwitchIntent(text);
+      if (directVoiceIntent && text.length <= 120) {
+        handleSelectAiVoice(directVoiceIntent.voiceName);
+        const replyText = formatVoiceSwitchConfirmation(
+          directVoiceIntent.voiceName,
+          /[\u0D80-\u0DFF]/.test(text) ? 'si-LK' : opts?.liveLanguage || voiceLanguageRef.current
+        );
+        commitMessage({
+          id: `a_voice_${Date.now()}`,
+          role: 'assistant',
+          text: replyText,
+          createdAt: new Date().toISOString(),
+          viaLiveVoice: Boolean(opts?.fromLiveVoice),
+          modelLabel: `Voice · ${directVoiceIntent.voiceName}`,
+        });
+        if (!opts?.fromLiveVoice) {
+          void speakOptionalChatReply(replyText, directVoiceIntent.voiceName);
+        }
+        return { replyText };
+      }
+
       agentLoopAbortRef.current = false;
       setBusy(true);
       setAgentLoopStatus('Inspecting live screen…');
+      setAgentStepProgress({
+        current: 1,
+        total: 1,
+        label: 'Inspecting live screen…',
+        completedCount: 0,
+      });
 
-      const MAX_AGENT_ITERATIONS = 6;
+      const MAX_AGENT_ITERATIONS = 15;
       const validPickers: AiInlinePickerType[] = [
         'select_crm',
         'select_salutation',
@@ -1266,6 +1361,8 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           summary: string;
           results: unknown[];
         } | null = null;
+        const failedStepSignatureCounts = new Map<string, number>();
+        let stalledBlockerReason = '';
 
         let finalReplyText =
           'I updated your request. Let me know the next step you would like to take.';
@@ -1283,11 +1380,17 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           if (agentLoopAbortRef.current) break;
           iteration += 1;
 
-          setAgentLoopStatus(
+          const passLabel =
             iteration === 1
-              ? 'Thinking & planning next step…'
-              : `Re-observing screen (pass ${iteration}/${MAX_AGENT_ITERATIONS})…`
-          );
+              ? 'Planning autonomous workflow…'
+              : `Pass ${iteration} of ${MAX_AGENT_ITERATIONS} · Re-observing screen…`;
+          setAgentLoopStatus(passLabel);
+          setAgentStepProgress({
+            current: iteration,
+            total: Math.max(iteration, 2),
+            label: passLabel,
+            completedCount: Math.max(0, iteration - 1),
+          });
 
           const resp = await authFetch('/api/ai/chat', {
             method: 'POST',
@@ -1448,6 +1551,16 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
 
           let cursorSummary = '';
           if (normalizedActions.length > 0 && !agentLoopAbortRef.current) {
+            const firstLabel = normalizedActions[0]?.label || normalizedActions[0]?.type || 'Updating workspace';
+            setAgentLoopStatus(
+              `Step ${iteration} · ${firstLabel}${normalizedActions.length > 1 ? ` (+${normalizedActions.length - 1})` : ''}`
+            );
+            setAgentStepProgress({
+              current: iteration,
+              total: Math.max(iteration, normalizedActions.length),
+              label: firstLabel,
+              completedCount: Math.max(0, iteration - 1),
+            });
             const res = await runVirtualCursorSequence(normalizedActions);
             cursorSummary = res.appliedSummary;
           }
@@ -1456,6 +1569,25 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           if (controlUiSteps.length > 0 && !agentLoopAbortRef.current) {
             stepExecResult = await runUniversalControlSteps(controlUiSteps);
             lastControlExecResult = stepExecResult;
+          }
+
+          // Smart stall/loop detection: stop cleanly if the exact same failing step signature repeats twice
+          if (stepExecResult && !stepExecResult.ok && !stepExecResult.aborted) {
+            for (const r of stepExecResult.results) {
+              if (!r.ok) {
+                const sig = `${r.action}|${r.elementId || ''}|${(r.error || '').slice(0, 80)}`;
+                const nextCount = (failedStepSignatureCounts.get(sig) || 0) + 1;
+                failedStepSignatureCounts.set(sig, nextCount);
+                if (nextCount >= 2) {
+                  stalledBlockerReason = r.error || `${r.action} failed repeatedly`;
+                  break;
+                }
+              }
+            }
+          }
+
+          if (stalledBlockerReason) {
+            break;
           }
 
           const didAct = normalizedActions.length > 0 || controlUiSteps.length > 0;
@@ -1487,15 +1619,21 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           };
         }
 
-        // Strict honesty safeguard: never claim silent success if a DOM step failed or user stopped
+        // Strict honesty safeguard: never claim silent success if a DOM step failed, stalled, or user stopped
         if (agentLoopAbortRef.current) {
           finalReplyText = 'Stopped at your request before completing further UI steps.';
+        } else if (stalledBlockerReason) {
+          finalReplyText = `${finalReplyText}\n\nPaused automatically to avoid repeating a blocked step (${stalledBlockerReason}).`;
         } else if (lastControlExecResult && !lastControlExecResult.ok) {
           const failedNotes = lastControlExecResult.results
             .filter((r) => !r.ok)
             .map((r) => r.error || `${r.action} failed`)
             .join('; ');
-          if (failedNotes && !finalReplyText.toLowerCase().includes('could not') && !finalReplyText.toLowerCase().includes('failed')) {
+          if (
+            failedNotes &&
+            !finalReplyText.toLowerCase().includes('could not') &&
+            !finalReplyText.toLowerCase().includes('failed')
+          ) {
             finalReplyText = `${finalReplyText}\n\nNote: One or more screen steps could not be verified (${failedNotes}).`;
           }
         }
@@ -1545,6 +1683,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       } finally {
         setBusy(false);
         setAgentLoopStatus('');
+        setAgentStepProgress(null);
       }
     },
     [
@@ -1554,6 +1693,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       busy,
       commitMessage,
       customers,
+      handleSelectAiVoice,
       highThinking,
       input,
       presets,
@@ -1857,9 +1997,232 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Top-Anchored Floating Apple Clear Liquid Glass AI Assistant Drawer */}
+      {/* Persistent Mounted Gemini 4 Live Voice Stage — morphs cleanly between Top-Center Dynamic Island Orb & Full Stage without ever dropping audio! */}
+      <LiveVoiceStage
+        open={liveOpen}
+        mode="workspace"
+        presentation={livePresentation}
+        title="Wings AI Live"
+        subtitle="Gemini 4 Live · Virtual Cursor Control"
+        language={voiceLanguage}
+        onChangeLanguage={setVoiceLanguage}
+        voiceName={aiVoiceName}
+        onChangeVoice={handleSelectAiVoice}
+        drawerExpanded={open && !drawerCollapsedForLive}
+        onToggleDrawer={() => {
+          setLivePresentation('dynamic-island');
+          setDrawerCollapsedForLive((prev) => !prev);
+        }}
+        onTogglePresentation={() => {
+          setLivePresentation((prev) =>
+            prev === 'dynamic-island' ? 'panel' : 'dynamic-island'
+          );
+          setDrawerCollapsedForLive(true);
+        }}
+        agentBusy={busy}
+        agentProgressLabel={
+          agentStepProgress
+            ? `Step ${agentStepProgress.current} of ${agentStepProgress.total} · ${agentStepProgress.label}`
+            : agentLoopStatus
+        }
+        onStopAgent={handleStopAgent}
+        fetchLiveToken={async (lang, requestedVoice, recentContextSummary) => {
+          const byokHeaders = resolveActiveCustomAiHeaders(selectedModelId, customAiKeys);
+          const liveScreen = captureLiveScreenSnapshot({
+            hoveredElement: lastHoveredElRef.current,
+          });
+          const resp = await authFetch('/api/ai/live-token', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(byokHeaders['x-byok-provider'] === 'gemini' ? byokHeaders : {}),
+            },
+            body: JSON.stringify({
+              language: lang,
+              voiceName: requestedVoice || aiVoiceNameRef.current,
+              recentContextSummary,
+              activeTab,
+              activeDocumentContext: buildActiveDocumentContext(),
+              liveScreenSnapshot: liveScreen.text,
+              userPointingAt: userPointingAtRef.current,
+              savedQuotations: quotations.slice(0, 15).map((q) => ({
+                id: q.id,
+                quoteNumber: q.quoteNumber,
+                documentMode: q.payload.documentMode || 'quotation',
+                customerName: q.payload.customerName,
+                total: q.grandTotal,
+              })),
+              customers: customers.slice(0, 25).map((c) => ({
+                id: c.id,
+                businessName: c.businessName,
+                contactPerson: c.contactPerson,
+                email: c.email,
+                phone: c.phone,
+                address: c.address,
+              })),
+              items: activeItems.slice(0, 30).map((i) => ({
+                id: i.id,
+                name: i.name,
+                sku: i.sku,
+                category: i.category,
+                unitPrice: i.unitPrice,
+                unit: i.unit,
+              })),
+              presets: presets.slice(0, 15).map((p) => ({
+                id: p.id,
+                name: p.name,
+                category: p.category,
+              })),
+            }),
+          });
+          return await readJsonResponse<{
+            ephemeralToken: string;
+            liveTicket?: string;
+            wsPath?: string;
+            model: string;
+            apiVersion: string;
+          }>(resp, 'Unable to initialize Gemini 4 Live token');
+        }}
+        onLiveToolCall={async (call) => {
+          if (call.name === 'set_ai_voice') {
+            const resolved = resolveRequestedAiVoice({
+              voiceName: call.voiceName,
+              gender: call.voiceGender,
+            });
+            if (resolved) {
+              handleSelectAiVoice(resolved);
+              return {
+                ok: true,
+                appliedSummary: formatVoiceSwitchConfirmation(resolved, voiceLanguageRef.current),
+              };
+            }
+            return {
+              ok: false,
+              appliedSummary: 'Requested AI voice was not recognized.',
+            };
+          }
+
+          if (call.name === 'control_ui') {
+            agentLoopAbortRef.current = false;
+            const steps = Array.isArray(call.steps) ? call.steps : [];
+            if (steps.length === 0) {
+              const snap = captureLiveScreenSnapshot({
+                hoveredElement: lastHoveredElRef.current,
+              });
+              return {
+                ok: true,
+                appliedSummary: `Inspected screen (${snap.elementCount} controls visible).`,
+                updatedScreen: snap.text.slice(0, 8000),
+              };
+            }
+            setBusy(true);
+            try {
+              const execRes = await runUniversalControlSteps(steps);
+              return {
+                ok: execRes.ok,
+                appliedSummary: execRes.summary,
+                results: execRes.results,
+                updatedScreen: execRes.updatedScreen.text.slice(0, 8000),
+              };
+            } finally {
+              setBusy(false);
+              setAgentLoopStatus('');
+              setAgentStepProgress(null);
+            }
+          }
+
+          if (!call.actions || call.actions.length === 0) {
+            const snap = captureLiveScreenSnapshot({
+              hoveredElement: lastHoveredElRef.current,
+            });
+            return {
+              ok: true,
+              appliedSummary: 'No workspace actions requested.',
+              updatedScreen: snap.text.slice(0, 6000),
+            };
+          }
+          setBusy(true);
+          try {
+            const { appliedSummary } = await runVirtualCursorSequence(call.actions);
+            const noteAction = call.actions.find((a) => a.noteDraft?.body);
+            if (noteAction?.noteDraft) {
+              setLatestLiveNoteDraft(noteAction.noteDraft);
+            }
+            const postSnap = captureLiveScreenSnapshot({
+              hoveredElement: lastHoveredElRef.current,
+            });
+            return {
+              ok: true,
+              appliedSummary,
+              updatedScreen: postSnap.text.slice(0, 6000),
+            };
+          } finally {
+            setBusy(false);
+            setAgentLoopStatus('');
+            setAgentStepProgress(null);
+          }
+        }}
+        onLiveSearchResult={(result) => {
+          const safeCites = (result.citations || []).filter(
+            (c) => c && typeof c.url === 'string' && isSafeExternalUrl(c.url)
+          );
+          commitMessage({
+            id: `a_live_search_${Date.now()}`,
+            role: 'assistant',
+            text: result.answer || `Web search results for "${result.query}"`,
+            createdAt: new Date().toISOString(),
+            viaLiveVoice: true,
+            citations: safeCites.length > 0 ? safeCites : undefined,
+            providerUsed: 'wings-default',
+            modelUsed: 'gemini-4-hydrogen',
+            modelLabel: 'Google Search · Gemini 4',
+          });
+        }}
+        onLiveTurnComplete={({ userText, assistantText }) => {
+          const nowIso = new Date().toISOString();
+          if (userText) {
+            commitMessage({
+              id: `u_live_${Date.now()}`,
+              role: 'user',
+              text: userText,
+              createdAt: nowIso,
+              viaLiveVoice: true,
+            });
+            // Safeguard: if the user asked to switch voice in Sinhala/Singlish/English and the model didn't emit set_ai_voice, honor it seamlessly
+            const voiceIntent = detectVoiceSwitchIntent(userText);
+            if (voiceIntent && voiceIntent.voiceName !== aiVoiceNameRef.current) {
+              handleSelectAiVoice(voiceIntent.voiceName);
+            }
+          }
+          if (assistantText) {
+            commitMessage({
+              id: `a_live_${Date.now() + 1}`,
+              role: 'assistant',
+              text: assistantText,
+              createdAt: new Date().toISOString(),
+              viaLiveVoice: true,
+              providerUsed: 'wings-default',
+              modelUsed: 'gemini-4-live',
+              modelLabel: 'Gemini 4 Live',
+            });
+          }
+        }}
+        onSubmitTranscript={(spoken, lang) =>
+          sendMessage(spoken, { fromLiveVoice: true, liveLanguage: lang })
+        }
+        onEnd={() => {
+          setLiveOpen(false);
+          setDrawerCollapsedForLive(false);
+          setLivePresentation('dynamic-island');
+        }}
+        floatingCard={liveFloatingCard}
+        useServerTts
+        useServerTranscribeFallback
+      />
+
+      {/* Top-Anchored Floating Apple Clear Liquid Glass AI Assistant Drawer (auto-collapses cleanly when Live Voice activates!) */}
       <AnimatePresence>
-        {open && (
+        {open && !(liveOpen && (drawerCollapsedForLive || livePresentation === 'panel')) && (
           <motion.aside
             data-ai-overlay-root="true"
             data-testid="ai-cursor-drawer"
@@ -1871,164 +2234,6 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
             style={{ position: 'fixed' }}
             className="fixed top-[72px] right-4 left-4 sm:left-auto z-[70] sm:w-[448px] h-[min(640px,calc(100vh-100px))] liquid-glass-strong rounded-[28px] flex flex-col overflow-hidden"
           >
-            {/* Full-Panel Real Gemini 4 Live API Voice Stage */}
-            <LiveVoiceStage
-              open={liveOpen}
-              mode="workspace"
-              title="Wings AI Live"
-              subtitle="Gemini 4 Live · Virtual Cursor Control"
-              language={voiceLanguage}
-              onChangeLanguage={setVoiceLanguage}
-              fetchLiveToken={async (lang) => {
-                const byokHeaders = resolveActiveCustomAiHeaders(selectedModelId, customAiKeys);
-                const liveScreen = captureLiveScreenSnapshot({
-                  hoveredElement: lastHoveredElRef.current,
-                });
-                const resp = await authFetch('/api/ai/live-token', {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    ...(byokHeaders['x-byok-provider'] === 'gemini' ? byokHeaders : {}),
-                  },
-                  body: JSON.stringify({
-                    language: lang,
-                    activeTab,
-                    activeDocumentContext: buildActiveDocumentContext(),
-                    liveScreenSnapshot: liveScreen.text,
-                    userPointingAt: userPointingAtRef.current,
-                    savedQuotations: quotations.slice(0, 15).map((q) => ({
-                      id: q.id,
-                      quoteNumber: q.quoteNumber,
-                      documentMode: q.payload.documentMode || 'quotation',
-                      customerName: q.payload.customerName,
-                      total: q.grandTotal,
-                    })),
-                    customers: customers.slice(0, 25).map((c) => ({
-                      id: c.id,
-                      businessName: c.businessName,
-                      contactPerson: c.contactPerson,
-                      email: c.email,
-                      phone: c.phone,
-                      address: c.address,
-                    })),
-                    items: activeItems.slice(0, 30).map((i) => ({
-                      id: i.id,
-                      name: i.name,
-                      sku: i.sku,
-                      category: i.category,
-                      unitPrice: i.unitPrice,
-                      unit: i.unit,
-                    })),
-                    presets: presets.slice(0, 15).map((p) => ({
-                      id: p.id,
-                      name: p.name,
-                      category: p.category,
-                    })),
-                  }),
-                });
-                return await readJsonResponse<{
-                  ephemeralToken: string;
-                  liveTicket?: string;
-                  wsPath?: string;
-                  model: string;
-                  apiVersion: string;
-                }>(resp, 'Unable to initialize Gemini 4 Live token');
-              }}
-              onLiveToolCall={async (call) => {
-                if (call.name === 'control_ui') {
-                  agentLoopAbortRef.current = false;
-                  const steps = Array.isArray(call.steps) ? call.steps : [];
-                  if (steps.length === 0) {
-                    const snap = captureLiveScreenSnapshot({
-                      hoveredElement: lastHoveredElRef.current,
-                    });
-                    return {
-                      ok: true,
-                      appliedSummary: `Inspected screen (${snap.elementCount} controls visible).`,
-                      updatedScreen: snap.text.slice(0, 8000),
-                    };
-                  }
-                  const execRes = await runUniversalControlSteps(steps);
-                  return {
-                    ok: execRes.ok,
-                    appliedSummary: execRes.summary,
-                    results: execRes.results,
-                    updatedScreen: execRes.updatedScreen.text.slice(0, 8000),
-                  };
-                }
-
-                if (!call.actions || call.actions.length === 0) {
-                  const snap = captureLiveScreenSnapshot({
-                    hoveredElement: lastHoveredElRef.current,
-                  });
-                  return {
-                    ok: true,
-                    appliedSummary: 'No workspace actions requested.',
-                    updatedScreen: snap.text.slice(0, 6000),
-                  };
-                }
-                const { appliedSummary } = await runVirtualCursorSequence(call.actions);
-                const noteAction = call.actions.find((a) => a.noteDraft?.body);
-                if (noteAction?.noteDraft) {
-                  setLatestLiveNoteDraft(noteAction.noteDraft);
-                }
-                const postSnap = captureLiveScreenSnapshot({
-                  hoveredElement: lastHoveredElRef.current,
-                });
-                return {
-                  ok: true,
-                  appliedSummary,
-                  updatedScreen: postSnap.text.slice(0, 6000),
-                };
-              }}
-              onLiveSearchResult={(result) => {
-                const safeCites = (result.citations || []).filter(
-                  (c) => c && typeof c.url === 'string' && isSafeExternalUrl(c.url)
-                );
-                commitMessage({
-                  id: `a_live_search_${Date.now()}`,
-                  role: 'assistant',
-                  text: result.answer || `Web search results for "${result.query}"`,
-                  createdAt: new Date().toISOString(),
-                  viaLiveVoice: true,
-                  citations: safeCites.length > 0 ? safeCites : undefined,
-                  providerUsed: 'wings-default',
-                  modelUsed: 'gemini-4-hydrogen',
-                  modelLabel: 'Google Search · Gemini 4',
-                });
-              }}
-              onLiveTurnComplete={({ userText, assistantText }) => {
-                const nowIso = new Date().toISOString();
-                if (userText) {
-                  commitMessage({
-                    id: `u_live_${Date.now()}`,
-                    role: 'user',
-                    text: userText,
-                    createdAt: nowIso,
-                    viaLiveVoice: true,
-                  });
-                }
-                if (assistantText) {
-                  commitMessage({
-                    id: `a_live_${Date.now() + 1}`,
-                    role: 'assistant',
-                    text: assistantText,
-                    createdAt: new Date().toISOString(),
-                    viaLiveVoice: true,
-                    providerUsed: 'wings-default',
-                    modelUsed: 'gemini-4-live',
-                    modelLabel: 'Gemini 4 Live',
-                  });
-                }
-              }}
-              onSubmitTranscript={(spoken, lang) =>
-                sendMessage(spoken, { fromLiveVoice: true, liveLanguage: lang })
-              }
-              onEnd={() => setLiveOpen(false)}
-              floatingCard={liveFloatingCard}
-              useServerTts
-              useServerTranscribeFallback
-            />
 
             {/* Slide-Over Persistent Multi-Thread Chat History Drawer */}
             <AnimatePresence>
@@ -2153,17 +2358,25 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                     setLatestLiveNoteDraft(null);
                     setLatestLiveActions([]);
                     setLiveOpen(true);
+                    setLivePresentation('dynamic-island');
+                    setDrawerCollapsedForLive(true);
                   }}
-                  title="Open Gemini-Live Hands-Free Voice"
+                  title="Launch iOS 27 Top-Center Dynamic Island Live Voice"
                   className="h-8 px-3 rounded-full text-[11.5px] font-semibold inline-flex items-center gap-1.5 bg-sky-600 text-white hover:bg-sky-700 shadow-xs transition-colors cursor-pointer"
                 >
                   <Radio className="w-3.5 h-3.5" />
-                  <span>Live</span>
+                  <span>{liveOpen ? 'Orb' : 'Live'}</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={() => {
+                    if (liveOpen) {
+                      setDrawerCollapsedForLive(true);
+                    } else {
+                      onClose();
+                    }
+                  }}
                   aria-label="Close AI Assistant"
                   className="liquid-btn-ghost h-8 w-8 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
@@ -2172,17 +2385,20 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
               </div>
             </div>
 
-            {/* Compact Controls Row: BYOK Model Selector + Think + Auto-Speak + Quick Guide (?) */}
-            <div className="px-4 py-2 border-b border-slate-900/8 dark:border-sky-200/12 flex items-center justify-between gap-2 shrink-0 relative bg-white/50 dark:bg-slate-900/40">
-              <div className="relative min-w-0 flex-1">
+            {/* Compact Controls Row: BYOK Model Selector + AI Voice Selector + Web/ERP + Think + Auto-Speak + Quick Guide (?) */}
+            <div className="px-4 py-2 border-b border-slate-900/8 dark:border-sky-200/12 flex items-center justify-between gap-1.5 shrink-0 relative bg-white/50 dark:bg-slate-900/40">
+              <div className="relative min-w-0 flex-1 flex items-center gap-1.5">
                 <button
                   type="button"
                   data-testid="ai-model-selector-pill"
-                  onClick={() => setModelMenuOpen((v) => !v)}
-                  className="inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-full bg-white/90 dark:bg-slate-800/85 border border-slate-900/12 dark:border-sky-200/20 text-[11px] font-semibold text-slate-800 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  onClick={() => {
+                    setVoiceMenuOpen(false);
+                    setModelMenuOpen((v) => !v);
+                  }}
+                  className="inline-flex items-center gap-1.5 max-w-[155px] px-2.5 py-1 rounded-full bg-white/90 dark:bg-slate-800/85 border border-slate-900/12 dark:border-sky-200/20 text-[11px] font-semibold text-slate-800 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
                 >
                   <Cpu className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                  <span className="truncate">{activeModelOption?.label || 'Wings Gemini (Default)'}</span>
+                  <span className="truncate">{activeModelOption?.label || 'Wings Gemini'}</span>
                   <ChevronDown
                     className={`w-3 h-3 text-slate-500 shrink-0 transition-transform duration-200 ${
                       modelMenuOpen ? 'rotate-180' : ''
@@ -2236,6 +2452,98 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                     </motion.div>
                   )}
                 </AnimatePresence>
+
+                {/* Compact AI Voice Selector Dropdown (Male / Female · 6 Gemini Voices) */}
+                <div className="relative shrink-0">
+                  <button
+                    type="button"
+                    data-testid="ai-voice-selector-pill"
+                    onClick={() => {
+                      setModelMenuOpen(false);
+                      setVoiceMenuOpen((v) => !v);
+                    }}
+                    title={`AI Voice: ${aiVoiceName} (${getAiVoiceOption(aiVoiceName).gender})`}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-white/90 dark:bg-slate-800/85 border border-slate-900/12 dark:border-sky-200/20 text-[10.5px] font-semibold text-slate-800 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    <AudioLines className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span>{aiVoiceName}</span>
+                    <ChevronDown
+                      className={`w-2.5 h-2.5 text-slate-500 transition-transform duration-200 ${
+                        voiceMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  <AnimatePresence>
+                    {voiceMenuOpen && (
+                      <motion.div
+                        key="ai-voice-selector-menu"
+                        variants={LIQUID_DROPDOWN_VARIANTS}
+                        initial="hidden"
+                        animate="visible"
+                        exit="exit"
+                        data-testid="ai-voice-selector-menu"
+                        className="liquid-glass-strong absolute left-0 top-full mt-1.5 w-56 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-900/12 dark:border-sky-200/20 shadow-xl p-2 z-30 space-y-1.5 origin-top-left"
+                      >
+                        <div className="flex items-center gap-1 pb-1 border-b border-slate-200/70 dark:border-slate-800">
+                          <button
+                            type="button"
+                            onClick={() => handleSelectAiVoice(DEFAULT_FEMALE_VOICE)}
+                            className={`flex-1 py-1 rounded-full text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                              getAiVoiceOption(aiVoiceName).gender === 'female'
+                                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            Female
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectAiVoice(DEFAULT_MALE_VOICE)}
+                            className={`flex-1 py-1 rounded-full text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                              getAiVoiceOption(aiVoiceName).gender === 'male'
+                                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            Male
+                          </button>
+                        </div>
+
+                        {(['female', 'male'] as const).map((group) => (
+                          <div key={group} className="space-y-0.5">
+                            <p className="px-2 pt-0.5 text-[9.5px] font-bold uppercase tracking-wider text-slate-400">
+                              {group === 'female' ? 'Female Voices' : 'Male Voices'}
+                            </p>
+                            {AI_VOICE_OPTIONS.filter((v) => v.gender === group).map((opt) => {
+                              const selected = opt.name === aiVoiceName;
+                              return (
+                                <button
+                                  key={opt.name}
+                                  type="button"
+                                  onClick={() => handleSelectAiVoice(opt.name)}
+                                  className={`w-full text-left px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[11px] transition-colors cursor-pointer ${
+                                    selected
+                                      ? 'bg-sky-600/12 dark:bg-sky-400/15 text-sky-900 dark:text-sky-100 font-semibold'
+                                      : 'hover:bg-slate-100/90 dark:hover:bg-slate-800/80 text-slate-700 dark:text-slate-200'
+                                  }`}
+                                >
+                                  <span className="truncate">
+                                    {opt.label}{' '}
+                                    <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                      · {opt.description}
+                                    </span>
+                                  </span>
+                                  {selected && <Check className="w-3.5 h-3.5 text-sky-600 shrink-0" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
               </div>
 
               <div className="flex items-center gap-1 shrink-0">
@@ -3250,23 +3558,33 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
               })}
 
               {busy && (
-                <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                <motion.div
+                  data-testid="ai-multistep-progress-pill"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={LIQUID_MODAL_SPRING}
+                  className="rounded-2xl px-3 py-2 bg-white/82 dark:bg-slate-900/82 backdrop-blur-md border border-slate-900/10 dark:border-white/15 shadow-xs flex items-center justify-between gap-2 text-xs text-slate-700 dark:text-slate-200"
+                >
                   <div className="flex items-center gap-2 min-w-0">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600 shrink-0" />
-                    <span className="truncate">
-                      {agentLoopStatus || 'Thinking & planning next step…'}
-                    </span>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600 dark:text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold text-slate-900 dark:text-white truncate">
+                        {agentStepProgress
+                          ? `Step ${agentStepProgress.current} of ${agentStepProgress.total} · ${agentStepProgress.label}`
+                          : agentLoopStatus || 'Thinking & planning next step…'}
+                      </p>
+                    </div>
                   </div>
                   <button
                     type="button"
                     data-testid="ai-stop-agent-btn"
                     onClick={handleStopAgent}
-                    className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-white/90 dark:bg-slate-800/90 text-rose-700 dark:text-rose-300 border border-rose-500/30 hover:bg-rose-50 dark:hover:bg-rose-950/50 inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                    className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-white/95 dark:bg-slate-800/95 text-rose-700 dark:text-rose-300 border border-rose-500/30 hover:bg-rose-50 dark:hover:bg-rose-950/50 inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
                   >
                     <Square className="w-2.5 h-2.5 fill-current" />
                     <span>Stop</span>
                   </button>
-                </div>
+                </motion.div>
               )}
               <div ref={feedEndRef} />
             </div>
