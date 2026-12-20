@@ -7,16 +7,21 @@
  */
 
 import type {
+  A4SectionId,
   CatalogItem,
+  CatalogItemPayload,
+  CrmClientPayload,
   CursorAction,
   Customer,
   DocumentMode,
   PresetLayoutConfig,
   Quotation,
   QuotationLineItem,
+  ReorderSectionPayload,
   TemplatePreset,
 } from '../types.ts';
 import { calculateQuotationTotals } from './calculations.ts';
+import { DEFAULT_A4_SECTION_ORDER, normalizeSectionOrder } from './layoutEngine.ts';
 
 export interface CursorActionReducerContext {
   customers: Customer[];
@@ -723,6 +728,48 @@ export function applyCursorActionToQuotation(
       };
     }
 
+    case 'reorder_a4_section': {
+      const move = action.sectionMove || action.reorderSection;
+      if (!move?.sourceSection) {
+        return {
+          nextQuotation: prev,
+          changed: false,
+          summary: 'No source A4 section specified for reordering',
+        };
+      }
+      const reordered = reorderA4SectionOrder(prev.payload.presetOverrides?.sectionOrder, move);
+      if (!reordered.changed) {
+        return {
+          nextQuotation: prev,
+          changed: false,
+          summary: reordered.summary,
+        };
+      }
+      const next: Quotation = {
+        ...prev,
+        updatedAt: nowIso,
+        payload: {
+          ...prev.payload,
+          presetOverrides: {
+            ...(prev.payload.presetOverrides || {}),
+            sectionOrder: reordered.nextOrder,
+          },
+          auditLog: appendAudit(
+            prev.payload.auditLog,
+            nowIso,
+            actor,
+            'A4 Sections Reordered',
+            reordered.summary
+          ),
+        },
+      };
+      return {
+        nextQuotation: next,
+        changed: true,
+        summary: reordered.summary,
+      };
+    }
+
     default:
       return {
         nextQuotation: prev,
@@ -730,4 +777,163 @@ export function applyCursorActionToQuotation(
         summary: `Handled ${action.type}`,
       };
   }
+}
+
+const SECTION_ALIAS_MAP: Record<string, A4SectionId> = {
+  header: 'header',
+  'company header': 'header',
+  'company header & quote meta': 'header',
+  'quote meta': 'header',
+  letterhead: 'header',
+  client: 'client',
+  recipient: 'client',
+  'client details': 'client',
+  'client & recipient details': 'client',
+  'recipient details': 'client',
+  specs: 'specs',
+  'commercial specs': 'specs',
+  'reference & specs': 'specs',
+  items: 'items',
+  'line items': 'items',
+  'items table': 'items',
+  products: 'items',
+  totals: 'totals',
+  'financial summary': 'totals',
+  summary: 'totals',
+  bank: 'bank',
+  'bank details': 'bank',
+  'payment & bank': 'bank',
+  signature: 'signature',
+  'signature block': 'signature',
+  'authorized signature': 'signature',
+  footer: 'footer',
+  'footer & qr': 'footer',
+  disclaimer: 'footer',
+};
+
+export function resolveA4SectionId(raw?: string): A4SectionId | null {
+  const clean = String(raw || '')
+    .trim()
+    .toLowerCase();
+  if (!clean) return null;
+  if (SECTION_ALIAS_MAP[clean]) return SECTION_ALIAS_MAP[clean];
+  for (const [alias, id] of Object.entries(SECTION_ALIAS_MAP)) {
+    if (clean.includes(alias)) return id;
+  }
+  return null;
+}
+
+export function reorderA4SectionOrder(
+  currentOrder: A4SectionId[] | undefined,
+  move: ReorderSectionPayload
+): { nextOrder: A4SectionId[]; changed: boolean; summary: string } {
+  const base = normalizeSectionOrder(currentOrder, DEFAULT_A4_SECTION_ORDER);
+  const sourceId = resolveA4SectionId(move.sourceSection);
+  if (!sourceId) {
+    return {
+      nextOrder: base,
+      changed: false,
+      summary: `Unrecognized A4 section "${move.sourceSection}"`,
+    };
+  }
+
+  const withoutSource = base.filter((id) => id !== sourceId);
+  const pos = move.position || (move.targetSection ? 'after' : 'top');
+  let nextOrder: A4SectionId[];
+
+  if (pos === 'top') {
+    nextOrder = [sourceId, ...withoutSource];
+  } else if (pos === 'bottom') {
+    nextOrder = [...withoutSource, sourceId];
+  } else {
+    const targetId = resolveA4SectionId(move.targetSection);
+    if (!targetId || targetId === sourceId) {
+      return {
+        nextOrder: base,
+        changed: false,
+        summary: `Invalid target A4 section "${move.targetSection || ''}"`,
+      };
+    }
+    const targetIdx = withoutSource.indexOf(targetId);
+    if (targetIdx < 0) {
+      return { nextOrder: base, changed: false, summary: 'Target section not found' };
+    }
+    const insertIdx = pos === 'before' ? targetIdx : targetIdx + 1;
+    nextOrder = [
+      ...withoutSource.slice(0, insertIdx),
+      sourceId,
+      ...withoutSource.slice(insertIdx),
+    ];
+  }
+
+  const changed = nextOrder.some((id, idx) => id !== base[idx]);
+  return {
+    nextOrder,
+    changed,
+    summary:
+      pos === 'top'
+        ? `Moved "${sourceId}" section to the top`
+        : pos === 'bottom'
+          ? `Moved "${sourceId}" section to the bottom`
+          : `Moved "${sourceId}" section ${pos} "${resolveA4SectionId(move.targetSection) || move.targetSection}"`,
+  };
+}
+
+/**
+ * Normalizes a CRM client creation/update payload so Physical Address ALWAYS maps cleanly to Customer.address.
+ */
+export function buildCrmCustomerInput(
+  payload: CrmClientPayload,
+  existing?: Customer
+): Omit<Customer, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> {
+  return {
+    businessName: (payload.businessName || existing?.businessName || '').trim(),
+    contactPerson:
+      payload.contactPerson !== undefined
+        ? payload.contactPerson.trim()
+        : existing?.contactPerson || '',
+    email: payload.email !== undefined ? payload.email.trim() : existing?.email || '',
+    phone: payload.phone !== undefined ? payload.phone.trim() : existing?.phone || '',
+    address: payload.address !== undefined ? payload.address.trim() : existing?.address || '',
+    taxNumber:
+      payload.taxNumber !== undefined ? payload.taxNumber.trim() : existing?.taxNumber || '',
+    notes: payload.notes !== undefined ? payload.notes.trim() : existing?.notes || '',
+  };
+}
+
+/**
+ * Normalizes a Catalog item creation/update payload with safe numeric bounds and sensible industrial defaults.
+ */
+export function buildCatalogItemInput(
+  payload: CatalogItemPayload,
+  existing?: CatalogItem
+): Omit<CatalogItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> {
+  const cleanName = (payload.name || existing?.name || '').trim();
+  const autoSku = `WINGS-${cleanName.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'PROD'}-${Math.floor(100 + Math.random() * 900)}`;
+  return {
+    name: cleanName,
+    sku: (payload.sku !== undefined ? payload.sku.trim() : existing?.sku) || autoSku,
+    category:
+      (payload.category !== undefined ? payload.category.trim() : existing?.category) ||
+      'Industrial Gloves',
+    unitPrice:
+      typeof payload.unitPrice === 'number' && Number.isFinite(payload.unitPrice) && payload.unitPrice >= 0
+        ? payload.unitPrice
+        : existing?.unitPrice ?? 0,
+    unit: (payload.unit !== undefined ? payload.unit.trim() : existing?.unit) || 'Pair',
+    weight: payload.weight !== undefined ? payload.weight.trim() : existing?.weight || '',
+    material: payload.material !== undefined ? payload.material.trim() : existing?.material || '',
+    stockLevel:
+      typeof payload.stockLevel === 'number' && Number.isFinite(payload.stockLevel)
+        ? Math.max(0, Math.round(payload.stockLevel))
+        : existing?.stockLevel ?? 0,
+    reorderPoint:
+      typeof payload.reorderPoint === 'number' && Number.isFinite(payload.reorderPoint)
+        ? Math.max(0, Math.round(payload.reorderPoint))
+        : existing?.reorderPoint ?? 50,
+    description:
+      payload.description !== undefined ? payload.description.trim() : existing?.description || '',
+    imageDataUrl: existing?.imageDataUrl || '',
+    deleted: existing?.deleted ?? false,
+  };
 }

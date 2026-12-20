@@ -297,6 +297,8 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
       formatLabel: 'Bulk A4 PDF',
       resolutionLabel: '2× HD',
       documentName: bundleLabel,
+      currentPage: 1,
+      totalPages: Math.max(1, selectedQuotes.length),
     });
     try {
       await new Promise((r) => setTimeout(r, 350));
@@ -305,7 +307,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
       ) as HTMLElement[];
       if (nodes.length > 0) {
         await exportBulkQuotationsPdf(nodes, `${activeMeta.bulkPrefix}_${nodes.length}`, {
-          onProgress: (percent, stage) => {
+          onProgress: (percent, stage, meta) => {
             setExportProgress({
               visible: true,
               percent,
@@ -313,6 +315,8 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
               formatLabel: 'Bulk A4 PDF',
               resolutionLabel: '2× HD',
               documentName: bundleLabel,
+              currentPage: meta?.currentPage ?? 1,
+              totalPages: meta?.totalPages ?? Math.max(1, nodes.length),
             });
           },
         });
@@ -563,7 +567,7 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
               </div>
 
               {/* Spring-Elevated Liquid Glass Quote Cards */}
-              <div className="space-y-3">
+              <div data-ai-target="saved-quotes-list" className="space-y-3">
                 {filtered.map((q) => {
                   const isChecked = selectedIds.includes(q.id);
                   const rowMode = resolveDocumentMode(q.payload.documentMode, undefined, q);
@@ -597,6 +601,8 @@ export const SavedQuotationsView: React.FC<SavedQuotationsViewProps> = ({
                       key={q.id}
                       data-testid={`saved-doc-row-${q.quoteNumber}`}
                       data-quote-card="true"
+                      data-quote-id={q.id}
+                      data-quote-label={`${q.quoteNumber} — ${q.payload.customerName || 'Client'}`}
                       initial={false}
                       whileHover={prefersReducedMotion ? undefined : LIQUID_CARD_HOVER_ELEVATION}
                       whileTap={prefersReducedMotion ? undefined : { y: -1, scale: 0.996 }}

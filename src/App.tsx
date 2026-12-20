@@ -41,8 +41,14 @@ import {
 import {
   calculateQuotationTotals,
   createSafeId,
+  formatMoney,
 } from './utils/calculations';
-import { applyCursorActionToQuotation } from './utils/cursorActionReducer';
+import {
+  applyCursorActionToQuotation,
+  buildCatalogItemInput,
+  buildCrmCustomerInput,
+} from './utils/cursorActionReducer';
+import { authFetch } from './utils/safeFetchJson';
 import {
   advanceNumberGeneratorCounter,
   buildMergedPresetConfig,
@@ -122,6 +128,7 @@ import {
 } from './services/dataManager';
 import {
   applyClientApprovalToQuotation,
+  buildWhatsAppQuoteShareUrl,
   convertQuotationToDocument,
   resolveDocumentSubtypeLabel,
   type DocumentConversionTarget,
@@ -164,6 +171,7 @@ import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { LiquidGlassFilters } from './components/LiquidGlassFilters';
 import { LiquidGlassCaret } from './components/LiquidGlassCaret';
 import {
+  buildPublicShareUrl,
   probePublicShareOriginStatus,
   resolveAppRouteLock,
   resolveDocumentMode,
@@ -2799,8 +2807,52 @@ function WingsAppContent() {
         return summaryText;
       };
 
+      const triggerSafeLinkNavigation = (href: string, newTab: boolean) => {
+        if (typeof document === 'undefined') return;
+        const a = document.createElement('a');
+        a.href = href;
+        if (newTab) {
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+        }
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        window.setTimeout(() => a.remove(), 120);
+      };
+
+      const findSavedQuote = (ref?: string): Quotation | undefined => {
+        const clean = (ref || '').trim().toLowerCase();
+        if (!clean) return undefined;
+        return quotations.find(
+          (q) =>
+            q.id.toLowerCase() === clean ||
+            q.quoteNumber.toLowerCase() === clean ||
+            q.quoteNumber.toLowerCase().includes(clean) ||
+            (q.payload.customerName || '').toLowerCase().includes(clean)
+        );
+      };
+
+      const resolvePresetForQuote = (q: Quotation): TemplatePreset =>
+        presets.find((p) => p.id === q.presetId) || presets[0];
+
+      const ensureLiveShareUrl = async (q: Quotation): Promise<string> => {
+        const mode = resolveDocumentMode(q.payload.documentMode, undefined, q);
+        if (q.publicShareId && typeof window !== 'undefined') {
+          return buildPublicShareUrl(window.location.origin, q.publicShareId, mode);
+        }
+        const preset = resolvePresetForQuote(q);
+        const pub = await handlePublishPublicQr(q, preset);
+        if (pub.shareId && typeof window !== 'undefined') {
+          return buildPublicShareUrl(window.location.origin, pub.shareId, mode);
+        }
+        return '';
+      };
+
       switch (action.type) {
         case 'navigate': {
+          const rawTarget = (action.targetId || '').trim().toLowerCase();
+          const normalizedTarget = rawTarget === 'quotes' ? 'quotations' : rawTarget;
           const validTabs: NavTab[] = [
             'builder',
             'quotations',
@@ -2812,9 +2864,9 @@ function WingsAppContent() {
             'studio3d',
             'settings',
           ];
-          if (action.targetId && validTabs.includes(action.targetId as NavTab)) {
-            setActiveTab(action.targetId as NavTab);
-            return `Navigated to ${action.targetId}`;
+          if (normalizedTarget && validTabs.includes(normalizedTarget as NavTab)) {
+            setActiveTab(normalizedTarget as NavTab);
+            return `Navigated to ${normalizedTarget}`;
           }
           return 'Navigation skipped';
         }
@@ -2856,6 +2908,52 @@ function WingsAppContent() {
           notify(summary);
           return summary;
         }
+        case 'create_crm_client':
+        case 'update_crm_client': {
+          const crmPayload = action.crmClientData || action.crmData || {};
+          const existingCust =
+            action.type === 'update_crm_client'
+              ? customers.find(
+                  (c) =>
+                    c.id === (crmPayload.id || action.targetId) ||
+                    (crmPayload.businessName &&
+                      c.businessName.toLowerCase() === crmPayload.businessName.trim().toLowerCase())
+                )
+              : undefined;
+          const built = buildCrmCustomerInput(crmPayload, existingCust);
+          if (!built.businessName) {
+            return 'Business Name is required to save a CRM client.';
+          }
+          const saved = await handleSaveCustomer(built, existingCust?.id);
+          setActiveTab('crm');
+          const msg = `${existingCust ? 'Updated' : 'Saved'} CRM client "${saved.businessName}"${saved.address ? ` (${saved.address})` : ''}`;
+          notify(msg);
+          return msg;
+        }
+        case 'create_catalog_item':
+        case 'update_catalog_item': {
+          const catalogPayload = action.catalogItemData || action.catalogData || {};
+          const existingItem =
+            action.type === 'update_catalog_item'
+              ? items.find(
+                  (i) =>
+                    i.id === (catalogPayload.id || action.targetId) ||
+                    (catalogPayload.sku &&
+                      i.sku.toLowerCase() === catalogPayload.sku.trim().toLowerCase()) ||
+                    (catalogPayload.name &&
+                      i.name.toLowerCase() === catalogPayload.name.trim().toLowerCase())
+                )
+              : undefined;
+          const built = buildCatalogItemInput(catalogPayload, existingItem);
+          if (!built.name) {
+            return 'Product Name is required to save a catalog item.';
+          }
+          await handleSaveCatalogItem(built, existingItem?.id);
+          setActiveTab('catalog');
+          const msg = `${existingItem ? 'Updated' : 'Added'} catalog item "${built.name}" (${built.sku}) at ${formatMoney(built.unitPrice, 'LKR')}/${built.unit}`;
+          notify(msg);
+          return msg;
+        }
         case 'set_note_salutation':
         case 'set_note_subject':
         case 'set_note_body':
@@ -2864,11 +2962,32 @@ function WingsAppContent() {
         case 'remove_item':
         case 'toggle_item_prices':
         case 'set_commercial_terms':
-        case 'set_preset': {
+        case 'set_preset':
+        case 'reorder_a4_section': {
           const summary = applyFunctional(action);
           setActiveTab('builder');
           notify(summary);
           return summary;
+        }
+        case 'toggle_drag_position_mode': {
+          setActiveTab('builder');
+          window.setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent('wings:builder-drag-mode', {
+                detail: {
+                  enabled: typeof action.enabled === 'boolean' ? action.enabled : undefined,
+                },
+              })
+            );
+          }, 80);
+          const label =
+            action.enabled === true
+              ? 'Enabled Drag & Position Mode'
+              : action.enabled === false
+                ? 'Disabled Drag & Position Mode'
+                : 'Toggled Drag & Position Mode';
+          notify(label);
+          return label;
         }
         case 'toggle_theme':
           setIsDark((d) => !d);
@@ -2884,6 +3003,134 @@ function WingsAppContent() {
           setActiveTab('builder');
           setBuilderModalTrigger('qr');
           return 'Opened Live QR Share dialog';
+        case 'publish_qr_link': {
+          const current = activeQuotationRef.current;
+          const preset = resolvePresetForQuote(current);
+          setActiveTab('builder');
+          const pub = await handlePublishPublicQr(current, preset);
+          setBuilderModalTrigger('qr');
+          const mode = resolveDocumentMode(current.payload.documentMode, undefined, current);
+          const url =
+            pub.shareId && typeof window !== 'undefined'
+              ? buildPublicShareUrl(window.location.origin, pub.shareId, mode)
+              : '';
+          const msg = url
+            ? `Published Live QR Link for ${current.quoteNumber}: ${url}`
+            : `Published Live QR Link for ${current.quoteNumber}`;
+          notify(`Live QR published for ${current.quoteNumber}`);
+          return msg;
+        }
+        case 'open_saved_document': {
+          const target = findSavedQuote(action.targetId || action.value);
+          if (!target) {
+            return `Could not find saved document "${action.targetId || action.value || ''}".`;
+          }
+          setActiveQuotation(target);
+          activeQuotationRef.current = target;
+          setActiveTab('builder');
+          const msg = `Opened ${target.quoteNumber} (${target.payload.customerName || 'Client'}) in Builder`;
+          notify(msg);
+          return msg;
+        }
+        case 'delete_saved_document': {
+          const target = findSavedQuote(action.targetId || action.value);
+          if (!target) {
+            return `Could not find saved document "${action.targetId || action.value || ''}" to delete.`;
+          }
+          await handleDeleteQuotation(target.id);
+          const msg = `Deleted document ${target.quoteNumber} (${target.payload.customerName || 'Client'})`;
+          notify(msg);
+          return msg;
+        }
+        case 'send_document_email': {
+          const emailPayload = action.emailData || action.emailShare;
+          const targetDoc =
+            (emailPayload?.quoteId ? findSavedQuote(emailPayload.quoteId) : undefined) ||
+            (action.targetId ? findSavedQuote(action.targetId) : undefined) ||
+            activeQuotationRef.current;
+          const shareUrl = await ensureLiveShareUrl(targetDoc);
+          const to = (emailPayload?.to || targetDoc.payload.customerEmail || '').trim();
+          const subtype = resolveDocumentSubtypeLabel(targetDoc);
+          const subject = (
+            emailPayload?.subject ||
+            `${subtype} ${targetDoc.quoteNumber} from ${targetDoc.payload.companyName || 'Wings Enterprises'}`
+          ).trim();
+          const defaultBody = `Dear ${targetDoc.payload.customerContact || targetDoc.payload.customerName || 'Valued Client'},\n\nPlease find our ${subtype.toLowerCase()} (${targetDoc.quoteNumber}) prepared for you.${shareUrl ? `\n\nView interactive document:\n${shareUrl}` : ''}\n\nBest regards,\n${targetDoc.payload.companyName || 'Wings Enterprises'}`;
+          const emailBody = (emailPayload?.body || emailPayload?.message || defaultBody).trim();
+
+          if (!to) {
+            return 'No client email address found. Please provide the recipient email address.';
+          }
+
+          if (emailPayload?.sendDirectly) {
+            try {
+              const resp = await authFetch('/api/email/send', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  to,
+                  subject,
+                  body: emailBody,
+                  documentUrl: shareUrl || undefined,
+                }),
+              });
+              const result = (await resp.json()) as {
+                sent?: boolean;
+                smtpConfigured?: boolean;
+                error?: string;
+              };
+              if (resp.ok && result.sent) {
+                const okMsg = `Sent ${subtype} ${targetDoc.quoteNumber} directly to ${to}`;
+                notify(okMsg);
+                return okMsg;
+              }
+            } catch {
+              // Fall through cleanly to mailto: composer
+            }
+          }
+
+          const mailtoUrl = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(shareUrl && !emailBody.includes(shareUrl) ? `${emailBody}\n\n${shareUrl}` : emailBody)}`;
+          triggerSafeLinkNavigation(mailtoUrl, false);
+          const msg = `Opened email composer for ${to} (${targetDoc.quoteNumber})`;
+          notify(msg);
+          return msg;
+        }
+        case 'share_document_whatsapp': {
+          const waPayload = action.whatsappData || action.whatsappShare;
+          const targetDoc =
+            (waPayload?.quoteId ? findSavedQuote(waPayload.quoteId) : undefined) ||
+            (action.targetId ? findSavedQuote(action.targetId) : undefined) ||
+            activeQuotationRef.current;
+          const shareUrl = await ensureLiveShareUrl(targetDoc);
+          const phone = (waPayload?.phone || targetDoc.payload.customerPhone || '').trim();
+          const subtype = resolveDocumentSubtypeLabel(targetDoc);
+          let waUrl = '';
+          if (waPayload?.message?.trim()) {
+            const digits = phone.replace(/[^\d]/g, '');
+            const fullMsg =
+              shareUrl && !waPayload.message.includes(shareUrl)
+                ? `${waPayload.message.trim()}\n\n${shareUrl}`
+                : waPayload.message.trim();
+            waUrl = digits
+              ? `https://wa.me/${digits}?text=${encodeURIComponent(fullMsg)}`
+              : `https://wa.me/?text=${encodeURIComponent(fullMsg)}`;
+          } else {
+            waUrl = buildWhatsAppQuoteShareUrl({
+              companyName: targetDoc.payload.companyName || 'Wings Enterprises',
+              quoteNumber: targetDoc.quoteNumber,
+              customerName: targetDoc.payload.customerName,
+              formattedTotal: formatMoney(targetDoc.grandTotal, targetDoc.currency),
+              validUntil: targetDoc.payload.validUntil,
+              publicQuoteUrl: shareUrl || undefined,
+              phone: phone || undefined,
+              documentLabel: subtype,
+            });
+          }
+          triggerSafeLinkNavigation(waUrl, true);
+          const msg = `Opened WhatsApp share for ${targetDoc.quoteNumber}${phone ? ` (${phone})` : ''}`;
+          notify(msg);
+          return msg;
+        }
         case 'new_quotation':
           handleNewQuotation('quotation');
           notify('Created a new Quotation in the Builder.');
@@ -2899,13 +3146,20 @@ function WingsAppContent() {
           notify(summary);
           return summary;
         }
+        case 'click_ui_element':
+        case 'scroll_page':
+        case 'search_web':
+          return action.label || `Executed ${action.type}`;
         default:
           return `Executed ${action.type}`;
       }
     },
     [
       customers,
+      handleDeleteQuotation,
       handleNewQuotation,
+      handlePublishPublicQr,
+      handleSaveCatalogItem,
       handleSaveCustomer,
       handleSaveQuotation,
       items,
@@ -3672,6 +3926,7 @@ function WingsAppContent() {
         onClose={() => setAiOpen(false)}
         activeTab={activeTab}
         activeQuotation={activeQuotation}
+        quotations={quotations}
         customers={customers}
         catalogItems={items}
         presets={presets}

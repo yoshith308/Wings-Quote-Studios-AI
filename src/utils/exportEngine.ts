@@ -129,8 +129,13 @@ function downloadBlob(blob: Blob, filename: string): void {
   }, 1500);
 }
 
+export interface ExportProgressMeta {
+  currentPage?: number;
+  totalPages?: number;
+}
+
 export interface ExportProgressCallbacks {
-  onProgress?: (percent: number, stage: string) => void;
+  onProgress?: (percent: number, stage: string, meta?: ExportProgressMeta) => void;
   /** When true, enforces strict single-page A4 containment per sheet (no orphan overflow pages or bottom-border clipping). */
   strictSinglePage?: boolean;
 }
@@ -292,18 +297,24 @@ export async function exportQuotationPreview(
   options: ExportOptions,
   callbacks?: ExportProgressCallbacks
 ): Promise<{ blob: Blob; filename: string; dataUrl?: string }> {
-  const report = (pct: number, stage: string) => {
-    callbacks?.onProgress?.(pct, stage);
+  const report = (pct: number, stage: string, meta?: ExportProgressMeta) => {
+    callbacks?.onProgress?.(pct, stage, meta);
   };
 
-  report(12, 'Preparing A4 layout & typography…');
+  const pageElements = resolvePreviewPageElements(previewElement);
+  const totalPages = pageElements.length;
+
+  report(12, 'Preparing A4 layout & typography…', { currentPage: 1, totalPages });
   await pauseFrame();
 
   const safeName = (quoteNumber || 'Wings-Document').replace(/[^a-zA-Z0-9_-]/g, '_');
   const scale = options.highResScale || 2;
-  const pageElements = resolvePreviewPageElements(previewElement);
 
-  report(26, `Capturing ${pageElements.length} A4 sheet${pageElements.length > 1 ? 's' : ''} at ${scale}× HD…`);
+  report(
+    26,
+    `Capturing ${totalPages} A4 sheet${totalPages > 1 ? 's' : ''} at ${scale}× HD…`,
+    { currentPage: 1, totalPages }
+  );
   await pauseFrame();
 
   const canvases: HTMLCanvasElement[] = [];
@@ -313,9 +324,10 @@ export async function exportQuotationPreview(
     const capturePct = 28 + Math.round(((i + 1) / pageElements.length) * 46);
     report(
       capturePct,
-      pageElements.length > 1
-        ? `Rendered A4 sheet ${i + 1} of ${pageElements.length}…`
-        : 'Rendered crisp A4 canvas…'
+      totalPages > 1
+        ? `Rendered A4 sheet ${i + 1} of ${totalPages}…`
+        : 'Rendered crisp A4 canvas…',
+      { currentPage: i + 1, totalPages }
     );
     await pauseFrame();
   }
@@ -323,7 +335,7 @@ export async function exportQuotationPreview(
   const strictSinglePage = callbacks?.strictSinglePage ?? pageElements.length === 1;
 
   if (options.format === 'png' || options.format === 'jpg') {
-    report(86, 'Fitting exact A4 image frame…');
+    report(86, 'Fitting exact A4 image frame…', { currentPage: totalPages, totalPages });
     await pauseFrame();
     const mime = options.format === 'png' ? 'image/png' : 'image/jpeg';
     const quality = options.format === 'png' ? 1 : 0.95;
@@ -336,13 +348,13 @@ export async function exportQuotationPreview(
         quality
       );
     });
-    report(100, 'Image ready for download');
+    report(100, 'Image ready for download', { currentPage: totalPages, totalPages });
     const filename = `${safeName}.${options.format}`;
     downloadBlob(blob, filename);
     return { blob, filename, dataUrl };
   }
 
-  report(84, 'Fitting exact A4 page bounds…');
+  report(84, 'Fitting exact A4 page bounds…', { currentPage: totalPages, totalPages });
   await pauseFrame();
 
   const normalizedOptions: ExportOptions = {
@@ -350,12 +362,15 @@ export async function exportQuotationPreview(
     paperSize: options.paperSize || 'a4',
   };
   const pdf = buildPdfFromPageCanvases(canvases, normalizedOptions, strictSinglePage);
-  report(96, 'Packaging PDF file…');
+  report(96, 'Packaging PDF file…', { currentPage: totalPages, totalPages });
   await pauseFrame();
 
   const blob = pdf.output('blob');
   const filename = `${safeName}.pdf`;
-  report(100, 'A4 PDF downloaded');
+  report(100, totalPages > 1 ? `Downloaded ${totalPages}-page A4 PDF` : 'A4 PDF downloaded', {
+    currentPage: totalPages,
+    totalPages,
+  });
   downloadBlob(blob, filename);
   return { blob, filename };
 }
@@ -394,16 +409,9 @@ export async function exportBulkQuotationsPdf(
   filenamePrefix = `Wings-Bulk-Quotations-${new Date().toISOString().slice(0, 10)}`,
   callbacks?: ExportProgressCallbacks
 ): Promise<void> {
-  const report = (pct: number, stage: string) => {
-    callbacks?.onProgress?.(pct, stage);
+  const report = (pct: number, stage: string, meta?: ExportProgressMeta) => {
+    callbacks?.onProgress?.(pct, stage, meta);
   };
-
-  report(10, 'Preparing bulk A4 document queue…');
-  await pauseFrame();
-
-  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
-  const pageWidth = pdf.internal.pageSize.getWidth();
-  const pageHeight = pdf.internal.pageSize.getHeight();
 
   const sheetQueue: HTMLElement[] = [];
   for (const el of previewElements) {
@@ -415,7 +423,18 @@ export async function exportBulkQuotationsPdf(
     throw new Error('No quotations could be rendered for bulk PDF export.');
   }
 
-  report(16, `Capturing ${sheetQueue.length} A4 sheet${sheetQueue.length > 1 ? 's' : ''} at 2× HD…`);
+  const totalPages = sheetQueue.length;
+  report(10, 'Preparing bulk A4 document queue…', { currentPage: 1, totalPages });
+  await pauseFrame();
+
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const pageHeight = pdf.internal.pageSize.getHeight();
+
+  report(16, `Capturing ${totalPages} A4 sheet${totalPages > 1 ? 's' : ''} at 2× HD…`, {
+    currentPage: 1,
+    totalPages,
+  });
   await pauseFrame();
 
   let pageCount = 0;
@@ -439,16 +458,19 @@ export async function exportBulkQuotationsPdf(
       'FAST'
     );
     pageCount++;
-    const pct = computeBulkPdfExportProgress(pageCount, sheetQueue.length);
-    report(pct, `Rendered A4 sheet ${pageCount} of ${sheetQueue.length}…`);
+    const pct = computeBulkPdfExportProgress(pageCount, totalPages);
+    report(pct, `Rendered A4 sheet ${pageCount} of ${totalPages}…`, {
+      currentPage: pageCount,
+      totalPages,
+    });
     await pauseFrame();
   }
 
-  report(95, 'Packaging combined A4 PDF bundle…');
+  report(95, 'Packaging combined A4 PDF bundle…', { currentPage: totalPages, totalPages });
   await pauseFrame();
 
   const blob = pdf.output('blob');
   const safePrefix = filenamePrefix.replace(/[^a-zA-Z0-9_-]/g, '_');
-  report(100, `Downloaded ${pageCount} A4 sheets`);
+  report(100, `Downloaded ${pageCount} A4 sheets`, { currentPage: pageCount, totalPages });
   downloadBlob(blob, `${safePrefix}.pdf`);
 }

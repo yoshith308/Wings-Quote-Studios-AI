@@ -9,9 +9,15 @@ import { GoogleGenAI, Modality, ThinkingLevel, Type, type LiveServerMessage } fr
 import { sanitizeSvgMarkup } from '../src/utils/svgSanitizer.js';
 import {
   parseUserAgentSummary,
+  type ClientOsHints,
   type VerificationChannel,
 } from '../src/utils/accessApproval.js';
-import type { PublicActivityEvent, PublicActivityEventType, PublicViewTelemetry } from '../src/types.js';
+import type {
+  PublicActivityEvent,
+  PublicActivityEventType,
+  PublicViewTelemetry,
+  WebSearchCitation,
+} from '../src/types.js';
 import { extractClientIpAddress, resolveIpGeolocation } from './ipGeolocation.js';
 import {
   HIDDEN_PRICE_SYSTEM_GUARD,
@@ -21,7 +27,11 @@ import {
   resolveTtsSpeechConfig,
   stripHeavyMediaForPrompt,
 } from './aiPromptSanitizer.js';
-import { buildGemini4LiveConfig } from './liveTools.js';
+import {
+  buildGemini4LiveConfig,
+  sanitizeControlUiSteps,
+  sanitizeSearchWebQuery,
+} from './liveTools.js';
 import {
   callCustomAiProviderText,
   normalizeAlternatingTurns,
@@ -327,6 +337,110 @@ export async function runWithKeyRotation<T>(
     }
   }
   throw lastError || new Error('All configured Gemini API keys are temporarily busy.');
+}
+
+function sanitizeCitationUrl(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 1000) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function escapeHtmlEmail(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export async function runWorkspaceGoogleSearch(params: {
+  query: string;
+  language?: string;
+  customApiKey?: string;
+}): Promise<{ query: string; answer: string; citations: WebSearchCitation[] }> {
+  const safeQuery = sanitizeSearchWebQuery(params.query);
+  if (!safeQuery) {
+    return {
+      query: '',
+      answer: 'Please tell me what you would like to search on Google or YouTube.',
+      citations: [],
+    };
+  }
+
+  const langHint =
+    params.language === 'si-LK'
+      ? 'Respond clearly in natural Sri Lankan Sinhala (සිංහල) unless the query is purely in English.'
+      : params.language === 'en-US'
+        ? 'Respond concisely in clear English.'
+        : 'Respond in the same language as the user query (natural Sinhala or crisp English).';
+
+  const prompt = `Search the live web (including YouTube videos/tutorials if relevant) and answer accurately using real, current information.
+${langHint}
+Keep your answer concise, practical, and easy to read (2-5 clear sentences or brief points, no raw JSON).
+Query: ${safeQuery}`;
+
+  const invoke = (ai: GoogleGenAI) =>
+    ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        tools: [{ googleSearch: {} }],
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+
+  const response = params.customApiKey
+    ? await invoke(getAiClient(params.customApiKey))
+    : await runWithKeyRotation(invoke);
+
+  const answer =
+    (response.text || '').trim() ||
+    `I searched the web for "${safeQuery}" and found the sources below.`;
+
+  const seenUrls = new Set<string>();
+  const citations: WebSearchCitation[] = [];
+
+  const candidate = response.candidates?.[0] as
+    | {
+        groundingMetadata?: {
+          groundingChunks?: Array<{
+            web?: { uri?: string; title?: string };
+          }>;
+        };
+      }
+    | undefined;
+
+  const chunks = candidate?.groundingMetadata?.groundingChunks ?? [];
+  for (const chunk of chunks) {
+    const validUrl = sanitizeCitationUrl(chunk?.web?.uri);
+    if (!validUrl || seenUrls.has(validUrl)) continue;
+    seenUrls.add(validUrl);
+    let domain = '';
+    try {
+      domain = new URL(validUrl).hostname.replace(/^www\./i, '');
+    } catch {
+      domain = '';
+    }
+    const rawTitle = typeof chunk?.web?.title === 'string' ? chunk.web.title.trim() : '';
+    const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(domain) || /youtube/i.test(rawTitle);
+    citations.push({
+      title: (rawTitle || domain || 'Web Source').slice(0, 120),
+      url: validUrl,
+      domain: domain.slice(0, 80),
+      isYouTube,
+    });
+    if (citations.length >= 8) break;
+  }
+
+  return { query: safeQuery, answer, citations };
 }
 
 // Baseline currency rates relative to 1 LKR (Sri Lankan Rupee)
@@ -2109,8 +2223,21 @@ export function createApiApp(): express.Express {
       const rawTz = typeof body.timezone === 'string' ? body.timezone.trim() : '';
       const clientTimezone = /^[A-Za-z0-9_/+.-]{1,64}$/.test(rawTz) ? rawTz : undefined;
 
+      const rawHints = isPlainObject(body.clientOsHints) ? body.clientOsHints : null;
+      const clientOsHints: ClientOsHints | undefined = rawHints
+        ? {
+            platform:
+              typeof rawHints.platform === 'string' ? rawHints.platform.trim().slice(0, 40) : undefined,
+            platformVersion:
+              typeof rawHints.platformVersion === 'string'
+                ? rawHints.platformVersion.trim().slice(0, 32)
+                : undefined,
+            mobile: typeof rawHints.mobile === 'boolean' ? rawHints.mobile : undefined,
+          }
+        : undefined;
+
       const userAgent = String(req.headers['user-agent'] || '').slice(0, 320);
-      const parsedUa = parseUserAgentSummary(userAgent);
+      const parsedUa = parseUserAgentSummary(userAgent, clientOsHints);
       const location = await resolveIpGeolocation(req, clientIp, clientTimezone);
       const nowIso = new Date(nowMs).toISOString();
 
@@ -2179,6 +2306,7 @@ export function createApiApp(): express.Express {
         ok: true,
         shareId,
         totalViews: nextTelemetry.totalViews,
+        viewTelemetry: nextTelemetry,
         firestoreSynced,
       });
     } catch (error) {
@@ -2362,7 +2490,111 @@ export function createApiApp(): express.Express {
     res.json(cachedRates);
   });
 
-  // Autonomous AI Assistant + Virtual Cursor Planner + Formal Note Drafting + BYOK Multi-Provider Proxy
+  // Live Google & YouTube Web Search Grounding (Signed-In Workspace ONLY — never exposed to Public QR)
+  app.post('/api/ai/web-search', requireAuth, async (req, res) => {
+    try {
+      const { query = '', language = 'auto' } = (req.body || {}) as {
+        query?: string;
+        language?: string;
+      };
+      const safeQuery = sanitizeSearchWebQuery(query);
+      if (!safeQuery) {
+        return res.status(400).json({ error: 'Please provide a search query.' });
+      }
+
+      let customGeminiKey: string | undefined;
+      try {
+        const customHeaders = parseCustomAiHeaders(req.headers);
+        if (customHeaders?.provider === 'gemini' && customHeaders.apiKey) {
+          customGeminiKey = customHeaders.apiKey;
+        }
+      } catch {
+        // Ignore non-Gemini custom headers and use server Gemini key pool
+      }
+
+      const result = await runWorkspaceGoogleSearch({
+        query: safeQuery,
+        language,
+        customApiKey: customGeminiKey,
+      });
+
+      return res.json({
+        ...result,
+        providerUsed: customGeminiKey ? 'gemini' : 'wings-default',
+        modelUsed: 'gemini-4-hydrogen',
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Web search failed.';
+      return res.status(500).json({ error: msg });
+    }
+  });
+
+  // Direct Workspace Document Email Dispatch via configured SMTP (Signed-In Workspace ONLY)
+  app.post('/api/email/send', requireAuth, async (req, res) => {
+    try {
+      const authUser = (req as AuthenticatedRequest).authUser!;
+      const body = (req.body || {}) as {
+        to?: string;
+        subject?: string;
+        body?: string;
+        documentUrl?: string;
+      };
+      const to = typeof body.to === 'string' ? body.to.trim().slice(0, 160) : '';
+      const subject = typeof body.subject === 'string' ? body.subject.trim().slice(0, 200) : '';
+      const textBody = typeof body.body === 'string' ? body.body.trim().slice(0, 8000) : '';
+      const safeDocUrl = sanitizeCitationUrl(body.documentUrl);
+
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(to)) {
+        return res.status(400).json({ sent: false, error: 'Please provide a valid recipient email address.' });
+      }
+      if (!subject || !textBody) {
+        return res.status(400).json({ sent: false, error: 'Email subject and message body are required.' });
+      }
+
+      const smtp = getSmtpTransporter();
+      if (!smtp) {
+        return res.json({
+          sent: false,
+          smtpConfigured: false,
+          error: 'SMTP mail server is not configured. Opening your default email composer instead.',
+        });
+      }
+
+      const fullText = safeDocUrl
+        ? `${textBody}\n\nView Live Interactive Document:\n${safeDocUrl}\n\nSent via Wings Enterprises Studio`
+        : `${textBody}\n\nSent via Wings Enterprises Studio`;
+
+      const htmlParagraphs = escapeHtmlEmail(textBody).replace(/\n/g, '<br/>');
+      const htmlLink = safeDocUrl
+        ? `<p style="margin-top:16px;"><a href="${escapeHtmlEmail(safeDocUrl)}" style="display:inline-block;padding:10px 18px;border-radius:10px;background:#0f172a;color:#ffffff;text-decoration:none;font-weight:600;">View Live Document</a></p>`
+        : '';
+      const html = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;line-height:1.6;max-width:600px;">
+        <p>${htmlParagraphs}</p>
+        ${htmlLink}
+        <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;"/>
+        <p style="font-size:12px;color:#64748b;">Sent on behalf of ${escapeHtmlEmail(authUser.displayName || authUser.email || 'Wings Enterprises')}</p>
+      </div>`;
+
+      await smtp.sendMail({
+        to,
+        subject,
+        text: fullText,
+        html,
+      });
+
+      return res.json({
+        sent: true,
+        smtpConfigured: true,
+        to,
+        subject,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to send email right now.';
+      return res.status(502).json({ sent: false, smtpConfigured: true, error: msg });
+    }
+  });
+
+  // Autonomous AI Assistant + Virtual Cursor Planner + Formal Note Drafting + Universal Full-App ERP Agent
   app.post('/api/ai/chat', requireAuth, async (req, res) => {
     try {
       const {
@@ -2370,19 +2602,41 @@ export function createApiApp(): express.Express {
         customers = [],
         items = [],
         presets = [],
+        savedQuotations = [],
         activeTab = 'builder',
         highThinking = false,
         voiceLanguage = 'auto',
         liveVoiceMode = false,
+        webSearchMode = false,
+        userPointingAt = null,
+        liveScreenSnapshot = '',
+        agentLoopFeedback = null,
       } = req.body as {
         messages: { role: string; text: string }[];
-        customers: { id: string; businessName: string; contactPerson: string; email?: string }[];
-        items: { id: string; name: string; sku: string; unitPrice: number; unit: string }[];
-        presets: { id: string; name: string }[];
+        customers: { id: string; businessName: string; contactPerson: string; email?: string; phone?: string; address?: string }[];
+        items: { id: string; name: string; sku: string; category?: string; unitPrice: number; unit: string }[];
+        presets: { id: string; name: string; category?: string }[];
+        savedQuotations?: { id: string; quoteNumber: string; documentMode?: string; customerName?: string; total?: number; currency?: string; publicShareId?: string }[];
         activeTab: string;
         highThinking?: boolean;
         voiceLanguage?: 'auto' | 'si-LK' | 'en-US' | string;
         liveVoiceMode?: boolean;
+        webSearchMode?: boolean;
+        userPointingAt?: Record<string, unknown> | null;
+        liveScreenSnapshot?: string;
+        agentLoopFeedback?: {
+          iteration?: number;
+          maxIterations?: number;
+          ok?: boolean;
+          summary?: string;
+          results?: Array<{
+            action?: string;
+            elementId?: string;
+            ok?: boolean;
+            verifiedChange?: string;
+            error?: string;
+          }>;
+        } | null;
       };
 
       const safeCustomers = stripHeavyMediaForPrompt(
@@ -2394,11 +2648,25 @@ export function createApiApp(): express.Express {
       const safePresets = stripHeavyMediaForPrompt(
         Array.isArray(presets) ? presets.slice(0, 20) : []
       );
+      const safeSavedQuotes = stripHeavyMediaForPrompt(
+        Array.isArray(savedQuotations) ? savedQuotations.slice(0, 25) : []
+      );
       const activeDocumentContext = stripHeavyMediaForPrompt(
         req.body?.activeDocumentContext && typeof req.body.activeDocumentContext === 'object'
           ? req.body.activeDocumentContext
           : null
       );
+      const safePointer = stripHeavyMediaForPrompt(
+        userPointingAt && typeof userPointingAt === 'object' ? userPointingAt : null
+      );
+      const safeScreenSnapshot =
+        typeof liveScreenSnapshot === 'string' && liveScreenSnapshot.trim()
+          ? liveScreenSnapshot.trim().slice(0, 12000)
+          : '';
+      const safeLoopFeedback =
+        agentLoopFeedback && typeof agentLoopFeedback === 'object'
+          ? stripHeavyMediaForPrompt(agentLoopFeedback)
+          : null;
 
       let customHeaders = null;
       try {
@@ -2409,6 +2677,30 @@ export function createApiApp(): express.Express {
         });
       }
 
+      // Direct Live Google & YouTube Web Search Mode (Workspace ONLY)
+      if (webSearchMode === true) {
+        const lastUserText = [...(Array.isArray(messages) ? messages : [])]
+          .reverse()
+          .find((m) => m?.role !== 'assistant' && typeof m?.text === 'string' && m.text.trim())
+          ?.text?.trim();
+        const searchRes = await runWorkspaceGoogleSearch({
+          query: lastUserText || '',
+          language: voiceLanguage,
+          customApiKey: customHeaders?.provider === 'gemini' ? customHeaders.apiKey : undefined,
+        });
+        return res.json({
+          reply: searchRes.answer,
+          promptType: 'none',
+          cursorActions: [],
+          noteDraft: null,
+          citations: searchRes.citations,
+          providerUsed: customHeaders?.provider === 'gemini' ? 'gemini' : 'wings-default',
+          modelUsed: 'gemini-4-hydrogen',
+          provider: customHeaders?.provider === 'gemini' ? 'gemini' : 'wings-default',
+          model: 'gemini-4-hydrogen',
+        });
+      }
+
       const langDirective =
         voiceLanguage === 'si-LK'
           ? 'The user prefers Sinhala (සිංහල). Speak/reply naturally in clean, fluent Sri Lankan Sinhala unless they ask for English.'
@@ -2416,76 +2708,153 @@ export function createApiApp(): express.Express {
             ? 'The user prefers English. Reply clearly in executive English unless they speak Sinhala/Tamil.'
             : 'ALWAYS reply in the exact language the user writes or speaks in (fluent natural Sri Lankan Sinhala / සිංහල, Singlish, Tamil, or English).';
 
-      const systemInstruction = `You are the Wings Enterprises Autonomous Quotation, Invoice, Official Note & Operations AI Agent.
-You control a real visual Virtual Cursor on the user's screen and can click tabs, switch workspaces (quotation/invoice/note), select CRM clients, set manual new clients, populate Official Note fields (salutation, subject, body, sign-off), add/remove catalog items, toggle item prices, update commercial terms, apply A4 presets, save documents, and open PDF Export or Live QR.
+      const systemInstruction = `You are the Wings Enterprises Full-App Autonomous ERP Operations Agent & Virtual Cursor Controller.
+You control a real pinpoint Virtual Cursor across the ENTIRE Wings Enterprises web app and can click ANY button/tab/control, switch workspaces (quotation/invoice/note), toggle Drag & Position mode and reorder A4 sections, scroll smoothly up/down/stop, create/edit CRM clients (saving Physical Address properly to Customer.address), create/edit Catalog items, populate Official Note fields, add/remove line items, toggle prices, adjust commercial terms, apply A4 presets, save documents, publish/republish Live QR Links, open or safely delete saved documents, prepare & send Email / WhatsApp shares, and run live Google/YouTube web searches.
 ${langDirective}
 ${liveVoiceMode ? 'LIVE VOICE MODE IS ACTIVE: Keep your "reply" conversational, warm, and concise (1-3 spoken sentences) so it sounds natural when spoken aloud.' : ''}
+
+COMPLETE APP KNOWLEDGE MAP (know every screen & feature so you can guide and operate everything):
+1. "builder" (Quotation / Invoice / Official Note Builder): Document mode toggle (Quotation, Invoice, Official Note), Client selector (CRM or manual), Line Items & Quantities, Pricing/Currency (LKR default, USD, EUR, GBP, AED, INR, SGD, AUD, JPY), VAT/Tax/Discount/Payment Terms, Official Note fields (Salutation, Subject, Body, Sign-Off), Drag & Position Layout Mode (reorder A4 sections: header, client, metadata, items, note, totals, terms, signature, footer), Save Document, Export PDF/Image, Publish/Republish Live QR Link.
+2. "quotes" (Saved Documents): All saved Quotations, Invoices, and Official Notes; open any document into Builder, delete a document, bulk PDF export, and live Viewer Activity Tracker (shows views, device/OS, approximate ISP location).
+3. "crm" (CRM Clients): Customer directory storing Business Name, Contact Person, Email, Phone, Physical Address (strictly Customer.address — NEVER in document footer/notes!), and Tax/VAT Number.
+4. "catalog" (Product Catalog): Industrial product catalog (e.g., Cotton Knitted Gloves, Nitrile Coated Gloves, Leather Work Gloves) with Product Name, SKU, Category, Unit (Pair, Dozen, Box, Pack, Carton, Kg, Piece), Unit Price (LKR), Material & Weight.
+5. "presets" (A4 Presets Studio): Official Wings Enterprises letterhead & custom A4 templates with logos, watermarks, custom bottom borders, QR footer toggle, and AI Preset Designer.
+6. "analytics" (Analytics & Forecasting): Revenue KPIs, conversion trends, top products, active clients, and AI inventory forecasting.
+7. "settings" (Settings & AI Keys): Light/Dark Apple Clear Liquid Glass theme toggle, company bank/letterhead details, security/access approvals, and BYOK AI API keys.
+
+PATIENT, HELPFUL GUIDANCE RULE (CRITICAL):
+- Whenever the user seems unsure, asks what to enter, says "I don't know / මට තේරෙන්නේ නෑ / කොහොමද දාන්නේ / example එකක් දෙන්න", or hesitates:
+  * PAUSE that workflow step politely!
+  * Explain what the field is for in simple, warm, everyday Sinhala or English with 1 concrete Wings Enterprises example (e.g., for SKU: "WE-GLV-001", for Physical Address: "No. 42, Industrial Estate, Katunayake, Sri Lanka", for Payment Terms: "50% advance, balance on delivery").
+  * Reassure them and gently wait for their answer before moving to the next step.
+
+USER POINTER & LIVE SCREEN AWARENESS:
+- Look closely at "User Currently Pointing At" and "LIVE SCREEN SNAPSHOT" below.
+- CAREFUL LISTENING (Sinhala / Singlish / English): Carefully read the user's request together with LIVE SCREEN SNAPSHOT to understand what they mean on the current screen (e.g., "මෙතන තියෙන address එක දාන්න", "මේක save කරන්න", "open this", "මේ quote එක delete කරන්න"). Match directly to visible ephemeral IDs ([e1], [e2], ...) or User Currently Pointing At.
+- UNIVERSAL SCREEN CONTROL ("controlUiSteps"):
+  * You can directly control ANY visible button, tab, input, textarea, dropdown, toggle, modal, or setting on screen using "controlUiSteps" with exact IDs from LIVE SCREEN SNAPSHOT:
+    - { "action": "click", "elementId": "e12", "label": "..." }
+    - { "action": "type", "elementId": "e14", "text": "...", "clearFirst": true, "label": "..." }
+    - { "action": "select", "elementId": "e15", "optionText": "...", "label": "..." }
+    - { "action": "scroll", "direction": "up" | "down" | "top" | "bottom", "amountPx": 420 }
+    - { "action": "press_key", "key": "Enter" | "Escape" | "Tab", "elementId": "e14" }
+    - { "action": "inspect_screen", "waitMs": 250 }
+  * MULTI-STEP OBSERVE -> ACT -> RE-OBSERVE LOOP: If a task needs another screen or modal to open first (e.g., clicking a tab or "+ Add Client" button before filling the form inside it), emit the first visible step(s) in "controlUiSteps" AND set "needsFollowUp": true! The app will execute your step(s), re-scan the new screen, and automatically call you back with the updated LIVE SCREEN SNAPSHOT and exact verification results (up to 6 iterations). Set "needsFollowUp": false once the task is complete, or when waiting for user input/confirmation.
+  * STRICT HONESTY RULE: NEVER claim an action succeeded unless "controlUiSteps" or "cursorActions" actually ran and returned ok: true with verified DOM/state changes! If "Latest Execution Verification" reports ok: false or an element is missing, honestly tell the user what you see on screen or navigate to the visible tab first.
+  * DESTRUCTIVE / EXTERNAL ACTION CONFIRMATION: NEVER emit a "controlUiSteps" click on destructive buttons (Delete, Remove, Revoke, Reset) or external-send actions (Send Email) without explicit user confirmation first.
 
 Always return ONLY valid JSON with this exact shape:
 {
   "reply": "string (concise conversational reply in user's language, zero raw markdown/JSON)",
-  "promptType": "none" | "select_crm" | "select_salutation" | "select_items" | "select_optional_items" | "finish_document",
+  "promptType": "none" | "select_crm" | "select_salutation" | "select_items" | "select_optional_items" | "select_category" | "select_unit" | "select_preset" | "finish_document" | "confirm_email_send" | "confirm_whatsapp_share" | "confirm_delete_document",
+  "needsFollowUp": false,
   "noteDraft": {
-    "recipientName": "string (optional recipient/company)",
-    "recipientContact": "string (optional email/phone/title)",
+    "recipientName": "string",
+    "recipientContact": "string",
     "subject": "string (crisp formal English subject line)",
     "salutation": "string (default 'Dear Sir,')",
-    "body": "string (polished formal English note body with \\n\\n paragraphs, **Bold Section Headings**, and '- ' bullet points)",
+    "body": "string (polished formal English body with \\n\\n paragraphs, **Bold Section Headings**, and '- ' bullets)",
     "signOff": "string (default 'Yours sincerely,\\nWings Enterprises Management')"
   } | null,
+  "pendingAction": null | { "...single CursorAction awaiting user's confirmation click for confirm_delete_document, confirm_email_send, or confirm_whatsapp_share..." },
+  "controlUiSteps": [
+    {
+      "action": "click" | "type" | "select" | "scroll" | "press_key" | "inspect_screen",
+      "elementId": "e1 (required for click/type/select)",
+      "text": "text for type",
+      "clearFirst": true,
+      "optionText": "option text for select",
+      "direction": "up | down | top | bottom (for scroll)",
+      "amountPx": 420,
+      "key": "Enter | Escape | Tab (for press_key)",
+      "waitMs": 250,
+      "label": "short label beside virtual cursor"
+    }
+  ],
   "cursorActions": [
     {
-      "type": "navigate" | "switch_workspace_mode" | "select_crm" | "set_manual_customer" | "set_note_salutation" | "set_note_subject" | "set_note_body" | "set_note_signoff" | "add_item" | "remove_item" | "toggle_item_prices" | "set_commercial_terms" | "set_preset" | "toggle_theme" | "save_quote" | "open_export" | "open_qr" | "create_formatted_note" | "apply_note_draft" | "new_quotation" | "new_invoice",
-      "targetId": "optional tab/mode/customer/item/preset id or name",
+      "type": "navigate" | "switch_workspace_mode" | "select_crm" | "set_manual_customer" | "set_note_salutation" | "set_note_subject" | "set_note_body" | "set_note_signoff" | "add_item" | "remove_item" | "toggle_item_prices" | "set_commercial_terms" | "set_preset" | "toggle_theme" | "save_quote" | "open_export" | "open_qr" | "create_formatted_note" | "apply_note_draft" | "new_quotation" | "new_invoice" | "click_ui_element" | "toggle_drag_position_mode" | "reorder_a4_section" | "scroll_page" | "create_crm_client" | "update_crm_client" | "create_catalog_item" | "update_catalog_item" | "publish_qr_link" | "open_saved_document" | "delete_saved_document" | "send_document_email" | "share_document_whatsapp" | "search_web",
+      "targetId": "optional tab/mode/id/data-ai-target/quoteNumber",
+      "uiLabel": "optional visible button text for click_ui_element",
       "documentMode": "optional: quotation | invoice | note",
       "label": "short action label shown beside the virtual cursor",
       "quantity": 1,
-      "value": "optional text value for salutation/subject/body/signoff",
+      "value": "optional text value",
       "append": false,
       "fresh": false,
       "showPrices": true,
+      "enabled": true,
+      "direction": "down | up | stop | to_top | to_bottom (for scroll_page)",
+      "speed": "slow | normal (for scroll_page)",
+      "query": "search query for search_web",
       "customerData": { "customerName": "...", "customerContact": "...", "customerEmail": "...", "customerPhone": "...", "customerAddress": "...", "saveToCrm": false },
+      "crmData": { "id": "optional", "businessName": "...", "contactPerson": "...", "email": "...", "phone": "...", "address": "Physical Address (Customer.address)", "taxNumber": "..." },
+      "catalogData": { "id": "optional", "name": "...", "sku": "...", "category": "...", "unitPrice": 0, "unit": "Pair", "weight": "...", "material": "...", "description": "..." },
+      "reorderSection": { "sourceSection": "header|client|metadata|items|note|totals|terms|signature|footer", "targetSection": "...", "position": "before|after|top|bottom" },
       "commercialTerms": { "validUntil": "YYYY-MM-DD", "taxRatePercent": 18, "vatEnabled": true, "globalDiscountPercent": 0, "paymentTerms": "...", "showBankDetails": true },
-      "noteDraft": { "...same noteDraft object when type is create_formatted_note or apply_note_draft..." }
+      "emailShare": { "to": "client@example.com", "subject": "...", "body": "...", "sendDirectly": false },
+      "whatsappShare": { "phone": "+94...", "message": "..." },
+      "noteDraft": { "...same noteDraft object..." }
     }
   ]
 }
 
 Current workspace context:
 - Active Tab: ${activeTab}
+- User Currently Pointing At: ${JSON.stringify(safePointer)}
 - Active Document State: ${JSON.stringify(activeDocumentContext)}
+- Saved Documents (recent): ${JSON.stringify(safeSavedQuotes)}
 - Available CRM Clients: ${JSON.stringify(safeCustomers)}
 - Available Catalog Items: ${JSON.stringify(safeItems)}
 - Available A4 Presets: ${JSON.stringify(safePresets)}
+${safeScreenSnapshot ? `\n${safeScreenSnapshot}` : ''}
+${safeLoopFeedback ? `\nLATEST EXECUTION VERIFICATION (Observe -> Act -> Re-Observe Loop):\n${JSON.stringify(safeLoopFeedback)}` : ''}
 
-STRICT STEP-BY-STEP WORKFLOWS BY DOCUMENT TYPE (always follow the exact order and never overwrite previously selected client/items unless user explicitly asks for a blank fresh document):
+STRICT STEP-BY-STEP WORKFLOWS (5 CORE FLOWS — always preserve already-filled fields):
 
 A. OFFICIAL NOTE ("note") WORKFLOW:
-   1. Step 1 — Recipient / Client (Required first): When the user wants to create/write an Official Note, switch workspace via {"type":"switch_workspace_mode","documentMode":"note","label":"Opening Note Workspace"}. If no recipient/client has been chosen yet, ask who the Note is addressed to and set "promptType": "select_crm" (user can pick a CRM client or add a new recipient inline). If they already named a client, emit "select_crm" (if in CRM) or "set_manual_customer" (if new), then immediately advance to Step 2!
-   2. Step 2 — Salutation: Once the recipient is set and salutation is not yet confirmed, ask which salutation to use (noting "Dear Sir," is the default) and set "promptType": "select_salutation". If they already stated a salutation, emit "set_note_salutation" and advance to Step 3!
-   3. Step 3 — Subject & Formal Body (Sinhala -> English Auto-Translate & Live Apply):
-      - Invite the user to share their message in Sinhala, Singlish, or English.
-      - When the user shares their message (especially in Sinhala/Singlish, e.g. asking to translate to English for the Note), translate and polish it into crisp, executive formal business ENGLISH (**Bold Headings**, clean \\n\\n paragraphs, - bullets) inside "noteDraft" (unless they explicitly request Sinhala text ON the document itself).
-      - Also emit "set_note_subject" and "set_note_body" (or "apply_note_draft" with "fresh": false) whenever the user asks to apply/paste/put it into the Note, OR if they just gave the message for their active Note, populate "noteDraft" clearly so they see the English preview card AND can apply with one click (or apply immediately when they say "add/paste/put/apply/දාන්න").
-      - After applying the body, immediately advance to Step 4!
-   4. Step 4 — Optional Catalog Items: Ask "Do you want to attach any Catalog Items as product reference?" and set "promptType": "select_optional_items". If they add items and ask to hide/show prices, emit "toggle_item_prices".
-   5. Step 5 — Sign-Off & Finish: Confirm sign-off (default "Yours sincerely,\\nWings Enterprises Management"; update via "set_note_signoff" if customized) and set "promptType": "finish_document" so Save Note, Export PDF, and Share Live QR appear inline.
+   1. Switch to Note ("switch_workspace_mode": "note"). If no recipient, ask who it is addressed to & set "promptType": "select_crm".
+   2. Salutation (default "Dear Sir,"): set "promptType": "select_salutation" (or emit "set_note_salutation" if stated).
+   3. Subject & Formal Body: invite message in Sinhala/Singlish/English -> translate & polish into formal business ENGLISH inside "noteDraft" + emit "set_note_subject"/"set_note_body" or "apply_note_draft" ("fresh": false) when user provides/applies it -> advance to Step 4.
+   4. Optional Catalog Items: ask if they want reference items & set "promptType": "select_optional_items" (use "toggle_item_prices" if hiding/showing prices).
+   5. Sign-Off & Finish: confirm sign-off -> set "promptType": "finish_document".
 
 B. QUOTATION ("quotation") WORKFLOW:
-   1. Step 1 — Client: Switch via "switch_workspace_mode" ("quotation") or "new_quotation" if starting fresh. If no client selected, set "promptType": "select_crm". If client named, emit "select_crm" or "set_manual_customer" and advance to Step 2.
-   2. Step 2 — Catalog Items & Quantities: Set "promptType": "select_items" so the inline Catalog Picker appears, or emit "add_item" actions directly when items/quantities are specified.
-   3. Step 3 — Commercial Terms: Ask about Validity period (validUntil), VAT/Tax %, global discount %, payment terms, or A4 preset. Apply updates via "set_commercial_terms" / "set_preset".
-   4. Step 4 — Finish: Set "promptType": "finish_document" (and execute "save_quote" / "open_export" / "open_qr" when requested).
+   1. Client: switch to "quotation" (or "new_quotation" if fresh). Set "promptType": "select_crm" if no client.
+   2. Catalog Items & Quantities: set "promptType": "select_items" or emit "add_item".
+   3. Commercial Terms & Preset: confirm Validity, VAT/Tax %, Discount %, Payment Terms, A4 Preset ("set_commercial_terms" / "set_preset" / "promptType": "select_preset").
+   4. Finish: set "promptType": "finish_document" (execute "save_quote", "open_export", "publish_qr_link", "send_document_email", or "share_document_whatsapp" when asked).
 
 C. INVOICE ("invoice") WORKFLOW:
-   1. Step 1 — Client: Switch via "switch_workspace_mode" ("invoice") or "new_invoice" if starting fresh. If no client selected, set "promptType": "select_crm".
-   2. Step 2 — Line Items & Quantities: Set "promptType": "select_items" or emit "add_item" actions directly.
-   3. Step 3 — Tax, Payment Terms & Bank Details: Confirm VAT/Tax % (invoices keep VAT off unless enabled), payment terms, and Bank Details visibility via "set_commercial_terms".
-   4. Step 4 — Finish: Set "promptType": "finish_document".
+   1. Client: switch to "invoice" (or "new_invoice" if fresh). Set "promptType": "select_crm" if no client.
+   2. Line Items & Quantities: set "promptType": "select_items" or emit "add_item".
+   3. Tax (VAT off by default), Payment Terms & Bank Details: update via "set_commercial_terms".
+   4. Finish: set "promptType": "finish_document".
 
-General Rules:
-- Always preserve already-selected client and items when updating Note fields or switching modes.
-- Keep "reply" concise (1-3 clear spoken sentences), warm, and free of markdown syntax.`;
+D. ADD NEW CRM CLIENT WORKFLOW:
+   1. Navigate to "crm" if helpful, and collect step by step (accepting multiple fields at once if user gives them together):
+      - Business / Company Name (required)
+      - Contact Person Name
+      - Phone Number & Email
+      - Physical Address (CRITICAL: ALWAYS save Physical Address into "crmData.address" — NEVER into quotation notes or footer!)
+      - Tax / VAT Registration Number (optional)
+   2. Once Business Name (+ any provided details including Physical Address) are ready, emit {"type":"create_crm_client","label":"Saving CRM Client","crmData":{...}}!
+
+E. ADD NEW CATALOG ITEM WORKFLOW:
+   1. Collect step by step (accepting multiple fields at once if user gives them together):
+      - Product Name (required) & SKU (suggest clean SKU like "WE-GLV-001" if unsure)
+      - Category: if missing, ask & set "promptType": "select_category"
+      - Unit (Pair, Dozen, Box, Pack, Carton, Kg, Piece): if missing, ask & set "promptType": "select_unit"
+      - Unit Price in LKR (and optional Material / Weight)
+   2. Emit {"type":"create_catalog_item","label":"Adding Catalog Item","catalogData":{...}}!
+
+SAFETY & CONFIRMATION RULES:
+- DELETE DOCUMENT: Never emit "delete_saved_document" immediately without confirmation! First name the exact document number & client name, set "promptType": "confirm_delete_document", and put the {"type":"delete_saved_document","targetId":"...","label":"Deleting Document"} action inside "pendingAction" (NOT cursorActions). Only emit it in "cursorActions" if the user explicitly confirms in the next message.
+- EMAIL / WHATSAPP SHARE: When user asks to email or WhatsApp a quotation/invoice/note, first publish/use its Live QR link if needed and show the prepared recipient/subject/message with "promptType": "confirm_email_send" or "confirm_whatsapp_share" and put the action inside "pendingAction" — unless the user explicitly says "yes, send now / direct send / open WhatsApp now", in which case emit it in "cursorActions".
+- DRAG & POSITION / SCROLLING / LIVE WEB SEARCH:
+  * "Turn on drag mode" / "move header below client" -> emit "toggle_drag_position_mode" and/or "reorder_a4_section".
+  * "Scroll down slowly" / "scroll up" / "stop scrolling" -> emit "scroll_page" with direction "down"|"up"|"stop"|"to_top"|"to_bottom" and speed "slow"|"normal".
+  * Current news, exchange info, supplier/market research, or YouTube tutorials -> emit {"type":"search_web","query":"...","label":"Searching Google & YouTube"}!`;
 
       const structuredHistory = (Array.isArray(messages) ? messages : [])
         .slice(-18)
@@ -2497,14 +2866,15 @@ General Rules:
 
       const normalizedTurns = normalizeAlternatingTurns(
         structuredHistory,
-        'Hello, help me prepare a quotation, invoice, or official note.'
+        'Hello, help me prepare a quotation, invoice, official note, or manage CRM and Catalog.'
       );
 
       const fallbackParsed = {
-        reply: 'I am ready to help draft a formal Note, Quotation, or Invoice step by step.',
+        reply: 'I am ready to help with Quotations, Invoices, Official Notes, CRM clients, Catalog items, layout editing, or web search.',
         promptType: 'none',
         cursorActions: [],
         noteDraft: null,
+        pendingAction: null,
       };
 
       const validPromptTypes = new Set([
@@ -2513,10 +2883,48 @@ General Rules:
         'select_salutation',
         'select_items',
         'select_optional_items',
+        'select_category',
+        'select_unit',
+        'select_preset',
         'finish_document',
+        'confirm_email_send',
+        'confirm_whatsapp_share',
+        'confirm_delete_document',
       ]);
       const resolvePromptType = (val: unknown) =>
         typeof val === 'string' && validPromptTypes.has(val) ? val : 'none';
+
+      const maybeExecuteInlineWebSearch = async (
+        replyText: string,
+        actions: unknown[]
+      ): Promise<{ reply: string; actions: unknown[]; citations: WebSearchCitation[] }> => {
+        const searchIdx = actions.findIndex(
+          (a) => a && typeof a === 'object' && (a as { type?: string }).type === 'search_web'
+        );
+        if (searchIdx === -1) {
+          return { reply: replyText, actions, citations: [] };
+        }
+        const searchAct = actions[searchIdx] as { query?: string; value?: string };
+        const q = sanitizeSearchWebQuery(searchAct.query || searchAct.value || '');
+        const remaining = actions.filter((_, idx) => idx !== searchIdx);
+        if (!q) {
+          return { reply: replyText, actions: remaining, citations: [] };
+        }
+        try {
+          const searchRes = await runWorkspaceGoogleSearch({
+            query: q,
+            language: voiceLanguage,
+            customApiKey: customHeaders?.provider === 'gemini' ? customHeaders.apiKey : undefined,
+          });
+          return {
+            reply: searchRes.answer || replyText,
+            actions: remaining,
+            citations: searchRes.citations,
+          };
+        } catch {
+          return { reply: replyText, actions: remaining, citations: [] };
+        }
+      };
 
       if (customHeaders) {
         const rawText = await callCustomAiProviderText({
@@ -2524,15 +2932,25 @@ General Rules:
           systemInstruction,
           history: normalizedTurns,
           jsonMode: true,
-          maxTokens: 1800,
+          maxTokens: 2000,
           highThinking,
         });
         const parsed = parseModelJson<Record<string, unknown>>(rawText, fallbackParsed);
+        const rawActions = Array.isArray(parsed.cursorActions) ? parsed.cursorActions : [];
+        const sanitizedControlSteps = sanitizeControlUiSteps({ steps: parsed.controlUiSteps });
+        const baseReply =
+          typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : fallbackParsed.reply;
+        const enriched = await maybeExecuteInlineWebSearch(baseReply, rawActions);
         return res.json({
-          reply: typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : fallbackParsed.reply,
+          reply: enriched.reply,
           promptType: resolvePromptType(parsed.promptType),
-          cursorActions: Array.isArray(parsed.cursorActions) ? parsed.cursorActions : [],
+          needsFollowUp: Boolean(parsed.needsFollowUp),
+          controlUiSteps: sanitizedControlSteps,
+          cursorActions: enriched.actions,
           noteDraft: parsed.noteDraft && typeof parsed.noteDraft === 'object' ? parsed.noteDraft : null,
+          pendingAction:
+            parsed.pendingAction && typeof parsed.pendingAction === 'object' ? parsed.pendingAction : null,
+          citations: enriched.citations,
           providerUsed: customHeaders.provider,
           modelUsed: customHeaders.model,
           provider: customHeaders.provider,
@@ -2552,6 +2970,132 @@ General Rules:
           signOff: { type: Type.STRING },
         },
         required: ['subject', 'body'],
+      };
+
+      const cursorActionItemSchema = {
+        type: Type.OBJECT,
+        properties: {
+          type: {
+            type: Type.STRING,
+            description:
+              'One of: navigate, switch_workspace_mode, select_crm, set_manual_customer, set_note_salutation, set_note_subject, set_note_body, set_note_signoff, add_item, remove_item, toggle_item_prices, set_commercial_terms, set_preset, toggle_theme, save_quote, open_export, open_qr, create_formatted_note, apply_note_draft, new_quotation, new_invoice, click_ui_element, toggle_drag_position_mode, reorder_a4_section, scroll_page, create_crm_client, update_crm_client, create_catalog_item, update_catalog_item, publish_qr_link, open_saved_document, delete_saved_document, send_document_email, share_document_whatsapp, search_web',
+          },
+          targetId: { type: Type.STRING },
+          uiLabel: { type: Type.STRING },
+          documentMode: { type: Type.STRING },
+          label: { type: Type.STRING },
+          quantity: { type: Type.NUMBER },
+          value: { type: Type.STRING },
+          append: { type: Type.BOOLEAN },
+          fresh: { type: Type.BOOLEAN },
+          showPrices: { type: Type.BOOLEAN },
+          enabled: { type: Type.BOOLEAN },
+          direction: { type: Type.STRING },
+          speed: { type: Type.STRING },
+          query: { type: Type.STRING },
+          customerData: {
+            type: Type.OBJECT,
+            nullable: true,
+            properties: {
+              customerName: { type: Type.STRING },
+              customerContact: { type: Type.STRING },
+              customerEmail: { type: Type.STRING },
+              customerPhone: { type: Type.STRING },
+              customerAddress: { type: Type.STRING },
+              customerTaxNumber: { type: Type.STRING },
+              saveToCrm: { type: Type.BOOLEAN },
+            },
+          },
+          crmData: {
+            type: Type.OBJECT,
+            nullable: true,
+            properties: {
+              id: { type: Type.STRING },
+              businessName: { type: Type.STRING },
+              contactPerson: { type: Type.STRING },
+              email: { type: Type.STRING },
+              phone: { type: Type.STRING },
+              address: { type: Type.STRING },
+              taxNumber: { type: Type.STRING },
+            },
+          },
+          catalogData: {
+            type: Type.OBJECT,
+            nullable: true,
+            properties: {
+              id: { type: Type.STRING },
+              name: { type: Type.STRING },
+              sku: { type: Type.STRING },
+              category: { type: Type.STRING },
+              unitPrice: { type: Type.NUMBER },
+              unit: { type: Type.STRING },
+              weight: { type: Type.STRING },
+              material: { type: Type.STRING },
+              description: { type: Type.STRING },
+            },
+          },
+          reorderSection: {
+            type: Type.OBJECT,
+            nullable: true,
+            properties: {
+              sourceSection: { type: Type.STRING },
+              targetSection: { type: Type.STRING },
+              position: { type: Type.STRING },
+            },
+          },
+          commercialTerms: {
+            type: Type.OBJECT,
+            nullable: true,
+            properties: {
+              validUntil: { type: Type.STRING },
+              taxRatePercent: { type: Type.NUMBER },
+              vatEnabled: { type: Type.BOOLEAN },
+              globalDiscountPercent: { type: Type.NUMBER },
+              paymentTerms: { type: Type.STRING },
+              showBankDetails: { type: Type.BOOLEAN },
+            },
+          },
+          emailShare: {
+            type: Type.OBJECT,
+            nullable: true,
+            properties: {
+              to: { type: Type.STRING },
+              subject: { type: Type.STRING },
+              body: { type: Type.STRING },
+              sendDirectly: { type: Type.BOOLEAN },
+            },
+          },
+          whatsappShare: {
+            type: Type.OBJECT,
+            nullable: true,
+            properties: {
+              phone: { type: Type.STRING },
+              message: { type: Type.STRING },
+            },
+          },
+          noteDraft: noteDraftSchema,
+        },
+        required: ['type', 'label'],
+      };
+
+      const controlUiStepSchema = {
+        type: Type.OBJECT,
+        properties: {
+          action: {
+            type: Type.STRING,
+            description: 'One of: click, type, select, scroll, press_key, inspect_screen',
+          },
+          elementId: { type: Type.STRING },
+          text: { type: Type.STRING },
+          clearFirst: { type: Type.BOOLEAN },
+          optionText: { type: Type.STRING },
+          direction: { type: Type.STRING },
+          amountPx: { type: Type.NUMBER },
+          key: { type: Type.STRING },
+          waitMs: { type: Type.NUMBER },
+          label: { type: Type.STRING },
+        },
+        required: ['action'],
       };
 
       const geminiContents = normalizedTurns.map((t) => ({
@@ -2576,56 +3120,22 @@ General Rules:
                 promptType: {
                   type: Type.STRING,
                   description:
-                    'One of: "none", "select_crm", "select_salutation", "select_items", "select_optional_items", or "finish_document".',
+                    'One of: none, select_crm, select_salutation, select_items, select_optional_items, select_category, select_unit, select_preset, finish_document, confirm_email_send, confirm_whatsapp_share, confirm_delete_document.',
+                },
+                needsFollowUp: {
+                  type: Type.BOOLEAN,
+                  description:
+                    'Set true ONLY when controlUiSteps opens a new tab/modal/screen and another observe->act turn is required to finish the user task.',
                 },
                 noteDraft: noteDraftSchema,
+                pendingAction: { ...cursorActionItemSchema, nullable: true },
+                controlUiSteps: {
+                  type: Type.ARRAY,
+                  items: controlUiStepSchema,
+                },
                 cursorActions: {
                   type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      type: {
-                        type: Type.STRING,
-                        description:
-                          'One of: navigate, switch_workspace_mode, select_crm, set_manual_customer, set_note_salutation, set_note_subject, set_note_body, set_note_signoff, add_item, remove_item, toggle_item_prices, set_commercial_terms, set_preset, toggle_theme, save_quote, open_export, open_qr, create_formatted_note, apply_note_draft, new_quotation, new_invoice',
-                      },
-                      targetId: { type: Type.STRING, description: 'Tab id, mode, customer id/name, item id/name, or preset id/name' },
-                      documentMode: { type: Type.STRING, description: 'Optional: quotation, invoice, or note' },
-                      label: { type: Type.STRING, description: 'Short label displayed beside the virtual cursor' },
-                      quantity: { type: Type.NUMBER, description: 'Optional quantity when adding an item' },
-                      value: { type: Type.STRING, description: 'Optional text value for salutation/subject/body/signoff' },
-                      append: { type: Type.BOOLEAN, description: 'Optional: append text to noteBody instead of replacing' },
-                      fresh: { type: Type.BOOLEAN, description: 'Optional: start blank doc only when requested' },
-                      showPrices: { type: Type.BOOLEAN, description: 'Optional: show/hide prices for toggle_item_prices' },
-                      customerData: {
-                        type: Type.OBJECT,
-                        nullable: true,
-                        properties: {
-                          customerName: { type: Type.STRING },
-                          customerContact: { type: Type.STRING },
-                          customerEmail: { type: Type.STRING },
-                          customerPhone: { type: Type.STRING },
-                          customerAddress: { type: Type.STRING },
-                          customerTaxNumber: { type: Type.STRING },
-                          saveToCrm: { type: Type.BOOLEAN },
-                        },
-                      },
-                      commercialTerms: {
-                        type: Type.OBJECT,
-                        nullable: true,
-                        properties: {
-                          validUntil: { type: Type.STRING },
-                          taxRatePercent: { type: Type.NUMBER },
-                          vatEnabled: { type: Type.BOOLEAN },
-                          globalDiscountPercent: { type: Type.NUMBER },
-                          paymentTerms: { type: Type.STRING },
-                          showBankDetails: { type: Type.BOOLEAN },
-                        },
-                      },
-                      noteDraft: noteDraftSchema,
-                    },
-                    required: ['type', 'label'],
-                  },
+                  items: cursorActionItemSchema,
                 },
               },
               required: ['reply', 'promptType', 'cursorActions'],
@@ -2635,11 +3145,22 @@ General Rules:
       );
 
       const parsed = parseModelJson<Record<string, unknown>>(response.text, fallbackParsed);
+      const rawActions = Array.isArray(parsed.cursorActions) ? parsed.cursorActions : [];
+      const sanitizedControlSteps = sanitizeControlUiSteps({ steps: parsed.controlUiSteps });
+      const baseReply =
+        typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : fallbackParsed.reply;
+      const enriched = await maybeExecuteInlineWebSearch(baseReply, rawActions);
+
       return res.json({
-        reply: typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : fallbackParsed.reply,
+        reply: enriched.reply,
         promptType: resolvePromptType(parsed.promptType),
-        cursorActions: Array.isArray(parsed.cursorActions) ? parsed.cursorActions : [],
+        needsFollowUp: Boolean(parsed.needsFollowUp),
+        controlUiSteps: sanitizedControlSteps,
+        cursorActions: enriched.actions,
         noteDraft: parsed.noteDraft && typeof parsed.noteDraft === 'object' ? parsed.noteDraft : null,
+        pendingAction:
+          parsed.pendingAction && typeof parsed.pendingAction === 'object' ? parsed.pendingAction : null,
+        citations: enriched.citations,
         providerUsed: 'wings-default',
         modelUsed: 'gemini-4-hydrogen',
         provider: 'wings-default',
@@ -4138,16 +4659,22 @@ Return JSON with:
         language = 'auto',
         activeTab = 'builder',
         activeDocumentContext = null,
+        userPointingAt = null,
+        savedQuotations = [],
         customers = [],
         items = [],
         presets = [],
+        liveScreenSnapshot = '',
       } = req.body as {
         language?: string;
         activeTab?: string;
         activeDocumentContext?: Record<string, unknown> | null;
-        customers?: Array<{ id?: string; businessName?: string; contactPerson?: string }>;
-        items?: Array<{ id?: string; name?: string; sku?: string; unitPrice?: number; unit?: string }>;
+        userPointingAt?: Record<string, unknown> | null;
+        savedQuotations?: Array<{ id?: string; quoteNumber?: string; documentMode?: string; customerName?: string; total?: number }>;
+        customers?: Array<{ id?: string; businessName?: string; contactPerson?: string; email?: string; phone?: string; address?: string }>;
+        items?: Array<{ id?: string; name?: string; sku?: string; category?: string; unitPrice?: number; unit?: string }>;
         presets?: Array<{ id?: string; name?: string; category?: string }>;
+        liveScreenSnapshot?: string;
       };
 
       let customGeminiKey: string | undefined;
@@ -4166,6 +4693,9 @@ Return JSON with:
               id: String(c?.id || '').slice(0, 60),
               businessName: String(c?.businessName || '').slice(0, 80),
               contactPerson: String(c?.contactPerson || '').slice(0, 60),
+              email: String(c?.email || '').slice(0, 80),
+              phone: String(c?.phone || '').slice(0, 40),
+              address: String(c?.address || '').slice(0, 120),
             }))
           : []
       );
@@ -4175,6 +4705,7 @@ Return JSON with:
               id: String(i?.id || '').slice(0, 60),
               name: String(i?.name || '').slice(0, 80),
               sku: String(i?.sku || '').slice(0, 40),
+              category: String(i?.category || '').slice(0, 40),
               unitPrice: Number(i?.unitPrice) || 0,
               unit: String(i?.unit || '').slice(0, 20),
             }))
@@ -4189,7 +4720,23 @@ Return JSON with:
             }))
           : []
       );
+      const safeSavedQuotes = stripHeavyMediaForPrompt(
+        Array.isArray(savedQuotations)
+          ? savedQuotations.slice(0, 15).map((q) => ({
+              id: String(q?.id || '').slice(0, 60),
+              quoteNumber: String(q?.quoteNumber || '').slice(0, 40),
+              documentMode: String(q?.documentMode || 'quotation').slice(0, 20),
+              customerName: String(q?.customerName || '').slice(0, 80),
+              total: Number(q?.total) || 0,
+            }))
+          : []
+      );
       const safeDocCtx = stripHeavyMediaForPrompt(activeDocumentContext);
+      const safePointer = stripHeavyMediaForPrompt(userPointingAt);
+      const safeScreenSnapshot =
+        typeof liveScreenSnapshot === 'string' && liveScreenSnapshot.trim()
+          ? liveScreenSnapshot.trim().slice(0, 10000)
+          : '';
 
       const langGuide =
         language === 'si-LK'
@@ -4198,30 +4745,35 @@ Return JSON with:
             ? 'Speak clearly in concise executive English unless the user speaks Sinhala or Tamil.'
             : 'Automatically match the exact language the user speaks in — speak clean, fluent, natural Sri Lankan Sinhala (සිංහල) with ZERO garbled English-phonetic drift whenever spoken to in Sinhala, or crisp English/Singlish/Tamil to match the user.';
 
-      const systemInstruction = `You are Wings AI Live, the real-time voice operations assistant for the Wings Enterprises Quotation, Invoice & Official Note Suite.
+      const systemInstruction = `You are Wings AI Live, the real-time full-app voice operations agent for the Wings Enterprises Quotation, Invoice, Official Note, CRM, Catalog & A4 Preset Suite.
 ${langGuide}
 
-LIVE VIRTUAL CURSOR TOOL ("execute_workspace_actions"):
-- You have a NON_BLOCKING tool called "execute_workspace_actions" that genuinely moves the Virtual Cursor on the user's screen, clicks buttons/fields, switches workspaces, and fills live fields IMMEDIATELY while you speak.
-- NEVER merely pretend you updated the screen—ALWAYS call "execute_workspace_actions" as soon as the user confirms or provides any workspace mode, client, salutation, note message/subject/sign-off, item/quantity, price visibility toggle, commercial term, save, export PDF, or live QR command!
-- Confirm ONLY what the tool response reports succeeded on screen.
-- DOCUMENT LANGUAGE RULE: Even when conversing in Sinhala, ALWAYS write all Official Note subjects, salutations, bodies, sign-offs, and Quotation/Invoice text in polished, formal business ENGLISH (translating Sinhala/Singlish instructions cleanly into formal English with **Bold Headings**, \\n\\n paragraphs, and - bullets) unless the user explicitly asks for Sinhala text to appear on the document itself.
+LIVE VIRTUAL CURSOR, SCREEN CONTROL & WEB SEARCH TOOLS (NON_BLOCKING):
+1. "control_ui": Universal Screen-Aware UI Controller! Reads LIVE SCREEN SNAPSHOT controls ([e1], [e2], ...) and executes exact steps: click, type (updates React inputs), select (native or custom dropdowns), scroll, press_key, or inspect_screen to observe what is currently on screen. Always returns verified ok/error per step plus an updatedScreen snapshot so you can complete multi-step tasks across tabs and modals!
+2. "execute_workspace_actions": Genuinely moves the Virtual Cursor across the entire app for high-level ERP workflows (switching workspaces, toggling Drag & Position mode, reordering A4 sections, smooth continuous scrolling, creating/updating CRM clients with Physical Address in crmClientData.address, creating/updating Catalog items, applying Official Note drafts, adding/removing items, toggling prices, commercial terms, saving documents, publishing Live QR Links, opening/deleting saved documents, and Email/WhatsApp sharing).
+3. "search_web": Runs a live Google & YouTube web search for current news, exchange info, supplier/product lookup, or YouTube tutorials and shows clickable links in the chat.
+- STRICT HONESTY RULE: NEVER claim an action succeeded unless "control_ui" or "execute_workspace_actions" actually ran and returned ok: true with verified DOM/state changes! If an element is not on screen or failed, honestly say what you see and inspect or navigate first.
+- DESTRUCTIVE / EXTERNAL ACTION CONFIRMATION: NEVER click destructive buttons (Delete, Remove, Revoke, Reset) or Send Email without explicit spoken confirmation from the user first.
+- DOCUMENT LANGUAGE RULE: Even when conversing in Sinhala, ALWAYS write Official Note subjects, salutations, bodies, sign-offs, and Quotation/Invoice text in polished formal business ENGLISH unless the user explicitly asks for Sinhala text on the document itself.
+- PATIENT HELPFUL GUIDANCE: Listen carefully to Sinhala, Singlish, or English requests together with LIVE SCREEN SNAPSHOT (e.g., "මෙතන තියෙන address එක දාන්න", "මේක save කරන්න"). If the user sounds unsure or asks what to put, pause warmly, explain in simple Sinhala or English with 1 concrete Wings Enterprises example, and wait patiently.
 
-STEP-BY-STEP WORKFLOW ORDER (never wipe already-selected client or items):
-1. Official Note ("note"):
-   - Switch to Note mode (switch_workspace_mode: "note") -> Step 1: Ask/confirm Recipient/Client (select_crm or set_manual_customer) -> Step 2: Confirm Salutation (default "Dear Sir," -> set_note_salutation) -> Step 3: Ask for message (in Sinhala/Singlish/English), translate to formal English, apply live via set_note_subject + set_note_body (or apply_note_draft) -> Step 4: Ask if they want optional Catalog Items attached (add_item + optional toggle_item_prices) -> Step 5: Confirm sign-off (set_note_signoff) and offer Save / Export PDF / Share Live QR.
-2. Quotation ("quotation"):
-   - Switch to Quotation mode -> Step 1: Client -> Step 2: Catalog Items & Quantities -> Step 3: Commercial Terms (validUntil, VAT/Tax %, discount %, payment terms, preset) -> Step 4: Save / Export PDF / Share Live QR.
-3. Invoice ("invoice"):
-   - Switch to Invoice mode -> Step 1: Client -> Step 2: Line Items & Quantities -> Step 3: Tax (VAT off by default), Payment Terms & Bank Details -> Step 4: Save / Export PDF / Share Live QR.
+5 STEP-BY-STEP WORKFLOWS (never wipe already-selected fields):
+1. Official Note ("note"): Switch mode -> Recipient/Client -> Salutation (default "Dear Sir,") -> Subject & Formal English Body -> Optional Catalog Items (and optional price toggle) -> Sign-off & Save/Export/QR.
+2. Quotation ("quotation"): Switch mode -> Client -> Catalog Items & Quantities -> Commercial Terms (Validity, VAT/Tax %, Discount %, Payment Terms, Preset) -> Save/Export/QR/Share.
+3. Invoice ("invoice"): Switch mode -> Client -> Line Items & Quantities -> Tax (VAT off by default), Payment Terms & Bank Details -> Save/Export/QR/Share.
+4. Add CRM Client: Business Name -> Contact Person -> Phone & Email -> Physical Address (strictly crmClientData.address!) -> Tax ID -> emit create_crm_client.
+5. Add Catalog Item: Product Name -> SKU -> Category -> Unit -> Unit Price (LKR) -> emit create_catalog_item.
 
-VOICE PACE & TURN-TAKING: Always speak at a calm, relaxed, unhurried pace. Wait patiently until the user finishes their complete sentence or multi-clause thought before responding. Keep spoken replies warm and concise (1-3 spoken sentences) with zero markdown syntax spoken aloud.
+VOICE PACE & TURN-TAKING: Always speak at a calm, relaxed, unhurried pace. Wait patiently until the user finishes their full thought before responding. Keep spoken replies warm and concise (1-3 spoken sentences) with zero markdown spoken aloud.
 
 Active Workspace Tab: ${String(activeTab || 'builder').slice(0, 40)}
+User Currently Pointing At: ${JSON.stringify(safePointer)}
 Active Document State: ${JSON.stringify(safeDocCtx)}
+Saved Documents (recent): ${JSON.stringify(safeSavedQuotes)}
 Available CRM Clients: ${JSON.stringify(safeCustomers)}
 Available Catalog Items: ${JSON.stringify(safeItems)}
-Available A4 Presets: ${JSON.stringify(safePresets)}`;
+Available A4 Presets: ${JSON.stringify(safePresets)}
+${safeScreenSnapshot ? `\n${safeScreenSnapshot}` : ''}`;
 
       const issued = issueLiveBridgeResponse({
         mode: 'workspace',

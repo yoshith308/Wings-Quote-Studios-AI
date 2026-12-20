@@ -29,6 +29,16 @@ import {
   Download,
   QrCode,
   MessageSquare,
+  Globe,
+  Youtube,
+  Mail,
+  MessageCircle,
+  ExternalLink,
+  AlertTriangle,
+  Layers,
+  Tag,
+  Move,
+  Square,
 } from 'lucide-react';
 import type {
   CatalogItem,
@@ -38,6 +48,8 @@ import type {
   NoteDraftPayload,
   Quotation,
   TemplatePreset,
+  UserPointerContext,
+  WebSearchCitation,
 } from '../types';
 import { formatMoney } from '../utils/calculations';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
@@ -62,6 +74,12 @@ import {
   type AiChatSession,
   type AiInlinePickerType,
 } from '../utils/aiChatHistory';
+import {
+  captureLiveScreenSnapshot,
+  executeUniversalUiSteps,
+  type UniversalExecutionResult,
+  type UniversalUiStep,
+} from '../utils/universalDomAgent';
 import { LiveVoiceStage, type LiveVoiceLanguage } from './LiveVoiceStage';
 import { LiquidGlassVoiceOrb } from './LiquidGlassVoiceOrb';
 
@@ -70,6 +88,7 @@ interface AiAssistantOverlayProps {
   onClose: () => void;
   activeTab: NavTab;
   activeQuotation?: Quotation;
+  quotations?: Quotation[];
   customers: Customer[];
   catalogItems: CatalogItem[];
   presets: TemplatePreset[];
@@ -92,6 +111,36 @@ const SALUTATION_QUICK_CHIPS = [
   { label: 'Dear Sir / Madam,', value: 'Dear Sir / Madam,' },
   { label: 'Dear Valued Partner,', value: 'Dear Valued Partner,' },
 ] as const;
+
+const CATALOG_CATEGORY_CHIPS = [
+  'Industrial Gloves',
+  'Safety Gear',
+  'Cotton & Knitted',
+  'Nitrile & Coated',
+  'Raw Materials',
+  'Packaging',
+  'General',
+] as const;
+
+const CATALOG_UNIT_CHIPS = [
+  'Pair',
+  'Dozen',
+  'Box',
+  'Pack',
+  'Carton',
+  'Kg',
+  'Piece',
+  'Set',
+] as const;
+
+function isSafeExternalUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
 
 function getRequiredBuilderSubTab(action: CursorAction): 'details' | 'items' | null {
   switch (action.type) {
@@ -116,8 +165,10 @@ function getRequiredBuilderSubTab(action: CursorAction): 'details' | 'items' | n
 
 function getTargetSelector(action: CursorAction): string | null {
   switch (action.type) {
-    case 'navigate':
-      return action.targetId ? `[data-cursor-target="nav-${action.targetId}"]` : null;
+    case 'navigate': {
+      const target = action.targetId === 'quotes' ? 'quotations' : action.targetId;
+      return target ? `[data-cursor-target="nav-${target}"]` : null;
+    }
     case 'switch_workspace_mode': {
       const m = (action.documentMode || action.targetId || 'quotation').toLowerCase();
       if (m === 'invoice') return '[data-ai-target="workspace-mode-invoice"]';
@@ -128,6 +179,12 @@ function getTargetSelector(action: CursorAction): string | null {
       return '[data-cursor-target="builder-crm-select"], [data-ai-target="field-customer-name"]';
     case 'set_manual_customer':
       return '[data-ai-target="field-customer-name"]';
+    case 'create_crm_client':
+    case 'update_crm_client':
+      return '[data-cursor-target="nav-crm"], [data-ai-target="crm-list"]';
+    case 'create_catalog_item':
+    case 'update_catalog_item':
+      return '[data-cursor-target="nav-catalog"], [data-ai-target="catalog-list"]';
     case 'set_note_salutation':
       return '[data-ai-target="field-note-salutation"]';
     case 'set_note_subject':
@@ -145,6 +202,14 @@ function getTargetSelector(action: CursorAction): string | null {
       return '[data-ai-target="field-payment-terms"], [data-ai-target="field-valid-until"]';
     case 'set_preset':
       return '[data-cursor-target="builder-preset-select"]';
+    case 'toggle_drag_position_mode':
+      return '[data-ai-target="btn-drag-position"], [data-testid="toggle-canvas-drag-mode"]';
+    case 'reorder_a4_section': {
+      const move = action.sectionMove || action.reorderSection;
+      return move?.sourceSection
+        ? `[data-ai-target="a4-section-${move.sourceSection}"], [data-ai-target="a4-live-preview"]`
+        : '[data-ai-target="a4-live-preview"]';
+    }
     case 'toggle_theme':
       return '[data-cursor-target="theme-toggle"]';
     case 'save_quote':
@@ -152,7 +217,13 @@ function getTargetSelector(action: CursorAction): string | null {
     case 'open_export':
       return '[data-ai-target="btn-export-pdf"], [data-cursor-target="builder-export"]';
     case 'open_qr':
+    case 'publish_qr_link':
       return '[data-ai-target="btn-share-qr"], [data-cursor-target="builder-qr"]';
+    case 'open_saved_document':
+    case 'delete_saved_document':
+      return action.targetId
+        ? `[data-quote-id="${action.targetId}"], [data-testid="saved-doc-row-${action.targetId}"], [data-cursor-target="nav-quotations"]`
+        : '[data-cursor-target="nav-quotations"]';
     case 'create_formatted_note':
     case 'apply_note_draft':
       return '[data-ai-target="field-note-subject"], [data-ai-target="workspace-mode-note"], [data-cursor-target="nav-builder"]';
@@ -165,17 +236,59 @@ function getTargetSelector(action: CursorAction): string | null {
   }
 }
 
+function findUiElementByTargetOrLabel(
+  targetId?: string,
+  uiLabel?: string
+): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  const drawer = document.querySelector('[data-testid="ai-cursor-drawer"]');
+  const isOutsideDrawer = (el: Element | null): el is HTMLElement =>
+    Boolean(el && el instanceof HTMLElement && (!drawer || !drawer.contains(el)));
+
+  const cleanTarget = (targetId || '').trim();
+  if (cleanTarget) {
+    const safeAttr = cleanTarget.replace(/"/g, '');
+    const directSelectors = [
+      `[data-ai-target="${safeAttr}"]`,
+      `[data-cursor-target="${safeAttr}"]`,
+      `[data-testid="${safeAttr}"]`,
+      `[data-quote-id="${safeAttr}"]`,
+      `[data-crm-id="${safeAttr}"]`,
+      `[data-catalog-id="${safeAttr}"]`,
+    ];
+    for (const sel of directSelectors) {
+      const hit = document.querySelector(sel);
+      if (isOutsideDrawer(hit)) return hit;
+    }
+  }
+
+  const needle = (uiLabel || cleanTarget).trim().toLowerCase();
+  if (!needle) return null;
+
+  const candidates = Array.from(
+    document.querySelectorAll('button, a, [role="tab"], [role="button"], select, input, label')
+  );
+  let partialMatch: HTMLElement | null = null;
+  for (const el of candidates) {
+    if (!isOutsideDrawer(el)) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    const aria = (el.getAttribute('aria-label') || '').trim().toLowerCase();
+    const title = (el.getAttribute('title') || '').trim().toLowerCase();
+    const text = (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (aria === needle || title === needle || text === needle) {
+      return el;
+    }
+    if (!partialMatch && (aria.includes(needle) || title.includes(needle) || text.includes(needle))) {
+      partialMatch = el;
+    }
+  }
+  return partialMatch;
+}
+
 function flashHighlightElement(el: Element | null) {
   if (!el || !(el instanceof HTMLElement)) return;
-  try {
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  } catch {
-    // ignore
-  }
-  const prevTransition = el.style.transition;
-  const prevBoxShadow = el.style.boxShadow;
-  el.style.transition = 'box-shadow 260ms ease';
-  el.style.boxShadow = '0 0 0 3px rgba(14, 165, 233, 0.45), 0 8px 24px rgba(14, 165, 233, 0.18)';
+  el.classList.add('ring-2', 'ring-sky-500/60', 'ring-offset-1');
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
     try {
       el.focus({ preventScroll: true });
@@ -184,9 +297,8 @@ function flashHighlightElement(el: Element | null) {
     }
   }
   window.setTimeout(() => {
-    el.style.boxShadow = prevBoxShadow;
-    el.style.transition = prevTransition;
-  }, 900);
+    el.classList.remove('ring-2', 'ring-sky-500/60', 'ring-offset-1');
+  }, 950);
 }
 
 function formatRelativeTimestamp(iso: string): string {
@@ -273,6 +385,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
   onClose,
   activeTab,
   activeQuotation,
+  quotations = [],
   customers,
   catalogItems,
   presets,
@@ -383,11 +496,26 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
   const [showNewClientInline, setShowNewClientInline] = useState(false);
   const [newClientName, setNewClientName] = useState('');
   const [newClientContact, setNewClientContact] = useState('');
+  const [newClientAddress, setNewClientAddress] = useState('');
   const [newClientSaveCrm, setNewClientSaveCrm] = useState(false);
   const [customSalutation, setCustomSalutation] = useState('');
+  const [customCategoryInput, setCustomCategoryInput] = useState('');
+  const [customUnitInput, setCustomUnitInput] = useState('');
   const [optionalItemsExpanded, setOptionalItemsExpanded] = useState(false);
   const [itemSearch, setItemSearch] = useState('');
   const [selectedItemQtys, setSelectedItemQtys] = useState<Record<string, number>>({});
+  const [webSearchMode, setWebSearchMode] = useState(false);
+
+  // Real-time user pointer awareness & smooth continuous scroll refs
+  const [userPointingBadge, setUserPointingBadge] = useState<UserPointerContext | null>(null);
+  const userPointingAtRef = useRef<UserPointerContext | null>(null);
+  const lastHoveredElRef = useRef<Element | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const scrollActiveRef = useRef(false);
+
+  // Universal Screen-Aware Agent loop abort & live status
+  const agentLoopAbortRef = useRef(false);
+  const [agentLoopStatus, setAgentLoopStatus] = useState<string>('');
 
   // Live Voice Stage state (Gemini-Live-inspired full-panel voice experience)
   const [liveOpen, setLiveOpen] = useState(false);
@@ -408,6 +536,199 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
     label: '',
     clicking: false,
   });
+
+  const stopContinuousScroll = useCallback(() => {
+    scrollActiveRef.current = false;
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+  }, []);
+
+  const startContinuousScroll = useCallback(
+    (direction: 'down' | 'up', speed: 'slow' | 'normal' = 'slow') => {
+      if (typeof window === 'undefined') return;
+      stopContinuousScroll();
+      scrollActiveRef.current = true;
+      const pxPerSec = speed === 'normal' ? 135 : 46;
+      const dirSign = direction === 'up' ? -1 : 1;
+      let lastTs = performance.now();
+
+      const step = (now: number) => {
+        if (!scrollActiveRef.current) return;
+        const dtSec = Math.min(0.1, Math.max(0.008, (now - lastTs) / 1000));
+        lastTs = now;
+        const deltaY = dirSign * pxPerSec * dtSec;
+        const maxScroll = Math.max(
+          0,
+          document.documentElement.scrollHeight - window.innerHeight
+        );
+        const before = window.scrollY;
+        window.scrollBy({ top: deltaY, behavior: 'auto' });
+        const after = window.scrollY;
+        if (
+          (dirSign > 0 && after >= maxScroll - 2) ||
+          (dirSign < 0 && after <= 2) ||
+          (Math.abs(deltaY) >= 1 && Math.abs(after - before) < 0.1 && (after <= 1 || after >= maxScroll - 1))
+        ) {
+          stopContinuousScroll();
+          return;
+        }
+        scrollRafRef.current = window.requestAnimationFrame(step);
+      };
+      scrollRafRef.current = window.requestAnimationFrame(step);
+    },
+    [stopContinuousScroll]
+  );
+
+  // Cancel continuous AI scrolling immediately on any manual user wheel/touch/key/click interaction
+  useEffect(() => {
+    if (!open) {
+      stopContinuousScroll();
+      return;
+    }
+    const cancelOnManual = () => {
+      if (scrollActiveRef.current) stopContinuousScroll();
+    };
+    window.addEventListener('wheel', cancelOnManual, { passive: true });
+    window.addEventListener('touchstart', cancelOnManual, { passive: true });
+    window.addEventListener('keydown', cancelOnManual);
+    return () => {
+      window.removeEventListener('wheel', cancelOnManual);
+      window.removeEventListener('touchstart', cancelOnManual);
+      window.removeEventListener('keydown', cancelOnManual);
+      stopContinuousScroll();
+    };
+  }, [open, stopContinuousScroll]);
+
+  // Real-time throttled user pointer awareness (dwell > 600ms or wiggle/circle gesture)
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') {
+      userPointingAtRef.current = null;
+      setUserPointingBadge(null);
+      return;
+    }
+    let lastSampleAt = 0;
+    let currentKey = '';
+    let dwellStart = Date.now();
+    let lastX = 0;
+    let lastDxSign = 0;
+    let flips: number[] = [];
+    let highlightedEl: HTMLElement | null = null;
+
+    const clearRing = () => {
+      if (highlightedEl) {
+        highlightedEl.classList.remove('ring-1', 'ring-sky-500/45');
+        highlightedEl = null;
+      }
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      const now = Date.now();
+      if (now - lastSampleAt < 150) return;
+      lastSampleAt = now;
+
+      const drawer = document.querySelector('[data-testid="ai-cursor-drawer"]');
+      const rawTarget = document.elementFromPoint(ev.clientX, ev.clientY);
+      if (
+        !rawTarget ||
+        (drawer && drawer.contains(rawTarget)) ||
+        rawTarget.closest?.('[data-ai-overlay-root="true"]')
+      ) {
+        return;
+      }
+      lastHoveredElRef.current = rawTarget;
+
+      const dx = ev.clientX - lastX;
+      lastX = ev.clientX;
+      const dxSign = dx > 5 ? 1 : dx < -5 ? -1 : 0;
+      if (dxSign !== 0 && lastDxSign !== 0 && dxSign !== lastDxSign) {
+        flips = [...flips.filter((t) => now - t < 1200), now];
+      }
+      if (dxSign !== 0) lastDxSign = dxSign;
+
+      const quoteEl = rawTarget.closest('[data-quote-id]') as HTMLElement | null;
+      const crmEl = rawTarget.closest('[data-crm-id]') as HTMLElement | null;
+      const catalogEl = rawTarget.closest('[data-catalog-id]') as HTMLElement | null;
+      const targetEl = rawTarget.closest('[data-ai-target], [data-cursor-target]') as HTMLElement | null;
+
+      let nextCtx: UserPointerContext | null = null;
+      let matchEl: HTMLElement | null = null;
+      if (quoteEl) {
+        matchEl = quoteEl;
+        nextCtx = {
+          type: 'quote',
+          id: quoteEl.getAttribute('data-quote-id') || '',
+          label: quoteEl.getAttribute('data-quote-label') || 'Saved Document',
+        };
+      } else if (crmEl) {
+        matchEl = crmEl;
+        nextCtx = {
+          type: 'crm',
+          id: crmEl.getAttribute('data-crm-id') || '',
+          label: crmEl.getAttribute('data-crm-label') || 'CRM Client',
+        };
+      } else if (catalogEl) {
+        matchEl = catalogEl;
+        nextCtx = {
+          type: 'catalog',
+          id: catalogEl.getAttribute('data-catalog-id') || '',
+          label: catalogEl.getAttribute('data-catalog-label') || 'Catalog Item',
+        };
+      } else if (targetEl) {
+        matchEl = targetEl;
+        const tid =
+          targetEl.getAttribute('data-ai-target') ||
+          targetEl.getAttribute('data-cursor-target') ||
+          '';
+        nextCtx = {
+          type: 'section',
+          id: tid,
+          label:
+            targetEl.getAttribute('aria-label') ||
+            (targetEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60) ||
+            tid,
+        };
+      }
+
+      if (!nextCtx) return;
+      const key = `${nextCtx.type}:${nextCtx.id}`;
+      if (key !== currentKey) {
+        currentKey = key;
+        dwellStart = now;
+        flips = [];
+        clearRing();
+      }
+      const dwellMs = now - dwellStart;
+      const gesture: 'hover' | 'dwell' | 'wiggle' =
+        flips.length >= 3 ? 'wiggle' : dwellMs >= 600 ? 'dwell' : 'hover';
+
+      const enriched: UserPointerContext = {
+        ...nextCtx,
+        dwellMs,
+        gesture,
+      };
+      userPointingAtRef.current = enriched;
+
+      if (
+        (nextCtx.type === 'quote' || nextCtx.type === 'crm' || nextCtx.type === 'catalog') &&
+        (gesture === 'dwell' || gesture === 'wiggle')
+      ) {
+        if (highlightedEl !== matchEl) {
+          clearRing();
+          highlightedEl = matchEl;
+          highlightedEl?.classList.add('ring-1', 'ring-sky-500/45');
+        }
+        setUserPointingBadge(enriched);
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      clearRing();
+    };
+  }, [open]);
 
   useEffect(() => {
     if (open) {
@@ -622,6 +943,24 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         clicking: false,
       });
 
+      const scrollAndMeasureCenter = async (
+        el: Element | null
+      ): Promise<{ x: number; y: number } | null> => {
+        if (!el || typeof window === 'undefined') return null;
+        try {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+        } catch {
+          // ignore
+        }
+        await new Promise((r) => setTimeout(r, 220));
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        return {
+          x: Math.max(18, Math.min(window.innerWidth - 36, rect.left + rect.width / 2)),
+          y: Math.max(18, Math.min(window.innerHeight - 36, rect.top + rect.height / 2)),
+        };
+      };
+
       const glideAndClickSelector = async (selector: string | null, label: string) => {
         let targetX = typeof window !== 'undefined' ? window.innerWidth * 0.42 : 420;
         let targetY = typeof window !== 'undefined' ? window.innerHeight * 0.34 : 260;
@@ -629,12 +968,10 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
 
         if (selector && typeof document !== 'undefined') {
           foundEl = document.querySelector(selector);
-          if (foundEl) {
-            const rect = foundEl.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0) {
-              targetX = Math.max(24, Math.min(window.innerWidth - 60, rect.left + rect.width / 2));
-              targetY = Math.max(24, Math.min(window.innerHeight - 60, rect.top + rect.height / 2));
-            }
+          const center = await scrollAndMeasureCenter(foundEl);
+          if (center) {
+            targetX = center.x;
+            targetY = center.y;
           }
         }
 
@@ -646,7 +983,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           clicking: false,
         });
 
-        await new Promise((r) => setTimeout(r, 280));
+        await new Promise((r) => setTimeout(r, 260));
         setCursor((prev) => ({ ...prev, clicking: true }));
         flashHighlightElement(foundEl);
         await new Promise((r) => setTimeout(r, 170));
@@ -656,6 +993,107 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       const summaries: string[] = [];
 
       for (const action of actions) {
+        // 1. Smooth continuous page scrolling (down | up | stop | to_top | to_bottom)
+        if (action.type === 'scroll_page') {
+          const dir = action.scrollConfig?.direction || action.direction || 'down';
+          const rawSpd = action.scrollConfig?.speed || action.speed;
+          const spd = rawSpd === 'normal' ? 'normal' : 'slow';
+          if (dir === 'stop') {
+            stopContinuousScroll();
+            summaries.push('Stopped scrolling');
+          } else if (dir === 'to_top') {
+            stopContinuousScroll();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            summaries.push('Scrolled to top');
+          } else if (dir === 'to_bottom') {
+            stopContinuousScroll();
+            window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+            summaries.push('Scrolled to bottom');
+          } else {
+            startContinuousScroll(dir === 'up' ? 'up' : 'down', spd);
+            summaries.push(`Scrolling ${dir} (${spd})`);
+          }
+          continue;
+        }
+
+        // 2. Universal DOM button / control clicker
+        if (action.type === 'click_ui_element') {
+          const foundEl = findUiElementByTargetOrLabel(action.targetId, action.uiLabel);
+          if (foundEl) {
+            const center = await scrollAndMeasureCenter(foundEl);
+            if (center) {
+              setCursor({
+                visible: true,
+                x: center.x,
+                y: center.y,
+                label: action.label || `Clicking ${action.uiLabel || action.targetId || 'control'}`,
+                clicking: false,
+              });
+              await new Promise((r) => setTimeout(r, 260));
+              setCursor((prev) => ({ ...prev, clicking: true }));
+              flashHighlightElement(foundEl);
+              foundEl.click();
+              await new Promise((r) => setTimeout(r, 190));
+              setCursor((prev) => ({ ...prev, clicking: false }));
+              summaries.push(action.label || `Clicked ${action.uiLabel || action.targetId}`);
+            }
+          } else {
+            summaries.push(`Control "${action.uiLabel || action.targetId || ''}" not currently visible`);
+          }
+          continue;
+        }
+
+        // 3. Visual Drag & Position section reordering animation on A4 Preview
+        const reorderPayload = action.sectionMove || action.reorderSection;
+        if (action.type === 'reorder_a4_section' && reorderPayload?.sourceSection) {
+          const srcEl = document.querySelector(
+            `[data-ai-target="a4-section-${reorderPayload.sourceSection}"]`
+          );
+          const dstEl = reorderPayload.targetSection
+            ? document.querySelector(
+                `[data-ai-target="a4-section-${reorderPayload.targetSection}"]`
+              )
+            : document.querySelector('[data-ai-target="a4-live-preview"]');
+
+          const srcCenter = await scrollAndMeasureCenter(srcEl);
+          if (srcCenter) {
+            setCursor({
+              visible: true,
+              x: srcCenter.x,
+              y: srcCenter.y,
+              label: `Grabbing ${reorderPayload.sourceSection}…`,
+              clicking: false,
+            });
+            await new Promise((r) => setTimeout(r, 240));
+            setCursor((prev) => ({ ...prev, clicking: true }));
+            flashHighlightElement(srcEl);
+            await new Promise((r) => setTimeout(r, 160));
+          }
+
+          const dstCenter = await scrollAndMeasureCenter(dstEl);
+          if (dstCenter) {
+            setCursor({
+              visible: true,
+              x: dstCenter.x,
+              y: dstCenter.y,
+              label: action.label || `Moving ${reorderPayload.sourceSection}`,
+              clicking: true,
+            });
+            await new Promise((r) => setTimeout(r, 340));
+          }
+
+          const execRes = await Promise.resolve(onExecuteCursorAction(action));
+          summaries.push(
+            typeof execRes === 'string' && execRes.trim()
+              ? execRes.trim()
+              : action.label || 'Reordered A4 layout section'
+          );
+          flashHighlightElement(dstEl);
+          await new Promise((r) => setTimeout(r, 160));
+          setCursor((prev) => ({ ...prev, clicking: false }));
+          continue;
+        }
+
         const subTabNeeded = getRequiredBuilderSubTab(action);
         if (subTabNeeded && typeof window !== 'undefined') {
           window.dispatchEvent(
@@ -668,7 +1106,6 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           action.type === 'create_formatted_note' || action.type === 'apply_note_draft';
 
         if (isFullNoteApply) {
-          // Apply state immediately so fields render in Note mode, then visibly glide across them + A4 preview
           const execRes = await Promise.resolve(onExecuteCursorAction(action));
           if (typeof execRes === 'string' && execRes.trim()) {
             summaries.push(execRes.trim());
@@ -694,12 +1131,10 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
 
         if (selector && typeof document !== 'undefined') {
           foundEl = document.querySelector(selector);
-          if (foundEl) {
-            const rect = foundEl.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0) {
-              targetX = Math.max(24, Math.min(window.innerWidth - 60, rect.left + rect.width / 2));
-              targetY = Math.max(24, Math.min(window.innerHeight - 60, rect.top + rect.height / 2));
-            }
+          const center = await scrollAndMeasureCenter(foundEl);
+          if (center) {
+            targetX = center.x;
+            targetY = center.y;
           }
         }
 
@@ -711,7 +1146,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           clicking: false,
         });
 
-        await new Promise((r) => setTimeout(r, 310));
+        await new Promise((r) => setTimeout(r, 270));
         setCursor((prev) => ({ ...prev, clicking: true }));
         const execRes = await Promise.resolve(onExecuteCursorAction(action));
         if (typeof execRes === 'string' && execRes.trim()) {
@@ -720,9 +1155,9 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
           summaries.push(action.label || action.type);
         }
         flashHighlightElement(foundEl);
-        await new Promise((r) => setTimeout(r, 190));
+        await new Promise((r) => setTimeout(r, 180));
         setCursor((prev) => ({ ...prev, clicking: false }));
-        await new Promise((r) => setTimeout(r, 110));
+        await new Promise((r) => setTimeout(r, 90));
       }
 
       setTimeout(() => {
@@ -731,7 +1166,43 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
 
       return { appliedSummary: summaries.join('; ') || 'Workspace updated.' };
     },
-    [onExecuteCursorAction]
+    [onExecuteCursorAction, startContinuousScroll, stopContinuousScroll]
+  );
+
+  const handleStopAgent = useCallback(() => {
+    agentLoopAbortRef.current = true;
+    stopContinuousScroll();
+    setAgentLoopStatus('Stopping…');
+    setCursor((prev) => ({ ...prev, visible: false, clicking: false }));
+  }, [stopContinuousScroll]);
+
+  const runUniversalControlSteps = useCallback(
+    async (steps: UniversalUiStep[]): Promise<UniversalExecutionResult> => {
+      const execResult = await executeUniversalUiSteps(steps, {
+        hoveredElement: lastHoveredElRef.current,
+        shouldAbort: () => agentLoopAbortRef.current,
+        onCursorMove: ({ x, y, label, clicking }) => {
+          setCursor({
+            visible: true,
+            x,
+            y,
+            label,
+            clicking: Boolean(clicking),
+          });
+        },
+        onStepStart: (step, idx) => {
+          const stepTitle =
+            step.label ||
+            `${step.action}${'elementId' in step && step.elementId ? ` [${step.elementId}]` : ''}`;
+          setAgentLoopStatus(`Step ${idx + 1}/${steps.length}: ${stepTitle}`);
+        },
+      });
+      window.setTimeout(() => {
+        setCursor((prev) => ({ ...prev, visible: false, clicking: false }));
+      }, 650);
+      return execResult;
+    },
+    []
   );
 
   const sendMessage = useCallback(
@@ -754,170 +1225,303 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       if (!opts?.fromLiveVoice) {
         setInput('');
       }
+      agentLoopAbortRef.current = false;
       setBusy(true);
+      setAgentLoopStatus('Inspecting live screen…');
+
+      const MAX_AGENT_ITERATIONS = 6;
+      const validPickers: AiInlinePickerType[] = [
+        'select_crm',
+        'select_salutation',
+        'select_items',
+        'select_optional_items',
+        'select_category',
+        'select_unit',
+        'select_preset',
+        'finish_document',
+        'confirm_email_send',
+        'confirm_whatsapp_share',
+        'confirm_delete_document',
+      ];
 
       try {
         const customHeaders = resolveActiveCustomAiHeaders(
           selectedModelIdRef.current,
           customAiKeysRef.current
         );
-        const resp = await authFetch('/api/ai/chat', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...customHeaders,
-          },
-          body: JSON.stringify({
-            messages: updatedAfterUser.messages
-              .slice(-18)
-              .map((m) => ({ role: m.role, text: m.text })),
-            activeTab,
-            activeDocumentContext: buildActiveDocumentContext(),
-            highThinking,
-            voiceLanguage: opts?.liveLanguage || voiceLanguageRef.current,
-            liveVoiceMode: Boolean(opts?.fromLiveVoice),
-            customers: customers.map((c) => ({
-              id: c.id,
-              businessName: c.businessName,
-              contactPerson: c.contactPerson,
-              email: c.email,
-            })),
-            items: activeItems.map((i) => ({
-              id: i.id,
-              name: i.name,
-              sku: i.sku,
-              unitPrice: i.unitPrice,
-              unit: i.unit,
-            })),
-            presets: presets.map((p) => ({
-              id: p.id,
-              name: p.name,
-              category: p.category,
-            })),
-          }),
+
+        let iteration = 0;
+        let currentSnapshot = captureLiveScreenSnapshot({
+          hoveredElement: lastHoveredElRef.current,
         });
+        let agentLoopFeedback: {
+          iteration: number;
+          maxIterations: number;
+          ok: boolean;
+          summary: string;
+          results: unknown[];
+        } | null = null;
 
-        const data = await readJsonResponse<{
-          reply?: string;
-          promptType?: 'none' | AiInlinePickerType;
-          cursorActions?: CursorAction[];
-          noteDraft?: NoteDraftPayload | null;
-          providerUsed?: string;
-          modelUsed?: string;
-          provider?: string;
-          model?: string;
-          error?: string;
-        }>(resp, 'AI assistant could not process your request');
-
-        const replyText =
-          data.reply ||
-          data.error ||
+        let finalReplyText =
           'I updated your request. Let me know the next step you would like to take.';
+        let finalNoteDraft: NoteDraftPayload | null = null;
+        let finalPendingAction: CursorAction | null = null;
+        let finalCitations: WebSearchCitation[] = [];
+        let finalInlinePicker: AiInlinePickerType | undefined = undefined;
+        let finalFollowUpActions: CursorAction[] = [];
+        let finalProviderUsed = 'wings-default';
+        let finalModelUsed = activeModelOptionRef.current?.model;
+        let finalFriendlyBadge = activeModelOptionRef.current?.label || 'Wings Gemini';
+        let lastControlExecResult: UniversalExecutionResult | null = null;
 
-        const resolvedNoteDraft =
-          data.noteDraft && typeof data.noteDraft === 'object' && data.noteDraft.body
-            ? data.noteDraft
-            : null;
+        while (iteration < MAX_AGENT_ITERATIONS) {
+          if (agentLoopAbortRef.current) break;
+          iteration += 1;
 
-        const providerUsed = data.providerUsed || data.provider || 'wings-default';
-        const modelUsed = data.modelUsed || data.model || activeModelOptionRef.current?.model;
-        const friendlyBadge = formatFriendlyModelBadge(
-          providerUsed,
-          modelUsed,
-          activeModelOptionRef.current?.label
-        );
-
-        const rawActions = Array.isArray(data.cursorActions) ? data.cursorActions : [];
-        const normalizedActions: CursorAction[] = rawActions.map((act) => {
-          if (
-            (act.type === 'create_formatted_note' || act.type === 'apply_note_draft') &&
-            !act.noteDraft &&
-            resolvedNoteDraft
-          ) {
-            return { ...act, noteDraft: resolvedNoteDraft };
-          }
-          return act;
-        });
-
-        const validPickers: AiInlinePickerType[] = [
-          'select_crm',
-          'select_salutation',
-          'select_items',
-          'select_optional_items',
-          'finish_document',
-        ];
-        const inlinePicker: AiInlinePickerType | undefined =
-          data.promptType && validPickers.includes(data.promptType as AiInlinePickerType)
-            ? (data.promptType as AiInlinePickerType)
-            : undefined;
-
-        if (inlinePicker === 'select_crm') {
-          setCrmSearch('');
-          setShowNewClientInline(false);
-        }
-        if (inlinePicker === 'select_items' || inlinePicker === 'select_optional_items') {
-          setItemSearch('');
-          setOptionalItemsExpanded(inlinePicker === 'select_items');
-        }
-        if (inlinePicker === 'select_salutation') {
-          setCustomSalutation('');
-        }
-
-        const currentMode = activeQuotationRef.current?.payload.documentMode || 'quotation';
-        const saveLabel =
-          currentMode === 'note'
-            ? 'Save Note'
-            : currentMode === 'invoice'
-              ? 'Save Invoice'
-              : 'Save Quotation';
-
-        const followUpInlineActions: CursorAction[] = [];
-        if (
-          inlinePicker === 'finish_document' ||
-          (normalizedActions.some(
-            (a) =>
-              a.type === 'add_item' ||
-              a.type === 'set_commercial_terms' ||
-              a.type === 'set_note_signoff'
-          ) &&
-            !inlinePicker)
-        ) {
-          followUpInlineActions.push(
-            { type: 'save_quote', label: saveLabel },
-            { type: 'open_export', label: 'Export PDF' },
-            { type: 'open_qr', label: 'Share Live QR' }
+          setAgentLoopStatus(
+            iteration === 1
+              ? 'Thinking & planning next step…'
+              : `Re-observing screen (pass ${iteration}/${MAX_AGENT_ITERATIONS})…`
           );
+
+          const resp = await authFetch('/api/ai/chat', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...customHeaders,
+            },
+            body: JSON.stringify({
+              messages: updatedAfterUser.messages
+                .slice(-18)
+                .map((m) => ({ role: m.role, text: m.text })),
+              activeTab,
+              activeDocumentContext: buildActiveDocumentContext(),
+              liveScreenSnapshot: currentSnapshot.text,
+              ...(agentLoopFeedback ? { agentLoopFeedback } : {}),
+              userPointingAt: userPointingAtRef.current,
+              webSearchMode: Boolean(webSearchMode && !opts?.fromLiveVoice),
+              highThinking,
+              voiceLanguage: opts?.liveLanguage || voiceLanguageRef.current,
+              liveVoiceMode: Boolean(opts?.fromLiveVoice),
+              savedQuotations: quotations.slice(0, 20).map((q) => ({
+                id: q.id,
+                quoteNumber: q.quoteNumber,
+                documentMode: q.payload.documentMode || 'quotation',
+                customerName: q.payload.customerName,
+                total: q.grandTotal,
+                currency: q.currency,
+                publicShareId: q.publicShareId,
+              })),
+              customers: customers.map((c) => ({
+                id: c.id,
+                businessName: c.businessName,
+                contactPerson: c.contactPerson,
+                email: c.email,
+                phone: c.phone,
+                address: c.address,
+              })),
+              items: activeItems.map((i) => ({
+                id: i.id,
+                name: i.name,
+                sku: i.sku,
+                category: i.category,
+                unitPrice: i.unitPrice,
+                unit: i.unit,
+              })),
+              presets: presets.map((p) => ({
+                id: p.id,
+                name: p.name,
+                category: p.category,
+              })),
+            }),
+          });
+
+          if (agentLoopAbortRef.current) break;
+
+          const data = await readJsonResponse<{
+            reply?: string;
+            promptType?: 'none' | AiInlinePickerType;
+            cursorActions?: CursorAction[];
+            controlUiSteps?: UniversalUiStep[];
+            needsFollowUp?: boolean;
+            noteDraft?: NoteDraftPayload | null;
+            pendingAction?: CursorAction | null;
+            citations?: WebSearchCitation[];
+            providerUsed?: string;
+            modelUsed?: string;
+            provider?: string;
+            model?: string;
+            error?: string;
+          }>(resp, 'AI assistant could not process your request');
+
+          finalReplyText =
+            data.reply ||
+            data.error ||
+            'I updated your request. Let me know the next step you would like to take.';
+
+          finalNoteDraft =
+            data.noteDraft && typeof data.noteDraft === 'object' && data.noteDraft.body
+              ? data.noteDraft
+              : finalNoteDraft;
+          finalPendingAction =
+            data.pendingAction && typeof data.pendingAction === 'object' && data.pendingAction.type
+              ? data.pendingAction
+              : null;
+          finalCitations = Array.isArray(data.citations)
+            ? data.citations.filter((c) => c && typeof c.url === 'string' && isSafeExternalUrl(c.url))
+            : [];
+
+          finalProviderUsed = data.providerUsed || data.provider || 'wings-default';
+          finalModelUsed = data.modelUsed || data.model || activeModelOptionRef.current?.model;
+          finalFriendlyBadge = formatFriendlyModelBadge(
+            finalProviderUsed,
+            finalModelUsed,
+            activeModelOptionRef.current?.label
+          );
+
+          const rawActions = Array.isArray(data.cursorActions) ? data.cursorActions : [];
+          const normalizedActions: CursorAction[] = rawActions.map((act) => {
+            if (
+              (act.type === 'create_formatted_note' || act.type === 'apply_note_draft') &&
+              !act.noteDraft &&
+              finalNoteDraft
+            ) {
+              return { ...act, noteDraft: finalNoteDraft };
+            }
+            return act;
+          });
+          const controlUiSteps = Array.isArray(data.controlUiSteps) ? data.controlUiSteps : [];
+
+          finalInlinePicker =
+            data.promptType && validPickers.includes(data.promptType as AiInlinePickerType)
+              ? (data.promptType as AiInlinePickerType)
+              : undefined;
+
+          if (finalInlinePicker === 'select_crm') {
+            setCrmSearch('');
+            setShowNewClientInline(false);
+          }
+          if (finalInlinePicker === 'select_items' || finalInlinePicker === 'select_optional_items') {
+            setItemSearch('');
+            setOptionalItemsExpanded(finalInlinePicker === 'select_items');
+          }
+          if (finalInlinePicker === 'select_salutation') {
+            setCustomSalutation('');
+          }
+          if (finalInlinePicker === 'select_category') {
+            setCustomCategoryInput('');
+          }
+          if (finalInlinePicker === 'select_unit') {
+            setCustomUnitInput('');
+          }
+
+          const currentMode = activeQuotationRef.current?.payload.documentMode || 'quotation';
+          const saveLabel =
+            currentMode === 'note'
+              ? 'Save Note'
+              : currentMode === 'invoice'
+                ? 'Save Invoice'
+                : 'Save Quotation';
+
+          finalFollowUpActions = [];
+          if (
+            finalInlinePicker === 'finish_document' ||
+            (normalizedActions.some(
+              (a) =>
+                a.type === 'add_item' ||
+                a.type === 'set_commercial_terms' ||
+                a.type === 'set_note_signoff'
+            ) &&
+              !finalInlinePicker)
+          ) {
+            finalFollowUpActions.push(
+              { type: 'save_quote', label: saveLabel },
+              { type: 'open_export', label: 'Export PDF' },
+              { type: 'publish_qr_link', label: 'Publish Live QR' }
+            );
+          }
+
+          let cursorSummary = '';
+          if (normalizedActions.length > 0 && !agentLoopAbortRef.current) {
+            const res = await runVirtualCursorSequence(normalizedActions);
+            cursorSummary = res.appliedSummary;
+          }
+
+          let stepExecResult: UniversalExecutionResult | null = null;
+          if (controlUiSteps.length > 0 && !agentLoopAbortRef.current) {
+            stepExecResult = await runUniversalControlSteps(controlUiSteps);
+            lastControlExecResult = stepExecResult;
+          }
+
+          const didAct = normalizedActions.length > 0 || controlUiSteps.length > 0;
+          const hadStepFailure = Boolean(stepExecResult && !stepExecResult.ok && !stepExecResult.aborted);
+          const wantsFollowUp = Boolean(data.needsFollowUp || hadStepFailure);
+          const canContinue =
+            !agentLoopAbortRef.current &&
+            didAct &&
+            wantsFollowUp &&
+            iteration < MAX_AGENT_ITERATIONS &&
+            !finalInlinePicker &&
+            !finalPendingAction;
+
+          if (!canContinue) {
+            break;
+          }
+
+          // Re-observe fresh DOM state after action execution and loop back for the next step
+          currentSnapshot = stepExecResult
+            ? stepExecResult.updatedScreen
+            : captureLiveScreenSnapshot({ hoveredElement: lastHoveredElRef.current });
+
+          agentLoopFeedback = {
+            iteration,
+            maxIterations: MAX_AGENT_ITERATIONS,
+            ok: stepExecResult ? stepExecResult.ok : true,
+            summary: [cursorSummary, stepExecResult?.summary].filter(Boolean).join(' | '),
+            results: stepExecResult?.results || [],
+          };
+        }
+
+        // Strict honesty safeguard: never claim silent success if a DOM step failed or user stopped
+        if (agentLoopAbortRef.current) {
+          finalReplyText = 'Stopped at your request before completing further UI steps.';
+        } else if (lastControlExecResult && !lastControlExecResult.ok) {
+          const failedNotes = lastControlExecResult.results
+            .filter((r) => !r.ok)
+            .map((r) => r.error || `${r.action} failed`)
+            .join('; ');
+          if (failedNotes && !finalReplyText.toLowerCase().includes('could not') && !finalReplyText.toLowerCase().includes('failed')) {
+            finalReplyText = `${finalReplyText}\n\nNote: One or more screen steps could not be verified (${failedNotes}).`;
+          }
         }
 
         const assistantMsg: AiChatMessage = {
           id: `a_${Date.now()}`,
           role: 'assistant',
-          text: replyText,
+          text: finalReplyText,
           createdAt: new Date().toISOString(),
           viaLiveVoice: Boolean(opts?.fromLiveVoice),
-          noteDraft: resolvedNoteDraft,
-          inlinePicker,
-          inlineActions: followUpInlineActions.length > 0 ? followUpInlineActions : undefined,
-          providerUsed,
-          modelUsed,
-          modelLabel: friendlyBadge,
+          noteDraft: finalNoteDraft,
+          pendingAction: finalPendingAction,
+          citations: finalCitations.length > 0 ? finalCitations : undefined,
+          inlinePicker: finalInlinePicker,
+          inlineActions: finalFollowUpActions.length > 0 ? finalFollowUpActions : undefined,
+          providerUsed: finalProviderUsed,
+          modelUsed: finalModelUsed,
+          modelLabel: finalFriendlyBadge,
         };
         commitMessage(assistantMsg);
 
         if (opts?.fromLiveVoice) {
-          if (resolvedNoteDraft) setLatestLiveNoteDraft(resolvedNoteDraft);
-          if (followUpInlineActions.length > 0) setLatestLiveActions(followUpInlineActions);
-        }
-
-        if (normalizedActions.length > 0) {
-          await runVirtualCursorSequence(normalizedActions);
+          if (finalNoteDraft) setLatestLiveNoteDraft(finalNoteDraft);
+          if (finalFollowUpActions.length > 0) setLatestLiveActions(finalFollowUpActions);
         }
 
         if (!opts?.fromLiveVoice) {
-          void speakOptionalChatReply(replyText);
+          void speakOptionalChatReply(finalReplyText);
         }
 
-        return { replyText };
+        return { replyText: finalReplyText };
       } catch (err) {
         const errDetail =
           err instanceof Error && err.message
@@ -935,6 +1539,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         return { replyText: errDetail };
       } finally {
         setBusy(false);
+        setAgentLoopStatus('');
       }
     },
     [
@@ -947,8 +1552,11 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       highThinking,
       input,
       presets,
+      quotations,
+      runUniversalControlSteps,
       runVirtualCursorSequence,
       speakOptionalChatReply,
+      webSearchMode,
     ]
   );
 
@@ -989,6 +1597,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
   const handleSubmitManualClient = async () => {
     const cleanName = newClientName.trim();
     if (!cleanName) return;
+    const cleanAddr = newClientAddress.trim();
     await runVirtualCursorSequence([
       { type: 'navigate', targetId: 'builder', label: 'Opening Builder' },
       {
@@ -997,16 +1606,18 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
         customerData: {
           customerName: cleanName,
           customerContact: newClientContact.trim() || undefined,
+          customerAddress: cleanAddr || undefined,
           saveToCrm: newClientSaveCrm,
         },
       },
     ]);
     setNewClientName('');
     setNewClientContact('');
+    setNewClientAddress('');
     setNewClientSaveCrm(false);
     setShowNewClientInline(false);
     await sendMessage(
-      `I entered new recipient "${cleanName}"${newClientContact.trim() ? ` (${newClientContact.trim()})` : ''}. Please proceed to the next step.`
+      `I entered new recipient "${cleanName}"${newClientContact.trim() ? ` (${newClientContact.trim()})` : ''}${cleanAddr ? ` at ${cleanAddr}` : ''}. Please proceed to the next step.`
     );
   };
 
@@ -1194,43 +1805,45 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
 
   return (
     <>
-      {/* Animated Apple Liquid Glass Virtual Cursor Overlay */}
+      {/* Pinpoint-Accurate Apple Clear Liquid Glass Virtual Cursor Overlay (MousePointer2 tip at 4px, 4px) */}
       <AnimatePresence>
         {cursor.visible && (
           <motion.div
-            initial={{ opacity: 0, scale: 0.6 }}
+            data-ai-overlay-root="true"
+            initial={{ opacity: 0, scale: 0.7 }}
             animate={{
               opacity: 1,
-              scale: cursor.clicking ? 0.88 : 1,
+              scale: cursor.clicking ? 0.9 : 1,
               x: cursor.x,
               y: cursor.y,
             }}
-            exit={{ opacity: 0, scale: 0.6 }}
+            exit={{ opacity: 0, scale: 0.7 }}
             transition={{
               type: 'spring',
-              stiffness: 260,
+              stiffness: 290,
               damping: 26,
-              mass: 0.7,
+              mass: 0.65,
             }}
             className="fixed top-0 left-0 z-[100] pointer-events-none select-none"
           >
             <div
               data-testid="ai-virtual-cursor"
-              className="relative -translate-x-2 -translate-y-2"
+              className="relative -translate-x-[4px] -translate-y-[4px]"
             >
               {cursor.clicking && (
                 <motion.span
-                  initial={{ scale: 0.5, opacity: 0.85 }}
-                  animate={{ scale: 2.2, opacity: 0 }}
+                  initial={{ scale: 0.4, opacity: 0.85 }}
+                  animate={{ scale: 2.3, opacity: 0 }}
                   transition={{ duration: 0.35 }}
-                  className="absolute -inset-2 rounded-full border-2 border-sky-500/70 bg-sky-400/20"
+                  className="absolute left-1 top-1 -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full border-2 border-sky-500/75 bg-sky-400/20"
                 />
               )}
-              <div className="w-9 h-9 rounded-full bg-gradient-to-br from-sky-500/95 to-blue-700/95 border border-white/85 shadow-lg flex items-center justify-center text-white">
-                <MousePointer2 className="w-4 h-4 fill-white" />
-              </div>
+              <MousePointer2
+                className="w-6 h-6 text-slate-900 dark:text-white fill-sky-500 drop-shadow-[0_3px_8px_rgba(15,23,42,0.35)]"
+                strokeWidth={1.9}
+              />
               {cursor.label && (
-                <div className="mt-2 ml-4 px-3 py-1 rounded-[22px] bg-slate-900/90 text-white text-[11px] font-medium whitespace-nowrap shadow-lg border border-white/20">
+                <div className="mt-1 ml-4 px-3 py-1 rounded-[22px] bg-white/92 dark:bg-slate-900/92 backdrop-blur-md text-slate-900 dark:text-white text-[11px] font-semibold whitespace-nowrap shadow-lg border border-slate-900/12 dark:border-white/20">
                   {cursor.label}
                 </div>
               )}
@@ -1243,6 +1856,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
       <AnimatePresence>
         {open && (
           <motion.aside
+            data-ai-overlay-root="true"
             data-testid="ai-cursor-drawer"
             initial={{ opacity: 0, y: -24, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -1262,6 +1876,9 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
               onChangeLanguage={setVoiceLanguage}
               fetchLiveToken={async (lang) => {
                 const byokHeaders = resolveActiveCustomAiHeaders(selectedModelId, customAiKeys);
+                const liveScreen = captureLiveScreenSnapshot({
+                  hoveredElement: lastHoveredElRef.current,
+                });
                 const resp = await authFetch('/api/ai/live-token', {
                   method: 'POST',
                   headers: {
@@ -1272,15 +1889,28 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                     language: lang,
                     activeTab,
                     activeDocumentContext: buildActiveDocumentContext(),
+                    liveScreenSnapshot: liveScreen.text,
+                    userPointingAt: userPointingAtRef.current,
+                    savedQuotations: quotations.slice(0, 15).map((q) => ({
+                      id: q.id,
+                      quoteNumber: q.quoteNumber,
+                      documentMode: q.payload.documentMode || 'quotation',
+                      customerName: q.payload.customerName,
+                      total: q.grandTotal,
+                    })),
                     customers: customers.slice(0, 25).map((c) => ({
                       id: c.id,
                       businessName: c.businessName,
                       contactPerson: c.contactPerson,
+                      email: c.email,
+                      phone: c.phone,
+                      address: c.address,
                     })),
                     items: activeItems.slice(0, 30).map((i) => ({
                       id: i.id,
                       name: i.name,
                       sku: i.sku,
+                      category: i.category,
                       unitPrice: i.unitPrice,
                       unit: i.unit,
                     })),
@@ -1300,18 +1930,67 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                 }>(resp, 'Unable to initialize Gemini 4 Live token');
               }}
               onLiveToolCall={async (call) => {
+                if (call.name === 'control_ui') {
+                  agentLoopAbortRef.current = false;
+                  const steps = Array.isArray(call.steps) ? call.steps : [];
+                  if (steps.length === 0) {
+                    const snap = captureLiveScreenSnapshot({
+                      hoveredElement: lastHoveredElRef.current,
+                    });
+                    return {
+                      ok: true,
+                      appliedSummary: `Inspected screen (${snap.elementCount} controls visible).`,
+                      updatedScreen: snap.text.slice(0, 8000),
+                    };
+                  }
+                  const execRes = await runUniversalControlSteps(steps);
+                  return {
+                    ok: execRes.ok,
+                    appliedSummary: execRes.summary,
+                    results: execRes.results,
+                    updatedScreen: execRes.updatedScreen.text.slice(0, 8000),
+                  };
+                }
+
                 if (!call.actions || call.actions.length === 0) {
-                  return { ok: true, appliedSummary: 'No workspace actions requested.' };
+                  const snap = captureLiveScreenSnapshot({
+                    hoveredElement: lastHoveredElRef.current,
+                  });
+                  return {
+                    ok: true,
+                    appliedSummary: 'No workspace actions requested.',
+                    updatedScreen: snap.text.slice(0, 6000),
+                  };
                 }
                 const { appliedSummary } = await runVirtualCursorSequence(call.actions);
                 const noteAction = call.actions.find((a) => a.noteDraft?.body);
                 if (noteAction?.noteDraft) {
                   setLatestLiveNoteDraft(noteAction.noteDraft);
                 }
+                const postSnap = captureLiveScreenSnapshot({
+                  hoveredElement: lastHoveredElRef.current,
+                });
                 return {
                   ok: true,
                   appliedSummary,
+                  updatedScreen: postSnap.text.slice(0, 6000),
                 };
+              }}
+              onLiveSearchResult={(result) => {
+                const safeCites = (result.citations || []).filter(
+                  (c) => c && typeof c.url === 'string' && isSafeExternalUrl(c.url)
+                );
+                commitMessage({
+                  id: `a_live_search_${Date.now()}`,
+                  role: 'assistant',
+                  text: result.answer || `Web search results for "${result.query}"`,
+                  createdAt: new Date().toISOString(),
+                  viaLiveVoice: true,
+                  citations: safeCites.length > 0 ? safeCites : undefined,
+                  providerUsed: 'wings-default',
+                  modelUsed: 'gemini-4-hydrogen',
+                  modelLabel: 'Google Search · Gemini 4',
+                });
               }}
               onLiveTurnComplete={({ userText, assistantText }) => {
                 const nowIso = new Date().toISOString();
@@ -1546,6 +2225,25 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
+                  data-testid="ai-web-search-toggle"
+                  onClick={() => setWebSearchMode((v) => !v)}
+                  title={
+                    webSearchMode
+                      ? 'Live Google & YouTube Web Search Mode Active (click to return to ERP Agent)'
+                      : 'Switch to Live Google & YouTube Web Search Mode'
+                  }
+                  className={`h-7 px-2 rounded-full text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                    webSearchMode
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-white/80 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border border-slate-900/10 dark:border-white/12'
+                  }`}
+                >
+                  <Globe className="w-3 h-3" />
+                  <span>{webSearchMode ? 'Web' : 'ERP'}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setHighThinking((v) => !v)}
                   title={highThinking ? 'High Thinking enabled' : 'Enable High Thinking'}
                   className={`h-7 px-2 rounded-full text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
@@ -1593,6 +2291,26 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                 </button>
               </div>
             </div>
+
+            {userPointingBadge && (
+              <div className="px-4 py-1.5 bg-sky-500/[0.08] border-b border-sky-500/15 flex items-center justify-between gap-2 text-[10.5px] text-sky-900 dark:text-sky-200 shrink-0">
+                <span className="inline-flex items-center gap-1.5 truncate font-medium">
+                  <MousePointer2 className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span className="truncate">Pointing at: {userPointingBadge.label}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    userPointingAtRef.current = null;
+                    setUserPointingBadge(null);
+                  }}
+                  aria-label="Clear pointer focus"
+                  className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
 
             {/* Scrollable Conversational Stream (No Permanent Top Shortcut Toolbar!) */}
             <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0">
@@ -1717,6 +2435,29 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                       }`}
                     >
                       {m.text}
+                      {m.role === 'assistant' && m.citations && m.citations.length > 0 && (
+                        <div className="mt-2 pt-2 border-t border-slate-900/8 dark:border-white/10 flex flex-wrap gap-1.5">
+                          {m.citations
+                            .filter((c) => isSafeExternalUrl(c.url))
+                            .map((cite, cIdx) => (
+                              <a
+                                key={`${cite.url}_${cIdx}`}
+                                href={cite.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-semibold bg-sky-50/90 dark:bg-slate-800/85 text-sky-800 dark:text-sky-200 border border-sky-500/20 hover:bg-sky-100 dark:hover:bg-sky-900/45 transition-colors max-w-full"
+                              >
+                                {cite.isYouTube ? (
+                                  <Youtube className="w-3 h-3 text-rose-600 shrink-0" />
+                                ) : (
+                                  <Globe className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
+                                )}
+                                <span className="truncate max-w-[180px]">{cite.title}</span>
+                                <ExternalLink className="w-2.5 h-2.5 opacity-70 shrink-0" />
+                              </a>
+                            ))}
+                        </div>
+                      )}
                       {m.role === 'assistant' && m.modelLabel && (
                         <div className="mt-1.5 pt-1.5 border-t border-slate-900/8 dark:border-white/10 flex items-center justify-between gap-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                           <span className="inline-flex items-center gap-1">
@@ -1814,6 +2555,13 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                               value={newClientContact}
                               onChange={(e) => setNewClientContact(e.target.value)}
                               placeholder="Contact Person / Email (optional)"
+                              className="liquid-input w-full h-8 rounded-full px-3 text-xs"
+                            />
+                            <input
+                              type="text"
+                              value={newClientAddress}
+                              onChange={(e) => setNewClientAddress(e.target.value)}
+                              placeholder="Physical Address (saved cleanly to CRM Address)"
                               className="liquid-input w-full h-8 rounded-full px-3 text-xs"
                             />
                             <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
@@ -2152,6 +2900,277 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                       </div>
                     )}
 
+                    {/* Inline Catalog Workflow: Category Picker Dropdown Card */}
+                    {isLatestMessage && m.inlinePicker === 'select_category' && (
+                      <div className="w-full rounded-2xl bg-white/94 dark:bg-slate-900/88 border border-sky-500/30 p-3 shadow-sm space-y-2.5">
+                        <span className="text-xs font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <Tag className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                          Choose Product Category
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {CATALOG_CATEGORY_CHIPS.map((cat) => (
+                            <button
+                              key={cat}
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void sendMessage(`Category: ${cat}`)}
+                              className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-sky-50/90 dark:bg-slate-800/80 hover:bg-sky-100 dark:hover:bg-sky-900/45 text-slate-800 dark:text-slate-100 border border-sky-500/25 cursor-pointer disabled:opacity-60"
+                            >
+                              {cat}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={customCategoryInput}
+                            onChange={(e) => setCustomCategoryInput(e.target.value)}
+                            placeholder="Or enter a custom category…"
+                            className="liquid-input flex-1 h-8 rounded-full px-3 text-xs"
+                          />
+                          <button
+                            type="button"
+                            disabled={!customCategoryInput.trim() || busy}
+                            onClick={() => {
+                              const val = customCategoryInput.trim();
+                              setCustomCategoryInput('');
+                              void sendMessage(`Category: ${val}`);
+                            }}
+                            className="liquid-btn-primary px-3 h-8 rounded-full text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Apply
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline Catalog Workflow: Unit Picker Dropdown Card */}
+                    {isLatestMessage && m.inlinePicker === 'select_unit' && (
+                      <div className="w-full rounded-2xl bg-white/94 dark:bg-slate-900/88 border border-sky-500/30 p-3 shadow-sm space-y-2.5">
+                        <span className="text-xs font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <Package className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                          Choose Unit of Measure
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {CATALOG_UNIT_CHIPS.map((unit) => (
+                            <button
+                              key={unit}
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void sendMessage(`Unit: ${unit}`)}
+                              className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-sky-50/90 dark:bg-slate-800/80 hover:bg-sky-100 dark:hover:bg-sky-900/45 text-slate-800 dark:text-slate-100 border border-sky-500/25 cursor-pointer disabled:opacity-60"
+                            >
+                              {unit}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={customUnitInput}
+                            onChange={(e) => setCustomUnitInput(e.target.value)}
+                            placeholder="Or custom unit (e.g. Roll, Bundle)…"
+                            className="liquid-input flex-1 h-8 rounded-full px-3 text-xs"
+                          />
+                          <button
+                            type="button"
+                            disabled={!customUnitInput.trim() || busy}
+                            onClick={() => {
+                              const val = customUnitInput.trim();
+                              setCustomUnitInput('');
+                              void sendMessage(`Unit: ${val}`);
+                            }}
+                            className="liquid-btn-primary px-3 h-8 rounded-full text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Apply
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline A4 Preset Dropdown Picker Card */}
+                    {isLatestMessage && m.inlinePicker === 'select_preset' && (
+                      <div className="w-full rounded-2xl bg-white/94 dark:bg-slate-900/88 border border-sky-500/30 p-3 shadow-sm space-y-2">
+                        <span className="text-xs font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <Layers className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                          Choose A4 Document Preset ({presets.length})
+                        </span>
+                        <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                          {presets.map((p) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                await runVirtualCursorSequence([
+                                  { type: 'set_preset', targetId: p.id, label: `Applying ${p.name}` },
+                                ]);
+                                void sendMessage(`I selected the "${p.name}" A4 preset. Please continue.`);
+                              }}
+                              className="w-full text-left px-3 py-2 rounded-2xl bg-sky-50/80 dark:bg-slate-800/75 hover:bg-sky-100/90 dark:hover:bg-sky-900/45 border border-sky-500/15 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                  {p.name}
+                                </p>
+                                {p.category && (
+                                  <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                                    {p.category}
+                                  </p>
+                                )}
+                              </div>
+                              <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 shrink-0">
+                                Apply →
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline Confirmation Card: Send Email */}
+                    {isLatestMessage && m.inlinePicker === 'confirm_email_send' && m.pendingAction && (
+                      <div className="w-full rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-sky-500/30 p-3.5 shadow-sm space-y-2.5">
+                        <div className="flex items-center gap-1.5 text-xs font-display font-bold text-slate-900 dark:text-white">
+                          <Mail className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                          <span>Confirm Email Dispatch</span>
+                        </div>
+                        <div className="text-[11px] space-y-1 text-slate-600 dark:text-slate-300">
+                          {(m.pendingAction.emailData?.to || m.pendingAction.emailShare?.to) && (
+                            <p>
+                              <strong className="text-slate-900 dark:text-white">To:</strong>{' '}
+                              {m.pendingAction.emailData?.to || m.pendingAction.emailShare?.to}
+                            </p>
+                          )}
+                          {(m.pendingAction.emailData?.subject || m.pendingAction.emailShare?.subject) && (
+                            <p>
+                              <strong className="text-slate-900 dark:text-white">Subject:</strong>{' '}
+                              {m.pendingAction.emailData?.subject || m.pendingAction.emailShare?.subject}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void runVirtualCursorSequence([
+                                {
+                                  ...m.pendingAction!,
+                                  type: 'send_document_email',
+                                  emailData: {
+                                    ...(m.pendingAction!.emailData || m.pendingAction!.emailShare || {}),
+                                    sendDirectly: true,
+                                  },
+                                },
+                              ])
+                            }
+                            className="flex-1 liquid-btn-primary py-2 rounded-full text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                            <span>Send Directly Now</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void runVirtualCursorSequence([
+                                {
+                                  ...m.pendingAction!,
+                                  type: 'send_document_email',
+                                  emailData: {
+                                    ...(m.pendingAction!.emailData || m.pendingAction!.emailShare || {}),
+                                    sendDirectly: false,
+                                  },
+                                },
+                              ])
+                            }
+                            className="px-3 py-2 rounded-full text-xs font-semibold bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-800 dark:text-slate-100 cursor-pointer"
+                          >
+                            Open App
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline Confirmation Card: Share via WhatsApp */}
+                    {isLatestMessage && m.inlinePicker === 'confirm_whatsapp_share' && m.pendingAction && (
+                      <div className="w-full rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-emerald-500/30 p-3.5 shadow-sm space-y-2.5">
+                        <div className="flex items-center gap-1.5 text-xs font-display font-bold text-slate-900 dark:text-white">
+                          <MessageCircle className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                          <span>Ready to Share on WhatsApp</span>
+                        </div>
+                        {(m.pendingAction.whatsappData?.phone || m.pendingAction.whatsappShare?.phone) && (
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                            <strong className="text-slate-900 dark:text-white">Phone:</strong>{' '}
+                            {m.pendingAction.whatsappData?.phone || m.pendingAction.whatsappShare?.phone}
+                          </p>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void runVirtualCursorSequence([
+                              { ...m.pendingAction!, type: 'share_document_whatsapp' },
+                            ])
+                          }
+                          className="w-full py-2 rounded-full text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer inline-flex items-center justify-center gap-1.5"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Open WhatsApp Share</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Inline Safety Confirmation Card: Delete Saved Document */}
+                    {isLatestMessage && m.inlinePicker === 'confirm_delete_document' && m.pendingAction && (
+                      <div className="w-full rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-rose-500/35 p-3.5 shadow-sm space-y-2.5">
+                        <div className="flex items-center gap-1.5 text-xs font-display font-bold text-rose-700 dark:text-rose-300">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>Confirm Document Deletion</span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                          {m.pendingAction.label || 'Are you sure you want to permanently delete this document?'}
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={async () => {
+                              const { appliedSummary } = await runVirtualCursorSequence([
+                                { ...m.pendingAction!, type: 'delete_saved_document' },
+                              ]);
+                              commitMessage({
+                                id: `a_del_${Date.now()}`,
+                                role: 'assistant',
+                                text: appliedSummary,
+                                createdAt: new Date().toISOString(),
+                                modelLabel: activeModelOption?.label || 'Wings Gemini',
+                              });
+                            }}
+                            className="flex-1 py-2 rounded-full text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+                          >
+                            Confirm Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              commitMessage({
+                                id: `a_cancel_${Date.now()}`,
+                                role: 'assistant',
+                                text: 'Cancelled deletion. Your saved document is untouched.',
+                                createdAt: new Date().toISOString(),
+                                modelLabel: activeModelOption?.label || 'Wings Gemini',
+                              })
+                            }
+                            className="px-4 py-2 rounded-full text-xs font-semibold bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-700 dark:text-slate-200 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Inline Step 3: Contextual Save / Export PDF / Share QR Action Pills */}
                     {m.inlineActions && m.inlineActions.length > 0 && (
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -2171,8 +3190,10 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                               <Save className="w-3 h-3" />
                             ) : act.type === 'open_export' ? (
                               <Download className="w-3 h-3" />
-                            ) : act.type === 'open_qr' ? (
+                            ) : act.type === 'open_qr' || act.type === 'publish_qr_link' ? (
                               <QrCode className="w-3 h-3" />
+                            ) : act.type === 'toggle_drag_position_mode' ? (
+                              <Move className="w-3 h-3" />
                             ) : (
                               <ArrowRight className="w-3 h-3" />
                             )}
@@ -2186,9 +3207,22 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
               })}
 
               {busy && (
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600" />
-                  <span>Thinking &amp; planning next step…</span>
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600 shrink-0" />
+                    <span className="truncate">
+                      {agentLoopStatus || 'Thinking & planning next step…'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="ai-stop-agent-btn"
+                    onClick={handleStopAgent}
+                    className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-white/90 dark:bg-slate-800/90 text-rose-700 dark:text-rose-300 border border-rose-500/30 hover:bg-rose-50 dark:hover:bg-rose-950/50 inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                  >
+                    <Square className="w-2.5 h-2.5 fill-current" />
+                    <span>Stop</span>
+                  </button>
                 </div>
               )}
               <div ref={feedEndRef} />
@@ -2219,18 +3253,34 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Ask to build a quote, draft a note, or tap Live…"
+                placeholder={
+                  webSearchMode
+                    ? 'Search Google or YouTube live (e.g. LKR USD rate, glove specs)…'
+                    : 'Ask to build a quote, add CRM/catalog, edit layout, or tap Live…'
+                }
                 className="liquid-input flex-1 h-10 rounded-full px-3.5 text-xs"
               />
 
-              <button
-                type="submit"
-                disabled={busy || !input.trim()}
-                aria-label="Send message"
-                className="liquid-btn-primary h-10 w-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                <Send className="w-4 h-4" />
-              </button>
+              {busy ? (
+                <button
+                  type="button"
+                  onClick={handleStopAgent}
+                  aria-label="Stop AI agent"
+                  title="Stop AI agent"
+                  className="h-10 w-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer bg-rose-600 hover:bg-rose-700 text-white transition-colors"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!input.trim()}
+                  aria-label="Send message"
+                  className="liquid-btn-primary h-10 w-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              )}
             </form>
           </motion.aside>
         )}

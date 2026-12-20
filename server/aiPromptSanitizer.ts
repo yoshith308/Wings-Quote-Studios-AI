@@ -620,12 +620,13 @@ export function buildVerbatimTranscriptionPrompt(language?: string): string {
   const normalizedLang = String(language || 'auto').trim().toLowerCase();
   const hint =
     normalizedLang === 'si-lk' || normalizedLang === 'si'
-      ? 'The speaker is primarily speaking Sri Lankan Sinhala (සිංහල), possibly mixing English business terms (Singlish). Transcribe Sinhala words in natural Sinhala Unicode script (සිංහල) and English words in English.'
+      ? 'The speaker is primarily speaking Sri Lankan Sinhala (සිංහල), possibly mixing English business terms (Singlish). Transcribe Sinhala words in clean, accurate Sinhala Unicode script (සිංහල) and English words in exact English spelling.'
       : normalizedLang === 'en-us' || normalizedLang === 'en'
         ? 'The speaker is primarily speaking English, possibly with Sri Lankan business names or Sinhala phrases. Transcribe verbatim in the exact spoken language(s).'
-        : 'The speaker may speak Sri Lankan Sinhala (සිංහල), English, or mixed Sri Lankan Singlish. Transcribe Sinhala in natural Sinhala Unicode script (සිංහල) and English words in English.';
+        : 'The speaker may speak Sri Lankan Sinhala (සිංහල), English, or mixed Sri Lankan Singlish. Transcribe Sinhala in clean, accurate Sinhala Unicode script (සිංහල) and English words in exact English spelling.';
 
   return `${hint}
-STRICT VERBATIM RULE: Transcribe EVERY word, number, SKU, quantity, and clause of long sentences completely from start to finish. Do NOT summarize, paraphrase, skip clauses, translate, or truncate. Output ONLY the clean verbatim transcript text.`;
+KEY VOCABULARY (spell these accurately when spoken): Wings Enterprises, Quotation, Invoice, Official Note, Delivery Note, CRM, Catalog, Physical Address, LKR, USD, Pair, Box, Carton, Doz, Kg, Unit, Cotton Knitted Gloves, Nitrile Examination Gloves, Latex Gloves, WhatsApp, Email, QR Code, Drag and Position, Export PDF.
+STRICT VERBATIM RULE: Transcribe ONLY the primary foreground speaker—ignore distant faint background chatter or ambient room noise. Transcribe EVERY word, number, SKU, quantity, and clause of long sentences completely from start to finish without letter drift. Do NOT summarize, paraphrase, skip clauses, translate, or truncate. Output ONLY the clean verbatim transcript text.`;
 }
 

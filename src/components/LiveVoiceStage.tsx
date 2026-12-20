@@ -14,6 +14,7 @@ import {
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import {
   GeminiLiveVoiceSession,
+  type LiveSearchResultPayload,
   type LiveTokenPayload,
   type LiveToolCallPayload,
   type LiveToolResponsePayload,
@@ -86,6 +87,7 @@ export interface LiveVoiceStageProps {
   onLiveToolCall?: (
     call: LiveToolCallPayload
   ) => Promise<LiveToolResponsePayload> | LiveToolResponsePayload;
+  onLiveSearchResult?: (result: LiveSearchResultPayload) => void;
   onEnd: () => void;
   floatingCard?: React.ReactNode;
   useServerTts?: boolean;
@@ -104,6 +106,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
   fetchLiveToken,
   onLiveTurnComplete,
   onLiveToolCall,
+  onLiveSearchResult,
   onEnd,
   floatingCard,
   useServerTts = false,
@@ -135,6 +138,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
   const fetchLiveTokenRef = useRef(fetchLiveToken);
   const onLiveTurnCompleteRef = useRef(onLiveTurnComplete);
   const onLiveToolCallRef = useRef(onLiveToolCall);
+  const onLiveSearchResultRef = useRef(onLiveSearchResult);
   const liveSessionRef = useRef<GeminiLiveVoiceSession | null>(null);
   const liveActiveRef = useRef(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -183,6 +187,10 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
   useEffect(() => {
     onLiveToolCallRef.current = onLiveToolCall;
   }, [onLiveToolCall]);
+
+  useEffect(() => {
+    onLiveSearchResultRef.current = onLiveSearchResult;
+  }, [onLiveSearchResult]);
 
   const setPhaseSynced = useCallback((next: LiveVoicePhase) => {
     phaseRef.current = next;
@@ -913,10 +921,15 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
               const ctx = new AudioCtxCtor();
               audioCtxRef.current = ctx;
               const source = ctx.createMediaStreamSource(stream);
+              const highPass = ctx.createBiquadFilter();
+              highPass.type = 'highpass';
+              highPass.frequency.value = 100;
+              highPass.Q.value = 0.707;
               const analyser = ctx.createAnalyser();
               analyser.fftSize = 256;
               analyser.smoothingTimeConstant = 0.82;
-              source.connect(analyser);
+              source.connect(highPass);
+              highPass.connect(analyser);
               analyserRef.current = analyser;
             }
           }
@@ -978,8 +991,14 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
             if (!activeRef.current || !onLiveToolCallRef.current) {
               return { ok: false, appliedSummary: 'Workspace tool handler inactive.' };
             }
+            const actionLabels = Array.isArray(call.actions)
+              ? call.actions.map((a) => a.label).filter(Boolean)
+              : [];
+            const stepLabels = Array.isArray(call.steps)
+              ? call.steps.map((s) => s.label || s.action).filter(Boolean)
+              : [];
             const previewLabel =
-              call.actions.map((a) => a.label).filter(Boolean).slice(0, 2).join(' · ') ||
+              [...actionLabels, ...stepLabels].slice(0, 2).join(' · ') ||
               'Updating workspace…';
             setNotice(`Virtual Cursor: ${previewLabel}`);
             const result = await Promise.resolve(onLiveToolCallRef.current(call));
@@ -987,6 +1006,16 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
               setNotice(result.appliedSummary || previewLabel);
             }
             return result;
+          },
+          onSearchResult: (result) => {
+            if (!activeRef.current) return;
+            const count = result.citations?.length || 0;
+            setNotice(
+              count > 0
+                ? `Web Search: "${result.query}" (${count} source${count === 1 ? '' : 's'} saved to chat)`
+                : `Web Search: "${result.query}"`
+            );
+            onLiveSearchResultRef.current?.(result);
           },
           onInterrupted: () => {
             if (!activeRef.current) return;
@@ -1061,7 +1090,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
           targetAmp = Math.min(1, Math.max(0.14, rms * 5.2));
           // Auto-stop MediaRecorder after 1.8s of genuine silence once user has spoken (verbatim Sinhala dictation)
           if (fallbackRecordingRef.current && fallbackRecorderRef.current?.state === 'recording') {
-            if (rms > 0.032) {
+            if (rms > 0.038) {
               recorderSpeechStartedRef.current = true;
               recorderSilenceSinceRef.current = null;
             } else if (recorderSpeechStartedRef.current) {

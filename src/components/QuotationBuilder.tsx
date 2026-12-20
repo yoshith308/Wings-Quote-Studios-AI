@@ -419,6 +419,19 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   }, [isPrintPreview]);
 
   useEffect(() => {
+    const onDragModeEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ enabled?: boolean }>).detail;
+      if (typeof detail?.enabled === 'boolean') {
+        setCanvasDragMode(detail.enabled);
+      } else {
+        setCanvasDragMode((prev) => !prev);
+      }
+    };
+    window.addEventListener('wings:builder-drag-mode', onDragModeEvent);
+    return () => window.removeEventListener('wings:builder-drag-mode', onDragModeEvent);
+  }, []);
+
+  useEffect(() => {
     if (typeof document === 'undefined') return;
     const syncTheme = () => {
       setIsDarkTheme(document.documentElement.classList.contains('dark'));
@@ -1349,6 +1362,10 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
         : `HD ${exportOpts.format.toUpperCase()}`;
     const resolutionLabel = formatExportResolutionLabel(exportOpts.highResScale || 2);
     const documentName = quotation.quoteNumber;
+    const detectedPages = Math.max(
+      1,
+      previewEl.querySelectorAll('[data-a4-page="true"]').length
+    );
     setExportProgress({
       visible: true,
       percent: 6,
@@ -1358,6 +1375,8 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
       formatLabel,
       resolutionLabel,
       documentName,
+      currentPage: 1,
+      totalPages: detectedPages,
     });
     try {
       await ensureQrPublishedBeforeOutput();
@@ -1377,7 +1396,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
         },
         {
           strictSinglePage: !isNoticeWorkspace,
-          onProgress: (percent, stage) => {
+          onProgress: (percent, stage, meta) => {
             setExportProgress({
               visible: true,
               percent,
@@ -1385,6 +1404,8 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               formatLabel,
               resolutionLabel,
               documentName,
+              currentPage: meta?.currentPage ?? 1,
+              totalPages: meta?.totalPages ?? detectedPages,
             });
           },
         }
@@ -1414,6 +1435,10 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
     setExportError(null);
     const resolutionLabel = formatExportResolutionLabel(2);
     const documentName = quotation.quoteNumber;
+    const detectedPages = Math.max(
+      1,
+      previewEl.querySelectorAll('[data-a4-page="true"]').length
+    );
     setExportProgress({
       visible: true,
       percent: 8,
@@ -1423,6 +1448,8 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
       formatLabel: 'A4 PDF',
       resolutionLabel,
       documentName,
+      currentPage: 1,
+      totalPages: detectedPages,
     });
     try {
       await ensureQrPublishedBeforeOutput();
@@ -1445,7 +1472,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
         },
         {
           strictSinglePage: !isNoticeWorkspace,
-          onProgress: (percent, stage) => {
+          onProgress: (percent, stage, meta) => {
             setExportProgress({
               visible: true,
               percent,
@@ -1453,6 +1480,8 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               formatLabel: 'A4 PDF',
               resolutionLabel,
               documentName,
+              currentPage: meta?.currentPage ?? 1,
+              totalPages: meta?.totalPages ?? detectedPages,
             });
           },
         }
@@ -3487,6 +3516,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     )}
                     <input
                       type="text"
+                      data-ai-target="field-customer-address"
                       placeholder="Client Address"
                       value={quotation.payload.customerAddress}
                       onChange={(e) => updatePayload({ customerAddress: e.target.value })}
@@ -5556,6 +5586,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     <button
                       type="button"
                       data-testid="toggle-canvas-drag-mode"
+                      data-ai-target="btn-drag-position"
                       onClick={() => setCanvasDragMode((v) => !v)}
                       className={`px-3 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer ${
                         canvasDragMode ? 'liquid-btn-primary' : 'liquid-btn-ghost'
@@ -5710,6 +5741,24 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Captures your exact live preview — never a legacy layout.
                 </p>
+                {(() => {
+                  const previewEl =
+                    typeof document !== 'undefined'
+                      ? document.getElementById('quotation-a4-preview')
+                      : null;
+                  const sheetCount = previewEl
+                    ? previewEl.querySelectorAll('[data-a4-page="true"]').length
+                    : 0;
+                  if (sheetCount <= 1) return null;
+                  return (
+                    <p
+                      data-testid="export-dialog-multipage-hint"
+                      className="mt-1 text-[11px] font-medium font-mono-num tabular-nums text-sky-700 dark:text-sky-300"
+                    >
+                      Multi-page document · {sheetCount} A4 sheets
+                    </p>
+                  );
+                })()}
               </div>
               <button
                 type="button"

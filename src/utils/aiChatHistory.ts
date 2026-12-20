@@ -4,13 +4,19 @@
  * Live Voice turns persist across reloads and across BYOK / built-in model switches.
  */
 
-import type { CursorAction, NoteDraftPayload } from '../types';
+import type { CursorAction, NoteDraftPayload, WebSearchCitation } from '../types';
 
 export type AiInlinePickerType =
   | 'select_crm'
   | 'select_salutation'
   | 'select_items'
   | 'select_optional_items'
+  | 'select_category'
+  | 'select_unit'
+  | 'select_preset'
+  | 'confirm_email_send'
+  | 'confirm_whatsapp_share'
+  | 'confirm_delete_document'
   | 'finish_document';
 
 export interface AiChatMessage {
@@ -22,6 +28,8 @@ export interface AiChatMessage {
   noteDraft?: NoteDraftPayload | null;
   inlinePicker?: AiInlinePickerType;
   inlineActions?: CursorAction[];
+  pendingAction?: CursorAction | null;
+  citations?: WebSearchCitation[];
   providerUsed?: string;
   modelUsed?: string;
   modelLabel?: string;

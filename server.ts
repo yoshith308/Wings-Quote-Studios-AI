@@ -10,10 +10,18 @@ import {
   createApiApp,
   isAllowedOrigin,
   openGemini4LiveSession,
+  runWorkspaceGoogleSearch,
   verifyFirebaseIdTokenString,
   type LiveVoiceTicketPayload,
 } from './server/apiApp.js';
-import { sanitizeLiveToolActions, WORKSPACE_LIVE_TOOL_NAME } from './server/liveTools.js';
+import {
+  sanitizeControlUiSteps,
+  sanitizeLiveToolActions,
+  sanitizeSearchWebQuery,
+  WORKSPACE_CONTROL_UI_TOOL_NAME,
+  WORKSPACE_LIVE_TOOL_NAME,
+  WORKSPACE_SEARCH_TOOL_NAME,
+} from './server/liveTools.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -124,15 +132,73 @@ async function startServer() {
                 message.toolCall.functionCalls.length > 0
               ) {
                 for (const call of message.toolCall.functionCalls) {
-                  if (!call?.id || call.name !== WORKSPACE_LIVE_TOOL_NAME) continue;
-                  const actions = sanitizeLiveToolActions(call.args);
-                  sendJson({
-                    toolCall: {
-                      id: call.id,
-                      name: call.name,
-                      actions,
-                    },
-                  });
+                  if (!call?.id) continue;
+                  if (call.name === WORKSPACE_LIVE_TOOL_NAME) {
+                    const actions = sanitizeLiveToolActions(call.args);
+                    sendJson({
+                      toolCall: {
+                        id: call.id,
+                        name: call.name,
+                        actions,
+                      },
+                    });
+                  } else if (call.name === WORKSPACE_CONTROL_UI_TOOL_NAME) {
+                    const steps = sanitizeControlUiSteps(call.args);
+                    sendJson({
+                      toolCall: {
+                        id: call.id,
+                        name: call.name,
+                        steps,
+                      },
+                    });
+                  } else if (call.name === WORKSPACE_SEARCH_TOOL_NAME) {
+                    const rawArgs = (call.args || {}) as Record<string, unknown>;
+                    const query = sanitizeSearchWebQuery(rawArgs.query);
+                    const callId = call.id;
+                    const callName = call.name;
+                    void runWorkspaceGoogleSearch({
+                      query,
+                      language: ticketPayload.language,
+                      customApiKey: ticketPayload.customApiKey,
+                    })
+                      .then((searchRes) => {
+                        sendJson({ searchResult: searchRes });
+                        if (liveSession) {
+                          liveSession.sendToolResponse({
+                            functionResponses: [
+                              {
+                                id: callId,
+                                name: callName,
+                                response: {
+                                  ok: true,
+                                  query: searchRes.query,
+                                  answer: searchRes.answer,
+                                  citations: searchRes.citations.map((c) => ({
+                                    title: c.title,
+                                    url: c.url,
+                                    isYouTube: Boolean(c.isYouTube),
+                                  })),
+                                },
+                              },
+                            ],
+                          });
+                        }
+                      })
+                      .catch((err) => {
+                        const errMsg = err instanceof Error ? err.message : 'Web search failed.';
+                        if (liveSession) {
+                          liveSession.sendToolResponse({
+                            functionResponses: [
+                              {
+                                id: callId,
+                                name: callName,
+                                response: { ok: false, error: errMsg },
+                              },
+                            ],
+                          });
+                        }
+                      });
+                  }
                 }
               }
 
@@ -261,7 +327,8 @@ async function startServer() {
           liveSession &&
           typeof msg.id === 'string' &&
           msg.id.trim() &&
-          msg.name === WORKSPACE_LIVE_TOOL_NAME
+          (msg.name === WORKSPACE_LIVE_TOOL_NAME ||
+            msg.name === WORKSPACE_CONTROL_UI_TOOL_NAME)
         ) {
           const safeResponse =
             msg.response && typeof msg.response === 'object'

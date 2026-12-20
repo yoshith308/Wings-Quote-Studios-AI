@@ -1,6 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyCursorActionToQuotation } from './cursorActionReducer.ts';
+import {
+  applyCursorActionToQuotation,
+  buildCatalogItemInput,
+  buildCrmCustomerInput,
+  reorderA4SectionOrder,
+  resolveA4SectionId,
+} from './cursorActionReducer.ts';
 import type {
   CatalogItem,
   CursorAction,
@@ -318,5 +324,97 @@ describe('applyCursorActionToQuotation', () => {
       ctx
     ).nextQuotation;
     assert.equal(state.payload.noteBody, 'Paragraph one.\n\nParagraph two.');
+  });
+
+  it('reorders A4 layout sections cleanly via reorder_a4_section and resolveA4SectionId', () => {
+    assert.equal(resolveA4SectionId('Company Header'), 'header');
+    assert.equal(resolveA4SectionId('Client Details'), 'client');
+    assert.equal(resolveA4SectionId('Bank Details'), 'bank');
+    assert.equal(resolveA4SectionId('unknown section'), null);
+
+    const directMove = reorderA4SectionOrder(undefined, {
+      sourceSection: 'header',
+      targetSection: 'client',
+      position: 'after',
+    });
+    assert.equal(directMove.changed, true);
+    assert.equal(directMove.nextOrder[0], 'client');
+    assert.equal(directMove.nextOrder[1], 'header');
+
+    const ctx = {
+      customers: sampleCustomers,
+      items: sampleItems,
+      presets: samplePresets,
+      nowIso: '2026-12-18T06:40:00.000Z',
+    };
+    const base = makeBaseQuotation();
+    const res = applyCursorActionToQuotation(
+      base,
+      {
+        type: 'reorder_a4_section',
+        label: 'Move header below client',
+        sectionMove: {
+          sourceSection: 'header',
+          targetSection: 'client',
+          position: 'after',
+        },
+      },
+      ctx
+    );
+    assert.equal(res.changed, true);
+    assert.equal(res.nextQuotation.payload.presetOverrides.sectionOrder?.[0], 'client');
+    assert.equal(res.nextQuotation.payload.presetOverrides.sectionOrder?.[1], 'header');
+
+    const toTop = applyCursorActionToQuotation(
+      res.nextQuotation,
+      {
+        type: 'reorder_a4_section',
+        label: 'Move header back to top',
+        sectionMove: { sourceSection: 'header', position: 'top' },
+      },
+      ctx
+    );
+    assert.equal(toTop.changed, true);
+    assert.equal(toTop.nextQuotation.payload.presetOverrides.sectionOrder?.[0], 'header');
+  });
+
+  it('maps Physical Address strictly to Customer.address and normalizes Catalog item fields', () => {
+    const newClient = buildCrmCustomerInput({
+      businessName: '  Lanka Safety Distributors  ',
+      contactPerson: '  Kasun Silva  ',
+      email: 'kasun@lankasafety.lk',
+      phone: '+94 77 555 0199',
+      address: '  No. 88, Galle Road, Dehiwala  ',
+      taxNumber: 'VAT-445566',
+      notes: 'Preferred bulk buyer',
+    });
+    assert.equal(newClient.businessName, 'Lanka Safety Distributors');
+    assert.equal(newClient.address, 'No. 88, Galle Road, Dehiwala');
+    assert.equal(newClient.notes, 'Preferred bulk buyer');
+
+    const updatedClient = buildCrmCustomerInput(
+      { address: 'No. 12, Export Zone, Katunayake' },
+      sampleCustomers[0]
+    );
+    assert.equal(updatedClient.businessName, sampleCustomers[0].businessName);
+    assert.equal(updatedClient.address, 'No. 12, Export Zone, Katunayake');
+
+    const newItem = buildCatalogItemInput({
+      name: '  Acid-Resistant Neoprene Gloves  ',
+      sku: 'WNG-NEO-300',
+      category: 'Chemical Resistant',
+      unitPrice: 1750,
+      unit: 'Pair',
+      stockLevel: 240,
+      reorderPoint: 40,
+    });
+    assert.equal(newItem.name, 'Acid-Resistant Neoprene Gloves');
+    assert.equal(newItem.sku, 'WNG-NEO-300');
+    assert.equal(newItem.category, 'Chemical Resistant');
+    assert.equal(newItem.unitPrice, 1750);
+    assert.equal(newItem.unit, 'Pair');
+    assert.equal(newItem.stockLevel, 240);
+    assert.equal(newItem.reorderPoint, 40);
+    assert.equal(newItem.deleted, false);
   });
 });

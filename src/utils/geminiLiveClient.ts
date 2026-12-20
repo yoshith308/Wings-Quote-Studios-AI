@@ -9,7 +9,8 @@
  * - Emits live `inputTranscript` & `outputTranscript` captions and completed turn transcripts.
  */
 
-import type { CursorAction } from '../types';
+import type { CursorAction, WebSearchCitation } from '../types';
+import type { UniversalUiStep } from './universalDomAgent';
 
 export interface LiveTokenPayload {
   ephemeralToken: string;
@@ -22,12 +23,85 @@ export interface LiveTokenPayload {
 export interface LiveToolCallPayload {
   id: string;
   name: string;
-  actions: CursorAction[];
+  actions?: CursorAction[];
+  steps?: UniversalUiStep[];
 }
 
 export interface LiveToolResponsePayload {
   ok: boolean;
   appliedSummary: string;
+  results?: unknown[];
+  updatedScreen?: string;
+}
+
+export interface LiveSearchResultPayload {
+  query: string;
+  answer: string;
+  citations: WebSearchCitation[];
+}
+
+export interface AdaptiveNoiseGateState {
+  noiseFloor: number;
+  hangoverFrames: number;
+  gateGain: number;
+}
+
+export function createAdaptiveNoiseGateState(): AdaptiveNoiseGateState {
+  return {
+    noiseFloor: 0.008,
+    hangoverFrames: 0,
+    gateGain: 0.15,
+  };
+}
+
+/**
+ * Adaptive RMS noise gate for foreground speech clarity:
+ * - Tracks rolling ambient noise floor during quiet frames.
+ * - Opens smoothly whenever foreground speech exceeds `max(0.012, noiseFloor * 2.2)`.
+ * - Holds open for 3 trailing frames (~750ms at 4096/16kHz) so soft syllable endings never clip.
+ * - Attenuates distant background rumble/chatter to 12% instead of hard-muting so VAD stays natural.
+ */
+export function applyAdaptiveNoiseGate(
+  samples: Float32Array,
+  state: AdaptiveNoiseGateState
+): { gated: Float32Array; rms: number; speechActive: boolean } {
+  if (!samples.length) {
+    return { gated: samples, rms: 0, speechActive: false };
+  }
+  let sumSq = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const s = samples[i];
+    sumSq += s * s;
+  }
+  const rms = Math.sqrt(sumSq / samples.length);
+  const threshold = Math.max(0.012, state.noiseFloor * 2.2);
+
+  let speechActive = false;
+  if (rms >= threshold) {
+    speechActive = true;
+    state.hangoverFrames = 3;
+    // Slowly adapt floor upward only slightly in noisy rooms
+    state.noiseFloor = Math.min(0.035, state.noiseFloor * 0.995 + rms * 0.005);
+  } else {
+    // Track ambient room floor downward/steadily during silence
+    state.noiseFloor = Math.max(0.004, Math.min(0.03, state.noiseFloor * 0.92 + rms * 0.08));
+    if (state.hangoverFrames > 0) {
+      state.hangoverFrames -= 1;
+      speechActive = true;
+    }
+  }
+
+  const targetGain = speechActive ? 1 : 0.12;
+  const startGain = state.gateGain;
+  state.gateGain = startGain + (targetGain - startGain) * (speechActive ? 0.65 : 0.35);
+
+  const gated = new Float32Array(samples.length);
+  const g = state.gateGain;
+  for (let i = 0; i < samples.length; i += 1) {
+    gated[i] = samples[i] * g;
+  }
+
+  return { gated, rms, speechActive };
 }
 
 export interface GeminiLiveCallbacks {
@@ -39,6 +113,7 @@ export interface GeminiLiveCallbacks {
   onToolCall?: (
     call: LiveToolCallPayload
   ) => Promise<LiveToolResponsePayload> | LiveToolResponsePayload;
+  onSearchResult?: (result: LiveSearchResultPayload) => void;
   onInterrupted?: () => void;
   onError?: (err: Error) => void;
   onClose?: (reason?: string) => void;
@@ -52,6 +127,7 @@ interface LiveBridgeServerMessage {
   interrupted?: boolean;
   turnComplete?: boolean;
   toolCall?: LiveToolCallPayload;
+  searchResult?: LiveSearchResultPayload;
   error?: string;
   closed?: boolean;
   reason?: string;
@@ -170,8 +246,10 @@ export class GeminiLiveVoiceSession {
   private micStream: MediaStream | null = null;
   private inputAudioCtx: AudioContext | null = null;
   private inputSource: MediaStreamAudioSourceNode | null = null;
+  private inputHighPass: BiquadFilterNode | null = null;
   private inputProcessor: ScriptProcessorNode | null = null;
   private silentGain: GainNode | null = null;
+  private noiseGateState: AdaptiveNoiseGateState = createAdaptiveNoiseGateState();
 
   private outputAudioCtx: AudioContext | null = null;
   private outputAnalyser: AnalyserNode | null = null;
@@ -351,8 +429,12 @@ export class GeminiLiveVoiceSession {
     }
     if (this.closed) return;
 
-    // 4. Attach real-time 16 kHz PCM capture pipeline
+    // 4. Attach real-time 16 kHz PCM capture pipeline with 100 Hz high-pass filter + adaptive noise gate
     const source = this.inputAudioCtx.createMediaStreamSource(stream);
+    const highPass = this.inputAudioCtx.createBiquadFilter();
+    highPass.type = 'highpass';
+    highPass.frequency.value = 100;
+    highPass.Q.value = 0.707;
     const processor = this.inputAudioCtx.createScriptProcessor(4096, 1, 1);
     const silentGain = this.inputAudioCtx.createGain();
     silentGain.gain.value = 0;
@@ -360,22 +442,16 @@ export class GeminiLiveVoiceSession {
     processor.onaudioprocess = (ev) => {
       if (this.closed) return;
       const channelData = ev.inputBuffer.getChannelData(0);
+      const { gated, rms, speechActive } = applyAdaptiveNoiseGate(channelData, this.noiseGateState);
 
-      // Compute input RMS for fluid waveform visualization
-      let sumSq = 0;
-      for (let i = 0; i < channelData.length; i += 1) {
-        const s = channelData[i];
-        sumSq += s * s;
-      }
-      const rms = Math.sqrt(sumSq / Math.max(1, channelData.length));
-      this.inputRms = this.onHold ? 0 : Math.min(1, rms * 4.2);
+      this.inputRms = this.onHold ? 0 : Math.min(1, (speechActive ? rms : rms * 0.25) * 4.2);
 
       if (this.onHold || !this.opened || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
         return;
       }
 
       const actualRate = this.inputAudioCtx?.sampleRate || 16000;
-      const resampled = resampleFloat32(channelData, actualRate, 16000);
+      const resampled = resampleFloat32(gated, actualRate, 16000);
       const int16 = float32ToInt16Pcm(resampled);
       const base64Pcm = int16ToBase64(int16);
 
@@ -386,11 +462,13 @@ export class GeminiLiveVoiceSession {
       }
     };
 
-    source.connect(processor);
+    source.connect(highPass);
+    highPass.connect(processor);
     processor.connect(silentGain);
     silentGain.connect(this.inputAudioCtx.destination);
 
     this.inputSource = source;
+    this.inputHighPass = highPass;
     this.inputProcessor = processor;
     this.silentGain = silentGain;
   }
@@ -404,10 +482,17 @@ export class GeminiLiveVoiceSession {
           const result = this.callbacks.onToolCall
             ? await Promise.resolve(this.callbacks.onToolCall(call))
             : { ok: false, appliedSummary: 'Tool handler unavailable.' };
-          this.sendToolResponse(call.id, call.name, {
+          const responsePayload: Record<string, unknown> = {
             ok: Boolean(result?.ok),
             appliedSummary: result?.appliedSummary || 'Completed workspace actions.',
-          });
+          };
+          if (Array.isArray(result?.results)) {
+            responsePayload.results = result.results;
+          }
+          if (typeof result?.updatedScreen === 'string' && result.updatedScreen.trim()) {
+            responsePayload.updatedScreen = result.updatedScreen.slice(0, 8000);
+          }
+          this.sendToolResponse(call.id, call.name, responsePayload);
         } catch (err) {
           this.sendToolResponse(call.id, call.name, {
             ok: false,
@@ -416,6 +501,11 @@ export class GeminiLiveVoiceSession {
           });
         }
       })();
+    }
+
+    // 0b. Workspace-only live Google & YouTube search results -> display clickable citations
+    if (msg.searchResult && typeof msg.searchResult.query === 'string') {
+      this.callbacks.onSearchResult?.(msg.searchResult);
     }
 
     // 1. Instant server-side barge-in notification -> flush playback queue immediately
@@ -604,6 +694,11 @@ export class GeminiLiveVoiceSession {
       // ignore
     }
     try {
+      this.inputHighPass?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
       this.inputSource?.disconnect();
     } catch {
       // ignore
@@ -614,6 +709,7 @@ export class GeminiLiveVoiceSession {
       // ignore
     }
     this.inputProcessor = null;
+    this.inputHighPass = null;
     this.inputSource = null;
     this.silentGain = null;
 

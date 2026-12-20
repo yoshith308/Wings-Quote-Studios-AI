@@ -397,7 +397,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
           </div>
         )
       ) : (
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div data-ai-target="crm-list" className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {filtered.map((client) => {
             const stats = statsByCustomer.get(client.id) || { count: 0, totalLkr: 0 };
             return (
@@ -406,7 +406,11 @@ export const CrmView: React.FC<CrmViewProps> = ({
                 testId="magnetic-crm-card"
                 className="rounded-[26px] p-5"
               >
-                <div className="h-full flex flex-col justify-between gap-4">
+                <div
+                  data-crm-id={client.id}
+                  data-crm-label={client.businessName}
+                  className="h-full flex flex-col justify-between gap-4"
+                >
                 <div>
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">

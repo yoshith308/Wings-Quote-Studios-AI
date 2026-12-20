@@ -468,7 +468,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           )}
         </div>
       ) : (
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div data-ai-target="catalog-list" className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {filtered.map((item) => {
             const lowStock = item.stockLevel <= item.reorderPoint;
             return (
@@ -477,7 +477,11 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 testId="magnetic-catalog-card"
                 className="rounded-[26px] p-5"
               >
-                <div className="h-full flex flex-col justify-between gap-4">
+                <div
+                  data-catalog-id={item.id}
+                  data-catalog-label={`${item.name} (${item.sku})`}
+                  className="h-full flex flex-col justify-between gap-4"
+                >
                 <div>
                   <div className="flex items-start gap-3.5">
                     {item.imageDataUrl ? (

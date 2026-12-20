@@ -3,21 +3,37 @@ import assert from 'node:assert/strict';
 import { Behavior, ThinkingLevel } from '@google/genai';
 import {
   WORKSPACE_LIVE_TOOL_NAME,
+  WORKSPACE_CONTROL_UI_TOOL_NAME,
+  WORKSPACE_SEARCH_TOOL_NAME,
   EXECUTE_WORKSPACE_ACTIONS_DECLARATION,
+  CONTROL_UI_DECLARATION,
+  SEARCH_WEB_DECLARATION,
   buildGemini4LiveConfig,
   sanitizeLiveToolActions,
+  sanitizeControlUiSteps,
+  sanitizeSearchWebQuery,
 } from './liveTools.ts';
 
 describe('Gemini 4 Live Workspace Tool Schema & Security Isolation', () => {
-  it('declares execute_workspace_actions as Behavior.NON_BLOCKING with actions array schema', () => {
+  it('declares execute_workspace_actions, control_ui, and search_web as Behavior.NON_BLOCKING', () => {
     assert.equal(EXECUTE_WORKSPACE_ACTIONS_DECLARATION.name, WORKSPACE_LIVE_TOOL_NAME);
     assert.equal(EXECUTE_WORKSPACE_ACTIONS_DECLARATION.name, 'execute_workspace_actions');
     assert.equal(EXECUTE_WORKSPACE_ACTIONS_DECLARATION.behavior, Behavior.NON_BLOCKING);
     assert.ok(EXECUTE_WORKSPACE_ACTIONS_DECLARATION.parameters?.properties?.actions);
     assert.deepEqual(EXECUTE_WORKSPACE_ACTIONS_DECLARATION.parameters?.required, ['actions']);
+
+    assert.equal(CONTROL_UI_DECLARATION.name, WORKSPACE_CONTROL_UI_TOOL_NAME);
+    assert.equal(CONTROL_UI_DECLARATION.name, 'control_ui');
+    assert.equal(CONTROL_UI_DECLARATION.behavior, Behavior.NON_BLOCKING);
+    assert.deepEqual(CONTROL_UI_DECLARATION.parameters?.required, ['steps']);
+
+    assert.equal(SEARCH_WEB_DECLARATION.name, WORKSPACE_SEARCH_TOOL_NAME);
+    assert.equal(SEARCH_WEB_DECLARATION.name, 'search_web');
+    assert.equal(SEARCH_WEB_DECLARATION.behavior, Behavior.NON_BLOCKING);
+    assert.deepEqual(SEARCH_WEB_DECLARATION.parameters?.required, ['query']);
   });
 
-  it('attaches workspace tools and ThinkingLevel.MINIMAL ONLY for signed-in workspace sessions', () => {
+  it('attaches workspace tools (actions + control_ui + search_web) and ThinkingLevel.MINIMAL ONLY for signed-in workspace sessions', () => {
     const wsConfig = buildGemini4LiveConfig({
       mode: 'workspace',
       systemInstruction: 'Workspace instruction',
@@ -30,12 +46,17 @@ describe('Gemini 4 Live Workspace Tool Schema & Security Isolation', () => {
     assert.equal(wsConfig.tools?.length, 1);
     const decls = (wsConfig.tools?.[0] as { functionDeclarations?: Array<{ name?: string; behavior?: string }> })
       ?.functionDeclarations;
+    assert.equal(decls?.length, 3);
     assert.equal(decls?.[0]?.name, 'execute_workspace_actions');
     assert.equal(decls?.[0]?.behavior, Behavior.NON_BLOCKING);
+    assert.equal(decls?.[1]?.name, 'control_ui');
+    assert.equal(decls?.[1]?.behavior, Behavior.NON_BLOCKING);
+    assert.equal(decls?.[2]?.name, 'search_web');
+    assert.equal(decls?.[2]?.behavior, Behavior.NON_BLOCKING);
     assert.equal(wsConfig.speechConfig?.languageCode, 'si-LK');
   });
 
-  it('STRICTLY omits all tools and keeps ThinkingLevel.MINIMAL for Public QR Portal sessions', () => {
+  it('STRICTLY omits all tools (including control_ui and search_web) and keeps ThinkingLevel.MINIMAL for Public QR Portal sessions', () => {
     const publicConfig = buildGemini4LiveConfig({
       mode: 'public',
       systemInstruction: 'Public zero-leak instruction',
@@ -46,6 +67,20 @@ describe('Gemini 4 Live Workspace Tool Schema & Security Isolation', () => {
     assert.equal(publicConfig.thinkingConfig?.thinkingLevel, ThinkingLevel.MINIMAL);
     assert.equal(publicConfig.tools, undefined);
     assert.equal('tools' in publicConfig, false);
+  });
+
+  it('sanitizes search_web queries safely for both tool objects and raw strings', () => {
+    assert.equal(
+      sanitizeSearchWebQuery({ query: '  LKR to USD exchange rate today  ' }),
+      'LKR to USD exchange rate today'
+    );
+    assert.equal(
+      sanitizeSearchWebQuery('  EN 374 nitrile safety gloves  '),
+      'EN 374 nitrile safety gloves'
+    );
+    assert.equal(sanitizeSearchWebQuery({ query: '   ' }), '');
+    assert.equal(sanitizeSearchWebQuery('   '), '');
+    assert.equal(sanitizeSearchWebQuery(null), '');
   });
 
   it('sanitizes and bounds tool arguments, dropping unknown action types and capping count/ranges', () => {
@@ -131,5 +166,130 @@ describe('Gemini 4 Live Workspace Tool Schema & Security Isolation', () => {
     // Invalid payloads return empty array
     assert.deepEqual(sanitizeLiveToolActions(null), []);
     assert.deepEqual(sanitizeLiveToolActions({ actions: 'not-an-array' }), []);
+  });
+
+  it('sanitizes universal ERP actions including CRM physical address, Catalog item, A4 reorder, scroll, QR, Email, and WhatsApp', () => {
+    const sanitized = sanitizeLiveToolActions({
+      actions: [
+        {
+          type: 'create_crm_client',
+          label: 'Add Kelani Tyre',
+          crmClientData: {
+            businessName: '  Kelani Tyre Corp  ',
+            contactPerson: 'Saman Kumara',
+            email: 'sales@kelanityre.lk',
+            phone: '+94 11 291 1223',
+            address: '  No. 42, Kandy Road, Kelaniya  ',
+          },
+        },
+        {
+          type: 'create_catalog_item',
+          label: 'Add Kevlar Gloves',
+          catalogItemData: {
+            name: 'Kevlar Cut-Resistant Gloves',
+            sku: 'WNG-KEV-500',
+            category: 'Cut Resistant',
+            unitPrice: 2450,
+            unit: 'Pair',
+            stockLevel: 120,
+          },
+        },
+        {
+          type: 'reorder_a4_section',
+          label: 'Move header below client',
+          sectionMove: {
+            sourceSection: 'header',
+            targetSection: 'client',
+            position: 'after',
+          },
+        },
+        {
+          type: 'scroll_page',
+          label: 'Scroll down slowly',
+          scrollConfig: { direction: 'down', speed: 'slow' },
+        },
+        {
+          type: 'publish_qr_link',
+          label: 'Generate Live QR Link',
+        },
+        {
+          type: 'send_document_email',
+          label: 'Email Quotation',
+          emailData: {
+            to: 'buyer@kelanityre.lk',
+            subject: 'Quotation WE-2026-0001',
+            message: 'Please review the attached quotation.',
+            sendDirectly: true,
+          },
+        },
+        {
+          type: 'share_document_whatsapp',
+          label: 'Share on WhatsApp',
+          whatsappData: {
+            phone: '+94771234567',
+            message: 'Hello, sharing our latest quote.',
+            openDirectly: true,
+          },
+        },
+      ],
+    });
+
+    assert.equal(sanitized.length, 7);
+    assert.equal(sanitized[0].type, 'create_crm_client');
+    assert.equal(sanitized[0].crmClientData?.businessName, 'Kelani Tyre Corp');
+    assert.equal(sanitized[0].crmClientData?.address, 'No. 42, Kandy Road, Kelaniya');
+
+    assert.equal(sanitized[1].type, 'create_catalog_item');
+    assert.equal(sanitized[1].catalogItemData?.sku, 'WNG-KEV-500');
+    assert.equal(sanitized[1].catalogItemData?.unitPrice, 2450);
+
+    assert.equal(sanitized[2].type, 'reorder_a4_section');
+    assert.equal(sanitized[2].sectionMove?.sourceSection, 'header');
+    assert.equal(sanitized[2].sectionMove?.targetSection, 'client');
+    assert.equal(sanitized[2].sectionMove?.position, 'after');
+
+    assert.equal(sanitized[3].type, 'scroll_page');
+    assert.equal(sanitized[3].scrollConfig?.direction, 'down');
+    assert.equal(sanitized[3].scrollConfig?.speed, 'slow');
+
+    assert.equal(sanitized[4].type, 'publish_qr_link');
+
+    assert.equal(sanitized[5].type, 'send_document_email');
+    assert.equal(sanitized[5].emailData?.to, 'buyer@kelanityre.lk');
+    assert.equal(sanitized[5].emailData?.sendDirectly, true);
+
+    assert.equal(sanitized[6].type, 'share_document_whatsapp');
+    assert.equal(sanitized[6].whatsappData?.phone, '+94771234567');
+  });
+
+  it('sanitizes control_ui steps, dropping invalid actions/keys and capping length', () => {
+    const steps = sanitizeControlUiSteps({
+      steps: [
+        { action: 'exec_shell', elementId: 'e1' },
+        { action: 'click', elementId: 'e12', label: 'Save Quote' },
+        { action: 'type', elementId: 'e4', text: 'Kelani Tyre Corp', clearFirst: true },
+        { action: 'select', elementId: 'e7', optionText: 'USD' },
+        { action: 'scroll', direction: 'down', amountPx: 99999 },
+        { action: 'press_key', key: 'Enter', elementId: 'e4' },
+        { action: 'press_key', key: 'Alt+F4' }, // dropped
+        { action: 'inspect_screen', waitMs: 5000 },
+      ],
+    });
+
+    assert.equal(steps.length, 6);
+    assert.deepEqual(steps[0], { action: 'click', elementId: 'e12', label: 'Save Quote' });
+    assert.deepEqual(steps[1], {
+      action: 'type',
+      elementId: 'e4',
+      text: 'Kelani Tyre Corp',
+      clearFirst: true,
+    });
+    assert.deepEqual(steps[2], { action: 'select', elementId: 'e7', optionText: 'USD' });
+    assert.equal(steps[3].action, 'scroll');
+    assert.equal(steps[3].amountPx, 2400);
+    assert.equal(steps[4].action, 'press_key');
+    assert.equal(steps[4].key, 'Enter');
+    assert.equal(steps[5].action, 'inspect_screen');
+    assert.equal(steps[5].waitMs, 1500);
   });
 });

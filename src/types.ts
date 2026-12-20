@@ -699,6 +699,73 @@ export interface CommercialTermsPayload {
   showBankDetails?: boolean;
 }
 
+export interface CrmClientPayload {
+  id?: string;
+  businessName?: string;
+  contactPerson?: string;
+  email?: string;
+  phone?: string;
+  address?: string;
+  taxNumber?: string;
+  notes?: string;
+}
+
+export interface CatalogItemPayload {
+  id?: string;
+  name?: string;
+  sku?: string;
+  category?: string;
+  unitPrice?: number;
+  unit?: string;
+  weight?: string;
+  material?: string;
+  stockLevel?: number;
+  reorderPoint?: number;
+  description?: string;
+}
+
+export interface ReorderSectionPayload {
+  sourceSection: string;
+  targetSection?: string;
+  position?: 'top' | 'bottom' | 'before' | 'after';
+}
+
+export interface ScrollPagePayload {
+  direction: 'down' | 'up' | 'stop' | 'to_top' | 'to_bottom';
+  speed?: 'slow' | 'normal';
+}
+
+export interface ShareEmailPayload {
+  to?: string;
+  subject?: string;
+  message?: string;
+  body?: string;
+  sendDirectly?: boolean;
+  quoteId?: string;
+}
+
+export interface ShareWhatsAppPayload {
+  phone?: string;
+  message?: string;
+  openDirectly?: boolean;
+  quoteId?: string;
+}
+
+export interface WebSearchCitation {
+  title: string;
+  url: string;
+  domain?: string;
+  isYouTube?: boolean;
+}
+
+export interface UserPointerContext {
+  type: 'quotation' | 'quote' | 'crm' | 'catalog' | 'target' | 'button' | 'section';
+  id?: string;
+  label: string;
+  dwellMs?: number;
+  gesture?: 'hover' | 'dwell' | 'circle' | 'wiggle';
+}
+
 export type CursorActionType =
   | 'navigate'
   | 'switch_workspace_mode'
@@ -717,10 +784,24 @@ export type CursorActionType =
   | 'save_quote'
   | 'open_export'
   | 'open_qr'
+  | 'publish_qr_link'
   | 'create_formatted_note'
   | 'apply_note_draft'
   | 'new_quotation'
-  | 'new_invoice';
+  | 'new_invoice'
+  | 'click_ui_element'
+  | 'toggle_drag_position_mode'
+  | 'reorder_a4_section'
+  | 'scroll_page'
+  | 'create_crm_client'
+  | 'update_crm_client'
+  | 'create_catalog_item'
+  | 'update_catalog_item'
+  | 'open_saved_document'
+  | 'delete_saved_document'
+  | 'send_document_email'
+  | 'share_document_whatsapp'
+  | 'search_web';
 
 export interface CursorAction {
   type: CursorActionType;
@@ -730,6 +811,8 @@ export interface CursorAction {
   value?: string;
   append?: boolean;
   fresh?: boolean;
+  enabled?: boolean;
+  uiLabel?: string;
   documentMode?: DocumentMode;
   showPrices?: boolean;
   discountPercent?: number;
@@ -737,4 +820,18 @@ export interface CursorAction {
   customerData?: ManualCustomerPayload;
   commercialTerms?: CommercialTermsPayload;
   noteDraft?: NoteDraftPayload;
+  crmClientData?: CrmClientPayload;
+  crmData?: CrmClientPayload;
+  catalogItemData?: CatalogItemPayload;
+  catalogData?: CatalogItemPayload;
+  sectionMove?: ReorderSectionPayload;
+  reorderSection?: ReorderSectionPayload;
+  scrollConfig?: ScrollPagePayload;
+  direction?: ScrollPagePayload['direction'];
+  speed?: ScrollPagePayload['speed'];
+  emailData?: ShareEmailPayload;
+  emailShare?: ShareEmailPayload;
+  whatsappData?: ShareWhatsAppPayload;
+  whatsappShare?: ShareWhatsAppPayload;
+  searchQuery?: string;
 }

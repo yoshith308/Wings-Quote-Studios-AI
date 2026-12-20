@@ -19,6 +19,7 @@ import {
   parseFirebaseAuthActionLink,
   parseUserAgentSummary,
   resolveApprovalGateStep,
+  resolveClientOsFromHints,
   sanitizeAuthContinueUrl,
   setChannelCooldownValue,
   tickChannelCooldowns,
@@ -431,4 +432,42 @@ test('parseCrossTabEmailVerifiedEvent validates wings-auth-sync payloads and rej
   assert.equal(parseCrossTabEmailVerifiedEvent({ type: 'other', uid: 'uid_1' }), null);
   assert.equal(parseCrossTabEmailVerifiedEvent({ type: 'wings_email_verified', uid: '' }), null);
   assert.equal(parseCrossTabEmailVerifiedEvent('not-json'), null);
+});
+
+test('resolveClientOsFromHints and parseUserAgentSummary accurately distinguish Windows 11 from Windows 10 via Client Hints', () => {
+  const win10FrozenUa =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36';
+
+  // Windows 11 reports platformVersion major >= 13
+  assert.equal(
+    resolveClientOsFromHints('Windows 10/11', { platform: 'Windows', platformVersion: '15.0.0' }),
+    'Windows 11'
+  );
+  assert.equal(
+    resolveClientOsFromHints('Windows 10/11', { platform: 'Windows', platformVersion: '13.0.0' }),
+    'Windows 11'
+  );
+  // Windows 10 reports platformVersion 1..12
+  assert.equal(
+    resolveClientOsFromHints('Windows 10/11', { platform: 'Windows', platformVersion: '10.0.0' }),
+    'Windows 10'
+  );
+
+  const win11Summary = parseUserAgentSummary(win10FrozenUa, {
+    platform: 'Windows',
+    platformVersion: '15.0.0',
+  });
+  assert.equal(win11Summary.os, 'Windows 11');
+  assert.equal(win11Summary.device, 'Desktop (Windows 11)');
+
+  const win10Summary = parseUserAgentSummary(win10FrozenUa, {
+    platform: 'Windows',
+    platformVersion: '10.0.0',
+  });
+  assert.equal(win10Summary.os, 'Windows 10');
+  assert.equal(win10Summary.device, 'Desktop (Windows 10)');
+
+  // Without Client Hints, falls back gracefully to Windows 10/11
+  const fallbackSummary = parseUserAgentSummary(win10FrozenUa);
+  assert.equal(fallbackSummary.os, 'Windows 10/11');
 });

@@ -2685,7 +2685,9 @@ export const QuotationPreviewA4: React.FC<QuotationPreviewA4Props> = ({
                     onReorderSections?.(moveSectionByDelta(sectionOrder, sectionId, delta))
                   }
                 >
-                  {content}
+                  <div data-ai-target={`a4-section-${sectionId}`} data-a4-section={sectionId}>
+                    {content}
+                  </div>
                 </SortableA4SectionWrapper>
               );
             })}

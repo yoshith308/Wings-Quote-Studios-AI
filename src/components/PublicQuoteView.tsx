@@ -85,6 +85,7 @@ import {
   PdfExportProgressOverlay,
   type PdfExportProgressState,
 } from './PdfExportProgressOverlay';
+import { PublicVisitorAnalyticsWidget } from './PublicVisitorAnalyticsWidget';
 
 interface PublicQuoteViewProps {
   shareId: string;
@@ -178,6 +179,8 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
   const [clientNote, setClientNote] = useState('');
   const [clientPoRef, setClientPoRef] = useState('');
   const [copiedHash, setCopiedHash] = useState(false);
+  const [analyticsRefreshing, setAnalyticsRefreshing] = useState(false);
+  const [analyticsSyncedAt, setAnalyticsSyncedAt] = useState<number | null>(null);
   const appliedPortalThemeRef = useRef(false);
 
   // Universal multi-device A4 responsive viewport scaling (phone, tablet, laptop)
@@ -260,6 +263,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           setSnapshot(null);
         } else {
           setSnapshot(normalized);
+          setAnalyticsSyncedAt(Date.now());
           setPreviewCurrency(normalized.quoteData.currency || 'LKR');
           const approvalRecord = normalized.clientApproval || normalized.quoteData.clientApproval;
           const baseItems = normalized.quoteData.payload.lineItems || [];
@@ -336,6 +340,49 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
   }, [snapshot, isDark, onToggleTheme]);
 
   // Silent, zero-friction public activity telemetry (never shows popups or blocks UI)
+  const clientOsHintsRef = useRef<{ platform?: string; platformVersion?: string } | null | undefined>(
+    undefined
+  );
+
+  const resolveClientOsHints = async (): Promise<
+    { platform?: string; platformVersion?: string } | undefined
+  > => {
+    if (clientOsHintsRef.current !== undefined) {
+      return clientOsHintsRef.current || undefined;
+    }
+    try {
+      const navWithUaData = navigator as Navigator & {
+        userAgentData?: {
+          platform?: string;
+          getHighEntropyValues?: (
+            hints: string[]
+          ) => Promise<{ platform?: string; platformVersion?: string }>;
+        };
+      };
+      if (typeof navWithUaData.userAgentData?.getHighEntropyValues === 'function') {
+        const vals = await navWithUaData.userAgentData.getHighEntropyValues([
+          'platform',
+          'platformVersion',
+        ]);
+        const hints = {
+          platform: vals?.platform || navWithUaData.userAgentData.platform,
+          platformVersion: vals?.platformVersion,
+        };
+        clientOsHintsRef.current = hints;
+        return hints;
+      }
+      if (navWithUaData.userAgentData?.platform) {
+        const hints = { platform: navWithUaData.userAgentData.platform };
+        clientOsHintsRef.current = hints;
+        return hints;
+      }
+    } catch {
+      // Graceful fallback for browsers without Client Hints
+    }
+    clientOsHintsRef.current = null;
+    return undefined;
+  };
+
   const trackPublicActivity = (
     eventType: PublicActivityEventType,
     detail?: string,
@@ -350,19 +397,81 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
       timezone = undefined;
     }
     const cleanDetail = typeof detail === 'string' ? detail.trim().slice(0, 120) : undefined;
-    void fetch(`/api/public-quotes/${encodeURIComponent(sid)}/track-activity`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      keepalive: true,
-      body: JSON.stringify({
-        eventType,
-        ...(cleanDetail ? { detail: cleanDetail } : {}),
-        ...(timezone ? { timezone } : {}),
-      }),
-    }).catch(() => {
-      // Silent best-effort telemetry; never disturb client experience
-    });
+    void resolveClientOsHints().then((clientOsHints) =>
+      fetch(`/api/public-quotes/${encodeURIComponent(sid)}/track-activity`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({
+          eventType,
+          ...(cleanDetail ? { detail: cleanDetail } : {}),
+          ...(timezone ? { timezone } : {}),
+          ...(clientOsHints ? { clientOsHints } : {}),
+        }),
+      })
+        .then((resp) => (resp.ok ? resp.json() : null))
+        .then((data: { viewTelemetry?: PublicQuoteSnapshot['viewTelemetry'] } | null) => {
+          if (data?.viewTelemetry) {
+            setSnapshot((prev) =>
+              prev && prev.shareId === sid
+                ? { ...prev, viewTelemetry: data.viewTelemetry }
+                : prev
+            );
+            setAnalyticsSyncedAt(Date.now());
+          }
+        })
+        .catch(() => {
+          // Silent best-effort telemetry; never disturb client experience
+        })
+    );
   };
+
+  const handleRefreshAnalytics = async () => {
+    const sid = (snapshot?.shareId || shareId || '').trim();
+    if (!sid || analyticsRefreshing) return;
+    setAnalyticsRefreshing(true);
+    try {
+      const fresh = await fetchPublicQuoteSnapshot(sid);
+      const normalized = normalizePublicQuoteSnapshot(fresh);
+      if (normalized?.viewTelemetry) {
+        setSnapshot((prev) =>
+          prev && prev.shareId === sid
+            ? { ...prev, viewTelemetry: normalized.viewTelemetry }
+            : prev
+        );
+      }
+      setAnalyticsSyncedAt(Date.now());
+    } catch {
+      // Keep current analytics snapshot on transient network hiccup
+    } finally {
+      setAnalyticsRefreshing(false);
+    }
+  };
+
+  // Live visitor analytics background refresh every 25s while the portal tab is visible
+  useEffect(() => {
+    const sid = (snapshot?.shareId || '').trim();
+    if (!sid || typeof window === 'undefined') return;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void fetchPublicQuoteSnapshot(sid)
+        .then((fresh) => {
+          const normalized = normalizePublicQuoteSnapshot(fresh);
+          if (normalized?.viewTelemetry) {
+            setSnapshot((prev) =>
+              prev && prev.shareId === sid
+                ? { ...prev, viewTelemetry: normalized.viewTelemetry }
+                : prev
+            );
+            setAnalyticsSyncedAt(Date.now());
+          }
+        })
+        .catch(() => {
+          // Silent live poll retry on next tick
+        });
+    }, 25_000);
+    return () => window.clearInterval(timer);
+  }, [snapshot?.shareId]);
 
   // Fire silent page_view once per browser session per shareId once snapshot loads cleanly
   useEffect(() => {
@@ -483,15 +592,24 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
     const formatLabel = format === 'pdf' ? 'A4 PDF' : 'HD PNG';
     const resolutionLabel = '2× HD';
     const documentName = snapshot.quoteNumber;
+    const detectedSheetCount = Math.max(
+      1,
+      el.querySelectorAll<HTMLElement>('[data-a4-page="true"]').length || 1
+    );
     setExporting(format);
     setExportNotice(null);
     setExportProgress({
       visible: true,
       percent: 8,
-      stage: 'Preparing verified A4 document…',
+      stage:
+        detectedSheetCount > 1
+          ? `Preparing ${detectedSheetCount} verified A4 sheets…`
+          : 'Preparing verified A4 document…',
       formatLabel,
       resolutionLabel,
       documentName,
+      currentPage: 1,
+      totalPages: detectedSheetCount,
     });
     try {
       await exportQuotationPreview(
@@ -511,7 +629,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
         },
         {
           strictSinglePage: routeKind !== 'notice',
-          onProgress: (percent, stage) => {
+          onProgress: (percent, stage, meta) => {
             setExportProgress({
               visible: true,
               percent,
@@ -519,6 +637,8 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
               formatLabel,
               resolutionLabel,
               documentName,
+              currentPage: meta?.currentPage ?? 1,
+              totalPages: meta?.totalPages ?? detectedSheetCount,
             });
           },
         }
@@ -1890,6 +2010,17 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
                   return null;
               }
             })}
+
+            {/* Dedicated Live Visitor Analytics Widget (Privacy-safe: anonymized scan counts & device types only) */}
+            <PublicVisitorAnalyticsWidget
+              telemetry={snapshot.viewTelemetry}
+              isRefreshing={analyticsRefreshing}
+              lastSyncedAt={analyticsSyncedAt}
+              onRefresh={() => {
+                void handleRefreshAnalytics();
+              }}
+              accentColor={cfg.accentColor}
+            />
           </div>
 
           {/* Client-Facing Verified AI Concierge */}

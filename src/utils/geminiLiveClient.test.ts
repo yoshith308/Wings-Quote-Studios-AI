@@ -7,6 +7,8 @@ import {
   int16ToBase64,
   base64ToInt16Array,
   buildLiveBridgeWebSocketUrl,
+  createAdaptiveNoiseGateState,
+  applyAdaptiveNoiseGate,
 } from './geminiLiveClient.ts';
 
 describe('geminiLiveClient PCM audio codec & resampler utilities', () => {
@@ -58,5 +60,36 @@ describe('geminiLiveClient PCM audio codec & resampler utilities', () => {
       buildLiveBridgeWebSocketUrl({ protocol: 'https:', host: 'app.wings.lk' }, 'https://evil.example/ws'),
       'wss://app.wings.lk/api/live'
     );
+  });
+
+  it('attenuates quiet ambient noise frames and opens cleanly for foreground speech with hangover', () => {
+    const gate = createAdaptiveNoiseGateState();
+
+    // Feed quiet ambient room/fan hum (~0.006 amplitude)
+    const quietFrame = new Float32Array(128).fill(0.006);
+    let lastQuiet = applyAdaptiveNoiseGate(quietFrame, gate);
+    for (let i = 0; i < 6; i += 1) {
+      lastQuiet = applyAdaptiveNoiseGate(quietFrame, gate);
+    }
+    assert.equal(lastQuiet.speechActive, false);
+    assert.ok(
+      Math.abs(lastQuiet.gated[0]) < 0.002,
+      `Expected quiet ambient frame to be attenuated below 0.002, got ${lastQuiet.gated[0]}`
+    );
+
+    // Feed clear foreground speech (~0.18 amplitude)
+    const speechFrame = new Float32Array(128).fill(0.18);
+    const firstSpeech = applyAdaptiveNoiseGate(speechFrame, gate);
+    const secondSpeech = applyAdaptiveNoiseGate(speechFrame, gate);
+    assert.equal(firstSpeech.speechActive, true);
+    assert.equal(secondSpeech.speechActive, true);
+    assert.ok(
+      secondSpeech.gated[0] > 0.14,
+      `Expected foreground speech to pass cleanly (>0.14), got ${secondSpeech.gated[0]}`
+    );
+
+    // Immediate brief pause right after speech should stay open via hangover frames
+    const trailingPause = applyAdaptiveNoiseGate(quietFrame, gate);
+    assert.equal(trailingPause.speechActive, true);
   });
 });

@@ -8,6 +8,13 @@ import {
   resolvePdfExportPipeline,
   stepLiquidSpring,
 } from '../utils/pdfExportSpring';
+import {
+  createLiquidParticles,
+  parseMultiPageProgressMeta,
+  resolveParticleColors,
+  stepLiquidParticles,
+  type LiquidParticle,
+} from '../utils/pdfLiquidParticles';
 
 export interface PdfExportProgressState {
   visible: boolean;
@@ -16,6 +23,8 @@ export interface PdfExportProgressState {
   formatLabel?: string;
   documentName?: string;
   resolutionLabel?: string;
+  currentPage?: number;
+  totalPages?: number;
 }
 
 interface PdfExportProgressOverlayProps {
@@ -116,6 +125,119 @@ export const PdfExportProgressOverlay: React.FC<PdfExportProgressOverlayProps> =
     return () => cancelAnimationFrame(rafId);
   }, [state.visible, state.percent, prefersReducedMotion]);
 
+  const particleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const particlesRef = useRef<LiquidParticle[]>(createLiquidParticles(30));
+  const latestPercentRef = useRef<number>(displayPercent);
+  latestPercentRef.current = displayPercent;
+
+  const multiPageMeta = parseMultiPageProgressMeta({
+    currentPage: state.currentPage,
+    totalPages: state.totalPages,
+    stage: state.stage,
+    formatLabel: state.formatLabel,
+  });
+
+  // Smooth 60fps Apple Clear Liquid Glass droplet particle field for multi-page document generation
+  useEffect(() => {
+    if (!state.visible || !multiPageMeta.isMultiPage) return;
+    const canvas = particleCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    const width = canvas.clientWidth || 368;
+    const height = canvas.clientHeight || 420;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const drawParticles = (list: ReadonlyArray<LiquidParticle>, pct: number) => {
+      const complete = pct >= 99.5;
+      ctx.clearRect(0, 0, width, height);
+
+      // Subtle rising caustic mist near the lower glass rim
+      const mistGrad = ctx.createRadialGradient(
+        width * 0.5,
+        height * 0.92,
+        12,
+        width * 0.5,
+        height * 0.65,
+        width * 0.68
+      );
+      if (complete) {
+        mistGrad.addColorStop(0, isDark ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 185, 129, 0.11)');
+        mistGrad.addColorStop(1, 'rgba(16, 185, 129, 0)');
+      } else {
+        mistGrad.addColorStop(0, isDark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(14, 165, 233, 0.10)');
+        mistGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      }
+      ctx.fillStyle = mistGrad;
+      ctx.fillRect(0, 0, width, height);
+
+      for (const p of list) {
+        const px = p.x * width;
+        const py = p.y * height;
+        // Soft edge fade near top & bottom borders
+        const edgeFade = Math.min(1, Math.max(0, Math.min(p.y * 5, (1 - p.y) * 5)));
+        const colors = resolveParticleColors(p.tintIndex, isDark, complete, p.opacity * edgeFade);
+
+        // Translucent liquid glass droplet body
+        const bodyGrad = ctx.createRadialGradient(
+          px - p.radius * 0.32,
+          py - p.radius * 0.32,
+          p.radius * 0.12,
+          px,
+          py,
+          p.radius
+        );
+        bodyGrad.addColorStop(0, colors.rim);
+        bodyGrad.addColorStop(0.65, colors.fill);
+        bodyGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+
+        ctx.beginPath();
+        ctx.arc(px, py, p.radius, 0, Math.PI * 2);
+        ctx.fillStyle = bodyGrad;
+        ctx.fill();
+
+        // Crisp upper-left specular glass refraction rim
+        ctx.beginPath();
+        ctx.arc(px, py, Math.max(0.8, p.radius - 0.5), Math.PI * 1.05, Math.PI * 1.75);
+        ctx.strokeStyle = colors.rim;
+        ctx.lineWidth = 0.85;
+        ctx.stroke();
+      }
+    };
+
+    // Render initial buoyant droplets immediately so frame 0 is visibly populated before first rAF
+    drawParticles(particlesRef.current, latestPercentRef.current);
+
+    if (prefersReducedMotion) {
+      return;
+    }
+
+    let rafId = 0;
+    let lastTs = performance.now();
+    const startTs = lastTs;
+
+    const frame = (now: number) => {
+      const dt = Math.min(0.06, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+      const elapsed = (now - startTs) / 1000;
+      const pct = latestPercentRef.current;
+
+      particlesRef.current = stepLiquidParticles(particlesRef.current, dt, elapsed, {
+        progressPercent: pct,
+        isComplete: pct >= 99.5,
+      });
+      drawParticles(particlesRef.current, pct);
+      rafId = requestAnimationFrame(frame);
+    };
+
+    rafId = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(rafId);
+  }, [state.visible, multiPageMeta.isMultiPage, isDark, prefersReducedMotion]);
+
   if (typeof document === 'undefined') return null;
 
   const geometry = computeLiquidRingGeometry(displayPercent, RING_RADIUS, RING_CENTER);
@@ -125,6 +247,9 @@ export const PdfExportProgressOverlay: React.FC<PdfExportProgressOverlayProps> =
 
   const metadataParts = [
     state.formatLabel || 'A4 PDF',
+    multiPageMeta.isMultiPage
+      ? `Sheet ${multiPageMeta.currentPage} of ${multiPageMeta.totalPages}`
+      : null,
     state.resolutionLabel,
     state.documentName,
   ].filter(Boolean);
@@ -136,6 +261,8 @@ export const PdfExportProgressOverlay: React.FC<PdfExportProgressOverlayProps> =
           key="pdf-export-liquid-spring-backdrop"
           data-testid="pdf-export-progress-overlay"
           data-phase={pipeline.activePhase.id}
+          data-multipage={multiPageMeta.isMultiPage ? 'true' : 'false'}
+          data-total-pages={multiPageMeta.totalPages}
           data-spring-percent={roundedPercent}
           data-target-percent={Math.round(clampExportProgress(state.percent))}
           role="dialog"
@@ -153,6 +280,8 @@ export const PdfExportProgressOverlay: React.FC<PdfExportProgressOverlayProps> =
           <motion.div
             key="pdf-export-liquid-spring-card"
             data-testid="pdf-export-progress-card"
+            data-multipage={multiPageMeta.isMultiPage ? 'true' : 'false'}
+            data-total-pages={multiPageMeta.totalPages}
             initial={
               prefersReducedMotion
                 ? { opacity: 0 }
@@ -179,14 +308,24 @@ export const PdfExportProgressOverlay: React.FC<PdfExportProgressOverlayProps> =
                 : 'pdf-export-vessel-light text-slate-900'
             }`}
           >
+            {/* Multi-Page Buoyant Liquid Particle Layer (active automatically for 2+ page documents) */}
+            {multiPageMeta.isMultiPage && (
+              <canvas
+                ref={particleCanvasRef}
+                data-testid="pdf-multipage-liquid-particles"
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 w-full h-full z-0"
+              />
+            )}
+
             {/* Top specular glass refraction hairline */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-7 top-0 h-[1.5px] rounded-full bg-gradient-to-r from-transparent via-white/95 to-transparent"
+              className="pointer-events-none absolute inset-x-7 top-0 h-[1.5px] rounded-full bg-gradient-to-r from-transparent via-white/95 to-transparent z-10"
             />
 
             {/* Liquid Spring Vessel: Outer Ring + Rising Liquid Wave Chamber + Center Sheet Morph */}
-            <div className="relative mx-auto w-[164px] h-[164px] flex items-center justify-center">
+            <div className="relative z-10 mx-auto w-[164px] h-[164px] flex items-center justify-center">
               {/* Inner Circular Liquid Glass Chamber with Rising Dual-Sine Wave */}
               <div
                 aria-hidden="true"
@@ -383,7 +522,7 @@ export const PdfExportProgressOverlay: React.FC<PdfExportProgressOverlayProps> =
             </div>
 
             {/* Live Tabular Percentage & Clean Unboxed Metadata */}
-            <div className="mt-4 space-y-1.5">
+            <div className="relative z-10 mt-4 space-y-1.5">
               <div className="flex items-baseline justify-center gap-1">
                 <span
                   data-testid="pdf-export-percent"
@@ -413,7 +552,13 @@ export const PdfExportProgressOverlay: React.FC<PdfExportProgressOverlayProps> =
                   isDark ? 'text-slate-100' : 'text-slate-900'
                 }`}
               >
-                {isComplete ? 'High-Res A4 Export Ready' : 'Generating High-Res A4 Document'}
+                {isComplete
+                  ? multiPageMeta.isMultiPage
+                    ? `${multiPageMeta.totalPages}-Page A4 Export Ready`
+                    : 'High-Res A4 Export Ready'
+                  : multiPageMeta.isMultiPage
+                    ? `Generating Multi-Page A4 Document`
+                    : 'Generating High-Res A4 Document'}
               </p>
 
               <p
@@ -434,7 +579,16 @@ export const PdfExportProgressOverlay: React.FC<PdfExportProgressOverlayProps> =
                   {metadataParts.map((part, idx) => (
                     <React.Fragment key={`${part}-${idx}`}>
                       {idx > 0 && <span aria-hidden="true">·</span>}
-                      <span className="truncate max-w-[150px]">{part}</span>
+                      <span
+                        data-testid={
+                          typeof part === 'string' && part.startsWith('Sheet ')
+                            ? 'pdf-export-page-counter'
+                            : undefined
+                        }
+                        className="truncate max-w-[150px] tabular-nums"
+                      >
+                        {part}
+                      </span>
                     </React.Fragment>
                   ))}
                 </div>
@@ -442,7 +596,7 @@ export const PdfExportProgressOverlay: React.FC<PdfExportProgressOverlayProps> =
             </div>
 
             {/* Smooth Liquid Spring Linear Rail + 4-Phase Pipeline */}
-            <div className="mt-5 pt-4 border-t border-slate-900/8 dark:border-white/10 space-y-2.5">
+            <div className="relative z-10 mt-5 pt-4 border-t border-slate-900/8 dark:border-white/10 space-y-2.5">
               <div
                 role="progressbar"
                 aria-label="A4 PDF export progress"

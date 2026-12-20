@@ -257,17 +257,58 @@ export function parseApprovalDeepLink(search: string): ApprovalDeepLinkState {
   };
 }
 
+export interface ClientOsHints {
+  platform?: string;
+  platformVersion?: string;
+  mobile?: boolean;
+}
+
+/**
+ * Resolves exact Windows 11 vs Windows 10 using Chromium User-Agent Client Hints
+ * (`platform === 'Windows'` and major `platformVersion >= 13` => Windows 11).
+ */
+export function resolveClientOsFromHints(
+  fallbackOs: string,
+  clientHints?: ClientOsHints | null
+): string {
+  if (!clientHints || typeof clientHints !== 'object') return fallbackOs;
+  const platform = String(clientHints.platform || '').trim();
+  const rawVersion = String(clientHints.platformVersion || '').trim();
+  if (!platform) return fallbackOs;
+
+  if (platform.toLowerCase() === 'windows') {
+    if (rawVersion) {
+      const major = Number.parseInt(rawVersion.split('.')[0] || '', 10);
+      if (Number.isFinite(major)) {
+        if (major >= 13) return 'Windows 11';
+        if (major >= 1) return 'Windows 10';
+      }
+    }
+    return fallbackOs;
+  }
+
+  return fallbackOs;
+}
+
 /**
  * Dependency-free User-Agent parser used by both client fallback and server security telemetry.
  */
-export function parseUserAgentSummary(rawUserAgent: string): {
+export function parseUserAgentSummary(
+  rawUserAgent: string,
+  clientHints?: ClientOsHints | null
+): {
   browser: string;
   os: string;
   device: string;
 } {
   const ua = String(rawUserAgent || '').trim();
   if (!ua) {
-    return { browser: 'Unknown Browser', os: 'Unknown OS', device: 'Unknown Device' };
+    const hintedOs = resolveClientOsFromHints('Unknown OS', clientHints);
+    return {
+      browser: 'Unknown Browser',
+      os: hintedOs,
+      device: hintedOs !== 'Unknown OS' ? `Desktop (${hintedOs})` : 'Unknown Device',
+    };
   }
 
   let browser = 'Unknown Browser';
@@ -302,6 +343,8 @@ export function parseUserAgentSummary(rawUserAgent: string): {
   } else if (/Linux/i.test(ua)) {
     os = 'Linux';
   }
+
+  os = resolveClientOsFromHints(os, clientHints);
 
   let device = `Desktop (${os})`;
   if (/iPad|Tablet|PlayBook|Silk/i.test(ua) || (/Android/i.test(ua) && !/Mobile/i.test(ua))) {
