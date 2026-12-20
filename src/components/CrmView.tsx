@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import QRCode from 'qrcode';
 import {
   Plus,
@@ -20,6 +21,14 @@ import {
 import type { CurrencyCode, Customer, Quotation } from '../types';
 import { formatMoney } from '../utils/calculations';
 import { computeCrmFollowUpRadar, type CrmFollowUpSignal } from '../utils/crmRadar';
+import {
+  LIQUID_BACKDROP_VARIANTS,
+  LIQUID_BUTTON_SPRING,
+  LIQUID_CARD_ELEVATION_SPRING,
+  LIQUID_CARD_ENTRANCE_VARIANTS,
+  LIQUID_CARD_HOVER_ELEVATION,
+  LIQUID_PANEL_VARIANTS,
+} from '../utils/liquidModalMotion';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import { MagneticGlassCard } from './MagneticGlassCard';
 import { LiquidSkeleton } from './LiquidSkeleton';
@@ -67,6 +76,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
   onDeleteCustomer,
   onAutoFillQuote,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -261,14 +271,16 @@ export const CrmView: React.FC<CrmViewProps> = ({
           </p>
         </div>
 
-        <button
+        <motion.button
           type="button"
+          whileTap={{ scale: 0.97 }}
+          transition={LIQUID_BUTTON_SPRING}
           onClick={openCreate}
           className="liquid-btn-primary px-4 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>Add Client / CRM</span>
-        </button>
+        </motion.button>
       </div>
 
       {/* AI Smart Follow-Up Radar */}
@@ -295,8 +307,13 @@ export const CrmView: React.FC<CrmViewProps> = ({
 
           <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-3">
             {followUpSignals.slice(0, 6).map((sig) => (
-              <div
+              <motion.div
                 key={sig.quotationId}
+                variants={LIQUID_CARD_ENTRANCE_VARIANTS}
+                initial={prefersReducedMotion ? false : 'hidden'}
+                animate="visible"
+                whileHover={prefersReducedMotion ? undefined : LIQUID_CARD_HOVER_ELEVATION}
+                transition={LIQUID_CARD_ELEVATION_SPRING}
                 className="rounded-2xl p-3.5 bg-white/55 dark:bg-slate-900/45 border border-slate-900/10 dark:border-sky-200/15 flex flex-col justify-between gap-2.5"
               >
                 <div className="space-y-1">
@@ -340,7 +357,7 @@ export const CrmView: React.FC<CrmViewProps> = ({
                   )}
                   <span>AI Draft Follow-Up</span>
                 </button>
-              </div>
+              </motion.div>
             ))}
           </div>
         </section>
@@ -498,14 +515,26 @@ export const CrmView: React.FC<CrmViewProps> = ({
       )}
 
       {/* Confirm Delete Client Modal */}
-      {deleteTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Confirm Delete CRM Client"
-        >
-          <div className="liquid-glass-strong max-w-md w-full rounded-[30px] p-6 space-y-4">
+      <AnimatePresence>
+        {deleteTarget && (
+          <motion.div
+            key="crm-delete-backdrop"
+            variants={LIQUID_BACKDROP_VARIANTS}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !deleting) setDeleteTarget(null);
+            }}
+            className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm Delete CRM Client"
+          >
+            <motion.div
+              variants={LIQUID_PANEL_VARIANTS}
+              className="liquid-glass-strong max-w-md w-full rounded-[30px] p-6 space-y-4"
+            >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-base font-display font-bold text-slate-900 dark:text-white">
@@ -547,19 +576,36 @@ export const CrmView: React.FC<CrmViewProps> = ({
                 {deleting ? 'Deleting…' : 'Delete Client'}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Client QR vCard Modal */}
-      {qrClient && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="CRM Client QR vCard"
-        >
-          <div className="liquid-glass-strong max-w-sm w-full rounded-[30px] p-6 text-center space-y-4">
+      <AnimatePresence>
+        {qrClient && (
+          <motion.div
+            key="crm-qr-backdrop"
+            variants={LIQUID_BACKDROP_VARIANTS}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setQrClient(null);
+                setQrDataUrl('');
+                setQrError(null);
+              }
+            }}
+            className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="CRM Client QR vCard"
+          >
+            <motion.div
+              variants={LIQUID_PANEL_VARIANTS}
+              className="liquid-glass-strong max-w-sm w-full rounded-[30px] p-6 text-center space-y-4"
+            >
             <div className="flex items-center justify-between text-left">
               <div>
                 <h2 className="text-base font-display font-bold text-slate-900 dark:text-white">
@@ -596,19 +642,32 @@ export const CrmView: React.FC<CrmViewProps> = ({
             <p className="text-xs text-slate-600 dark:text-slate-300">
               {qrClient.contactPerson} · {qrClient.email || qrClient.phone}
             </p>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* AI Follow-Up Email Draft Modal */}
-      {followUpDraft && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="AI Follow-Up Email Draft"
-        >
-          <div className="liquid-glass-strong max-w-xl w-full rounded-[30px] p-6 space-y-4">
+      <AnimatePresence>
+        {followUpDraft && (
+          <motion.div
+            key="crm-followup-backdrop"
+            variants={LIQUID_BACKDROP_VARIANTS}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setFollowUpDraft(null);
+            }}
+            className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="AI Follow-Up Email Draft"
+          >
+            <motion.div
+              variants={LIQUID_PANEL_VARIANTS}
+              className="liquid-glass-strong max-w-xl w-full rounded-[30px] p-6 space-y-4"
+            >
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-base font-display font-bold text-slate-900 dark:text-white">
@@ -675,22 +734,33 @@ export const CrmView: React.FC<CrmViewProps> = ({
                 <span>Send via Gmail Web</span>
               </a>
             </div>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Add / Edit CRM Client Modal */}
-      {modalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label={editingId ? 'Edit CRM Client' : 'Add CRM Client'}
-        >
-          <form
-            onSubmit={handleSubmit}
-            className="liquid-glass-strong max-w-lg w-full rounded-[30px] p-6 space-y-4"
+      <AnimatePresence>
+        {modalOpen && (
+          <motion.div
+            key="crm-editor-backdrop"
+            variants={LIQUID_BACKDROP_VARIANTS}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !saving) setModalOpen(false);
+            }}
+            className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingId ? 'Edit CRM Client' : 'Add CRM Client'}
           >
+            <motion.form
+              variants={LIQUID_PANEL_VARIANTS}
+              onSubmit={handleSubmit}
+              className="liquid-glass-strong max-w-lg w-full rounded-[30px] p-6 space-y-4"
+            >
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
                 {editingId ? 'Edit Client Profile' : 'Add New Client / CRM'}
@@ -817,9 +887,10 @@ export const CrmView: React.FC<CrmViewProps> = ({
                 {saving ? 'Saving…' : editingId ? 'Save Client Changes' : 'Add Client'}
               </button>
             </div>
-          </form>
-        </div>
-      )}
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

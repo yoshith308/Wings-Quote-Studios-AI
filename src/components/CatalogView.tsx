@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Plus,
   Search,
@@ -21,6 +22,11 @@ import { formatMoney } from '../utils/calculations';
 import { hasDuplicateActiveSku, parseCatalogCsv } from '../utils/crmRadar';
 import { generateUniqueSku, loadSkuFormatConfig } from '../utils/skuGenerator';
 import { compressImageFileToBudget } from '../utils/imageCompression';
+import {
+  LIQUID_BACKDROP_VARIANTS,
+  LIQUID_BUTTON_SPRING,
+  LIQUID_PANEL_VARIANTS,
+} from '../utils/liquidModalMotion';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
 import { MagneticGlassCard } from './MagneticGlassCard';
 import { LiquidSelect } from './LiquidSelect';
@@ -372,14 +378,16 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           >
             {showArchived ? 'View Active Catalog' : 'View Archived'}
           </button>
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.97 }}
+            transition={LIQUID_BUTTON_SPRING}
             onClick={openCreateModal}
             className="liquid-btn-primary px-4 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>Add Catalog Item</span>
-          </button>
+          </motion.button>
         </div>
       </div>
 
@@ -609,17 +617,27 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       )}
 
       {/* Create / Edit Item Modal */}
-      {modalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label={editingId ? 'Edit Catalog Item' : 'Add Catalog Item'}
-        >
-          <form
-            onSubmit={handleSubmit}
-            className="liquid-glass-strong max-w-xl w-full rounded-[30px] p-6 max-h-[90vh] overflow-y-auto space-y-4"
+      <AnimatePresence>
+        {modalOpen && (
+          <motion.div
+            key="catalog-item-backdrop"
+            variants={LIQUID_BACKDROP_VARIANTS}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !saving) setModalOpen(false);
+            }}
+            className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingId ? 'Edit Catalog Item' : 'Add Catalog Item'}
           >
+            <motion.form
+              variants={LIQUID_PANEL_VARIANTS}
+              onSubmit={handleSubmit}
+              className="liquid-glass-strong max-w-xl w-full rounded-[30px] p-6 max-h-[90vh] overflow-y-auto space-y-4"
+            >
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
                 {editingId ? 'Edit Catalog Item' : 'Add New Catalog Item'}
@@ -870,19 +888,32 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 {saving ? 'Saving…' : editingId ? 'Save Changes' : 'Add Item to Account'}
               </button>
             </div>
-          </form>
-        </div>
-      )}
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Batch CSV Import Modal */}
-      {csvModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Batch CSV Catalog Import"
-        >
-          <div className="liquid-glass-strong max-w-2xl w-full rounded-[30px] p-6 space-y-4">
+      <AnimatePresence>
+        {csvModalOpen && (
+          <motion.div
+            key="catalog-csv-backdrop"
+            variants={LIQUID_BACKDROP_VARIANTS}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !csvImporting) setCsvModalOpen(false);
+            }}
+            className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Batch CSV Catalog Import"
+          >
+            <motion.div
+              variants={LIQUID_PANEL_VARIANTS}
+              className="liquid-glass-strong max-w-2xl w-full rounded-[30px] p-6 space-y-4"
+            >
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
@@ -936,9 +967,10 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 <span>{csvImporting ? 'Importing…' : 'Import CSV Items'}</span>
               </button>
             </div>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

@@ -82,6 +82,11 @@ import {
 } from '../utils/universalDomAgent';
 import { LiveVoiceStage, type LiveVoiceLanguage } from './LiveVoiceStage';
 import { LiquidGlassVoiceOrb } from './LiquidGlassVoiceOrb';
+import {
+  LIQUID_BUTTON_SPRING,
+  LIQUID_DROPDOWN_VARIANTS,
+  LIQUID_MODAL_SPRING,
+} from '../utils/liquidModalMotion';
 
 interface AiAssistantOverlayProps {
   open: boolean;
@@ -2178,48 +2183,59 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                 >
                   <Cpu className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
                   <span className="truncate">{activeModelOption?.label || 'Wings Gemini (Default)'}</span>
-                  <ChevronDown className="w-3 h-3 text-slate-500 shrink-0" />
+                  <ChevronDown
+                    className={`w-3 h-3 text-slate-500 shrink-0 transition-transform duration-200 ${
+                      modelMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
                 </button>
 
-                {modelMenuOpen && (
-                  <div
-                    data-testid="ai-model-selector-menu"
-                    className="absolute left-0 top-full mt-1.5 w-72 max-h-60 overflow-y-auto rounded-2xl bg-white/96 dark:bg-slate-900/96 backdrop-blur-xl border border-slate-900/12 dark:border-sky-200/20 shadow-xl p-1.5 z-30 space-y-0.5"
-                  >
-                    {availableModels.map((opt) => {
-                      const selected = opt.id === selectedModelId;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedModelId(opt.id);
-                            saveSelectedAiModelId(opt.id);
-                            setModelMenuOpen(false);
-                          }}
-                          className={`w-full text-left px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
-                            selected
-                              ? 'bg-sky-600/12 dark:bg-sky-400/15 text-sky-900 dark:text-sky-100 font-semibold'
-                              : 'hover:bg-slate-100/90 dark:hover:bg-slate-800/80 text-slate-700 dark:text-slate-200'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <p className="truncate text-[11.5px]">{opt.label}</p>
-                            <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                              {opt.subtitle}
-                            </p>
-                          </div>
-                          {selected && <Check className="w-3.5 h-3.5 text-sky-600 shrink-0" />}
-                        </button>
-                      );
-                    })}
-                    {customAiKeys.length === 0 && (
-                      <p className="px-2.5 py-1.5 text-[10.5px] text-slate-500 dark:text-slate-400 border-t border-slate-200/70 dark:border-slate-800 mt-1">
-                        Add Claude, OpenAI, Groq, Gemini, or OpenRouter keys in Settings → AI Providers.
-                      </p>
-                    )}
-                  </div>
-                )}
+                <AnimatePresence>
+                  {modelMenuOpen && (
+                    <motion.div
+                      key="ai-model-selector-menu"
+                      variants={LIQUID_DROPDOWN_VARIANTS}
+                      initial="hidden"
+                      animate="visible"
+                      exit="exit"
+                      data-testid="ai-model-selector-menu"
+                      className="liquid-glass-strong absolute left-0 top-full mt-1.5 w-72 max-h-60 overflow-y-auto rounded-2xl bg-white/94 dark:bg-slate-900/94 backdrop-blur-xl border border-slate-900/12 dark:border-sky-200/20 shadow-xl p-1.5 z-30 space-y-0.5 origin-top-left"
+                    >
+                      {availableModels.map((opt) => {
+                        const selected = opt.id === selectedModelId;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedModelId(opt.id);
+                              saveSelectedAiModelId(opt.id);
+                              setModelMenuOpen(false);
+                            }}
+                            className={`w-full text-left px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
+                              selected
+                                ? 'bg-sky-600/12 dark:bg-sky-400/15 text-sky-900 dark:text-sky-100 font-semibold'
+                                : 'hover:bg-slate-100/90 dark:hover:bg-slate-800/80 text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-[11.5px]">{opt.label}</p>
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                                {opt.subtitle}
+                              </p>
+                            </div>
+                            {selected && <Check className="w-3.5 h-3.5 text-sky-600 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                      {customAiKeys.length === 0 && (
+                        <p className="px-2.5 py-1.5 text-[10.5px] text-slate-500 dark:text-slate-400 border-t border-slate-200/70 dark:border-slate-800 mt-1">
+                          Add Claude, OpenAI, Groq, Gemini, or OpenRouter keys in Settings → AI Providers.
+                        </p>
+                      )}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
 
               <div className="flex items-center gap-1 shrink-0">
@@ -2990,7 +3006,12 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
 
                     {/* Inline A4 Preset Dropdown Picker Card */}
                     {isLatestMessage && m.inlinePicker === 'select_preset' && (
-                      <div className="w-full rounded-2xl bg-white/94 dark:bg-slate-900/88 border border-sky-500/30 p-3 shadow-sm space-y-2">
+                      <motion.div
+                        initial={{ opacity: 0, y: 8, scale: 0.97 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        transition={LIQUID_MODAL_SPRING}
+                        className="liquid-glass w-full rounded-2xl bg-white/92 dark:bg-slate-900/88 backdrop-blur-xl border border-sky-500/30 p-3 shadow-sm space-y-2"
+                      >
                         <span className="text-xs font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                           <Layers className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                           Choose A4 Document Preset ({presets.length})
@@ -3025,12 +3046,17 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                             </button>
                           ))}
                         </div>
-                      </div>
+                      </motion.div>
                     )}
 
                     {/* Inline Confirmation Card: Send Email */}
                     {isLatestMessage && m.inlinePicker === 'confirm_email_send' && m.pendingAction && (
-                      <div className="w-full rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-sky-500/30 p-3.5 shadow-sm space-y-2.5">
+                      <motion.div
+                        initial={{ opacity: 0, y: 8, scale: 0.97 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        transition={LIQUID_MODAL_SPRING}
+                        className="liquid-glass w-full rounded-2xl bg-white/92 dark:bg-slate-900/88 backdrop-blur-xl border border-sky-500/30 p-3.5 shadow-sm space-y-2.5"
+                      >
                         <div className="flex items-center gap-1.5 text-xs font-display font-bold text-slate-900 dark:text-white">
                           <Mail className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                           <span>Confirm Email Dispatch</span>
@@ -3090,12 +3116,17 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                             Open App
                           </button>
                         </div>
-                      </div>
+                      </motion.div>
                     )}
 
                     {/* Inline Confirmation Card: Share via WhatsApp */}
                     {isLatestMessage && m.inlinePicker === 'confirm_whatsapp_share' && m.pendingAction && (
-                      <div className="w-full rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-emerald-500/30 p-3.5 shadow-sm space-y-2.5">
+                      <motion.div
+                        initial={{ opacity: 0, y: 8, scale: 0.97 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        transition={LIQUID_MODAL_SPRING}
+                        className="liquid-glass w-full rounded-2xl bg-white/92 dark:bg-slate-900/88 backdrop-blur-xl border border-emerald-500/30 p-3.5 shadow-sm space-y-2.5"
+                      >
                         <div className="flex items-center gap-1.5 text-xs font-display font-bold text-slate-900 dark:text-white">
                           <MessageCircle className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                           <span>Ready to Share on WhatsApp</span>
@@ -3119,12 +3150,17 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                           <MessageCircle className="w-3.5 h-3.5" />
                           <span>Open WhatsApp Share</span>
                         </button>
-                      </div>
+                      </motion.div>
                     )}
 
                     {/* Inline Safety Confirmation Card: Delete Saved Document */}
                     {isLatestMessage && m.inlinePicker === 'confirm_delete_document' && m.pendingAction && (
-                      <div className="w-full rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-rose-500/35 p-3.5 shadow-sm space-y-2.5">
+                      <motion.div
+                        initial={{ opacity: 0, y: 8, scale: 0.97 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        transition={LIQUID_MODAL_SPRING}
+                        className="liquid-glass w-full rounded-2xl bg-white/92 dark:bg-slate-900/88 backdrop-blur-xl border border-rose-500/35 p-3.5 shadow-sm space-y-2.5"
+                      >
                         <div className="flex items-center gap-1.5 text-xs font-display font-bold text-rose-700 dark:text-rose-300">
                           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                           <span>Confirm Document Deletion</span>
@@ -3168,23 +3204,30 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                             Cancel
                           </button>
                         </div>
-                      </div>
+                      </motion.div>
                     )}
 
                     {/* Inline Step 3: Contextual Save / Export PDF / Share QR Action Pills */}
                     {m.inlineActions && m.inlineActions.length > 0 && (
-                      <div className="flex items-center gap-1.5 flex-wrap">
+                      <motion.div
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={LIQUID_MODAL_SPRING}
+                        className="flex items-center gap-1.5 flex-wrap"
+                      >
                         {m.inlineActions.map((act, idx) => (
-                          <button
+                          <motion.button
                             key={`${act.type}_${idx}`}
                             type="button"
+                            whileTap={{ scale: 0.96 }}
+                            transition={LIQUID_BUTTON_SPRING}
                             onClick={() =>
                               void runVirtualCursorSequence([
                                 { type: 'navigate', targetId: 'builder', label: 'Opening Builder' },
                                 act,
                               ])
                             }
-                            className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-white/90 dark:bg-slate-900/80 text-sky-800 dark:text-sky-200 border border-sky-500/25 hover:bg-sky-50 dark:hover:bg-sky-900/40 inline-flex items-center gap-1.5 shadow-2xs cursor-pointer transition-colors"
+                            className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-white/90 dark:bg-slate-900/80 backdrop-blur-md text-sky-800 dark:text-sky-200 border border-sky-500/25 hover:bg-sky-50 dark:hover:bg-sky-900/40 inline-flex items-center gap-1.5 shadow-2xs cursor-pointer transition-colors"
                           >
                             {act.type === 'save_quote' ? (
                               <Save className="w-3 h-3" />
@@ -3198,9 +3241,9 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                               <ArrowRight className="w-3 h-3" />
                             )}
                             <span>{act.label}</span>
-                          </button>
+                          </motion.button>
                         ))}
-                      </div>
+                      </motion.div>
                     )}
                   </div>
                 );

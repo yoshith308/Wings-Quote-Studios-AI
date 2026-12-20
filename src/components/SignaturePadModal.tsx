@@ -1,6 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { X, Eraser, Upload, Download, Check, BookmarkPlus } from 'lucide-react';
 import type { BrandAsset, SignatureConfig } from '../types';
+import {
+  LIQUID_BACKDROP_VARIANTS,
+  LIQUID_PANEL_VARIANTS,
+} from '../utils/liquidModalMotion';
 
 interface SignaturePadModalProps {
   open: boolean;
@@ -28,9 +33,10 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
   const [hasStroke, setHasStroke] = useState(Boolean(signature.drawnDataUrl));
 
   useEffect(() => {
-    if (open) {
-      setDraft(signature);
-      setHasStroke(Boolean(signature.drawnDataUrl));
+    if (!open) return;
+    setDraft(signature);
+    setHasStroke(Boolean(signature.drawnDataUrl));
+    const frameId = window.requestAnimationFrame(() => {
       const canvas = canvasRef.current;
       if (canvas) {
         const ctx = canvas.getContext('2d');
@@ -43,10 +49,9 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
           }
         }
       }
-    }
+    });
+    return () => window.cancelAnimationFrame(frameId);
   }, [open, signature]);
-
-  if (!open) return null;
 
   const getCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current!;
@@ -134,13 +139,26 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Digital and PNG Signature Studio"
-    >
-      <div className="liquid-glass-strong max-w-2xl w-full rounded-[30px] p-6 max-h-[90vh] overflow-y-auto">
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="signature-pad-backdrop"
+          variants={LIQUID_BACKDROP_VARIANTS}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Digital and PNG Signature Studio"
+        >
+          <motion.div
+            variants={LIQUID_PANEL_VARIANTS}
+            className="liquid-glass-strong max-w-2xl w-full rounded-[30px] p-6 max-h-[90vh] overflow-y-auto"
+          >
         <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-900/10 dark:border-sky-200/15">
           <div>
             <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
@@ -388,7 +406,9 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
             <span>Apply to Quotation</span>
           </button>
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

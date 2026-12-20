@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Mail,
   Plus,
@@ -12,6 +13,10 @@ import {
 import type { EmailTemplate } from '../types';
 import { createSafeId } from '../utils/calculations';
 import { renderEmailTemplate } from '../utils/conflictResolver';
+import {
+  LIQUID_BACKDROP_VARIANTS,
+  LIQUID_PANEL_VARIANTS,
+} from '../utils/liquidModalMotion';
 import { LiquidToggleSwitch } from './LiquidToggleSwitch';
 
 interface EmailTemplatesModalProps {
@@ -69,8 +74,6 @@ export const EmailTemplatesModal: React.FC<EmailTemplatesModalProps> = ({
     return renderEmailTemplate(activeTemplate, previewContext);
   }, [activeTemplate, previewContext]);
 
-  if (!open) return null;
-
   const startNewTemplate = () => {
     const now = new Date().toISOString();
     setEditing({
@@ -112,13 +115,26 @@ export const EmailTemplatesModal: React.FC<EmailTemplatesModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[60] bg-slate-950/50 backdrop-blur-md flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Reusable Email Templates"
-    >
-      <div className="liquid-glass-strong max-w-4xl w-full rounded-[32px] p-6 max-h-[90vh] overflow-y-auto space-y-5">
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="email-templates-backdrop"
+          variants={LIQUID_BACKDROP_VARIANTS}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+          className="fixed inset-0 z-[60] bg-slate-950/50 backdrop-blur-md flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reusable Email Templates"
+        >
+          <motion.div
+            variants={LIQUID_PANEL_VARIANTS}
+            className="liquid-glass-strong max-w-4xl w-full rounded-[32px] p-6 max-h-[90vh] overflow-y-auto space-y-5"
+          >
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center">
@@ -357,7 +373,9 @@ export const EmailTemplatesModal: React.FC<EmailTemplatesModalProps> = ({
             )}
           </div>
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

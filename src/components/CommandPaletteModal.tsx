@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   BarChart3,
   FileDown,
@@ -15,6 +16,10 @@ import {
 } from 'lucide-react';
 import type { CatalogItem, Customer, Quotation } from '../types';
 import { formatMoney } from '../utils/calculations';
+import {
+  LIQUID_BACKDROP_VARIANTS,
+  LIQUID_PANEL_VARIANTS,
+} from '../utils/liquidModalMotion';
 import { resolveDocumentSubtypeLabel } from '../utils/quoteWorkflows';
 
 export interface CommandPaletteModalProps {
@@ -283,32 +288,42 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
   }, [activeIndex, open]);
 
-  if (!open) return null;
-
   // Group filtered entries while preserving global flat index for keyboard highlight
   const sections: Array<{ name: PaletteEntry['section']; rows: Array<{ entry: PaletteEntry; flatIndex: number }> }> = [];
   const sectionMap = new Map<PaletteEntry['section'], Array<{ entry: PaletteEntry; flatIndex: number }>>();
-  filteredEntries.forEach((entry, flatIndex) => {
-    const arr = sectionMap.get(entry.section) || [];
-    arr.push({ entry, flatIndex });
-    if (!sectionMap.has(entry.section)) {
-      sectionMap.set(entry.section, arr);
-      sections.push({ name: entry.section, rows: arr });
-    }
-  });
+  if (open) {
+    filteredEntries.forEach((entry, flatIndex) => {
+      const arr = sectionMap.get(entry.section) || [];
+      arr.push({ entry, flatIndex });
+      if (!sectionMap.has(entry.section)) {
+        sectionMap.set(entry.section, arr);
+        sections.push({ name: entry.section, rows: arr });
+      }
+    });
+  }
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Spotlight Command Palette"
-      data-testid="command-palette-modal"
-      className="fixed inset-0 z-[110] flex items-start justify-center pt-[10vh] sm:pt-[14vh] px-4 bg-slate-950/35 backdrop-blur-md"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="liquid-glass-strong w-full max-w-2xl rounded-[30px] border border-white/85 dark:border-sky-200/20 shadow-2xl overflow-hidden flex flex-col max-h-[74vh]">
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="command-palette-backdrop"
+          variants={LIQUID_BACKDROP_VARIANTS}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Spotlight Command Palette"
+          data-testid="command-palette-modal"
+          className="fixed inset-0 z-[110] flex items-start justify-center pt-[10vh] sm:pt-[14vh] px-4 bg-slate-950/35 backdrop-blur-md"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+        >
+          <motion.div
+            variants={LIQUID_PANEL_VARIANTS}
+            className="liquid-glass-strong w-full max-w-2xl rounded-[30px] border border-white/85 dark:border-sky-200/20 shadow-2xl overflow-hidden flex flex-col max-h-[74vh]"
+          >
         {/* Spotlight Search Bar */}
         <div className="flex items-center gap-3 px-5 py-4 border-b border-slate-900/10 dark:border-white/10">
           <Search className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0" />
@@ -433,7 +448,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           </div>
           <span className="font-mono-num text-[10.5px]">Wings Spotlight · ⌘K / Ctrl+K</span>
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

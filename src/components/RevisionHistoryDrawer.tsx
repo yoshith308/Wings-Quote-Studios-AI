@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
   Clock,
@@ -11,6 +12,10 @@ import {
 } from 'lucide-react';
 import type { Quotation, QuotationRevision } from '../types';
 import { formatMoney } from '../utils/calculations';
+import {
+  LIQUID_BACKDROP_VARIANTS,
+  LIQUID_DRAWER_VARIANTS,
+} from '../utils/liquidModalMotion';
 import { diffQuotationRevision } from '../utils/quoteWorkflows';
 
 interface RevisionHistoryDrawerProps {
@@ -51,24 +56,33 @@ export const RevisionHistoryDrawer: React.FC<RevisionHistoryDrawerProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  if (!open) return null;
-
   const selectedRevision =
     revisions.find((r) => r.revisionNumber === selectedRevNumber) || revisions[0] || null;
-  const diff = selectedRevision ? diffQuotationRevision(quotation, selectedRevision) : null;
+  const diff =
+    open && selectedRevision ? diffQuotationRevision(quotation, selectedRevision) : null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="revision-drawer-title"
-      data-testid="revision-history-drawer"
-      className="fixed inset-0 z-[88] flex justify-end bg-slate-950/35 backdrop-blur-sm"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="liquid-glass-strong w-full max-w-xl h-full overflow-y-auto p-5 sm:p-6 border-l border-white/80 dark:border-sky-200/15 shadow-2xl flex flex-col gap-5">
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="revision-drawer-backdrop"
+          variants={LIQUID_BACKDROP_VARIANTS}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="revision-drawer-title"
+          data-testid="revision-history-drawer"
+          className="fixed inset-0 z-[88] flex justify-end bg-slate-950/35 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+        >
+          <motion.div
+            variants={LIQUID_DRAWER_VARIANTS}
+            className="liquid-glass-strong w-full max-w-xl h-full overflow-y-auto p-5 sm:p-6 border-l border-white/80 dark:border-sky-200/15 shadow-2xl flex flex-col gap-5"
+          >
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -320,7 +334,9 @@ export const RevisionHistoryDrawer: React.FC<RevisionHistoryDrawerProps> = ({
             )}
           </div>
         )}
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

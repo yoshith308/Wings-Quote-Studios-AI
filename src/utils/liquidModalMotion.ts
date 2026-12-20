@@ -77,3 +77,70 @@ export const LIQUID_MODAL_VARIANTS = {
     },
   },
 };
+
+export const LIQUID_PANEL_VARIANTS = LIQUID_MODAL_VARIANTS;
+
+export const LIQUID_DRAWER_VARIANTS = {
+  hidden: {
+    opacity: 0.4,
+    x: '100%',
+  },
+  visible: {
+    opacity: 1,
+    x: 0,
+    transition: {
+      ...LIQUID_MODAL_SPRING,
+      opacity: { duration: 0.2, ease: [0.16, 1, 0.3, 1] as const },
+    },
+  },
+  exit: {
+    opacity: 0.2,
+    x: '100%',
+    transition: {
+      ...LIQUID_MODAL_EXIT_TRANSITION,
+      opacity: { duration: 0.16, ease: [0.4, 0, 1, 1] as const },
+    },
+  },
+};
+
+export const LIQUID_DROPDOWN_VARIANTS = {
+  hidden: {
+    opacity: 0,
+    scale: 0.95,
+    y: -8,
+  },
+  visible: {
+    opacity: 1,
+    scale: 1,
+    y: 0,
+    transition: {
+      ...LIQUID_MODAL_SPRING,
+      opacity: { duration: 0.16, ease: [0.16, 1, 0.3, 1] as const },
+    },
+  },
+  exit: {
+    opacity: 0,
+    scale: 0.96,
+    y: -6,
+    transition: {
+      ...LIQUID_MODAL_EXIT_TRANSITION,
+      opacity: { duration: 0.14, ease: [0.4, 0, 1, 1] as const },
+    },
+  },
+};
+
+export const LIQUID_CARD_ENTRANCE_VARIANTS = {
+  hidden: {
+    opacity: 0,
+    y: 10,
+  },
+  visible: {
+    opacity: 1,
+    y: 0,
+    transition: {
+      ...LIQUID_CARD_ELEVATION_SPRING,
+      opacity: { duration: 0.2, ease: [0.16, 1, 0.3, 1] as const },
+    },
+  },
+};
+

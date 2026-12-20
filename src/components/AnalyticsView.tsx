@@ -1,5 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import { authFetch, readJsonResponse } from '../utils/safeFetchJson';
+import {
+  LIQUID_CARD_ELEVATION_SPRING,
+  LIQUID_CARD_ENTRANCE_VARIANTS,
+  LIQUID_CARD_HOVER_ELEVATION,
+} from '../utils/liquidModalMotion';
 import {
   DndContext,
   closestCenter,
@@ -194,6 +200,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   customers,
   onOpenQuotation,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
   const [forecastLoading, setForecastLoading] = useState(false);
   const [forecast, setForecast] = useState<InventoryForecastResult | null>(null);
   const [forecastError, setForecastError] = useState<string | null>(null);
@@ -411,9 +418,16 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
   const renderWidget = (id: AnalyticsWidgetId) => {
     if (id === 'kpi-strip') {
+      const cardMotionProps = {
+        variants: LIQUID_CARD_ENTRANCE_VARIANTS,
+        initial: prefersReducedMotion ? (false as const) : ('hidden' as const),
+        animate: 'visible' as const,
+        whileHover: prefersReducedMotion ? undefined : LIQUID_CARD_HOVER_ELEVATION,
+        transition: LIQUID_CARD_ELEVATION_SPRING,
+      };
       return (
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="liquid-glass rounded-[24px] p-5">
+          <motion.div {...cardMotionProps} className="liquid-glass rounded-[24px] p-5">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span>Total Quoted Pipeline</span>
               <TrendingUp className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -424,9 +438,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono-num">
               Approved: {formatMoney(metrics.approvedLkr, 'LKR')}
             </p>
-          </div>
+          </motion.div>
 
-          <div className="liquid-glass rounded-[24px] p-5">
+          <motion.div {...cardMotionProps} className="liquid-glass rounded-[24px] p-5">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span>Saved Quotations</span>
               <FileSpreadsheet className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -437,9 +451,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               Across all currencies (normalized LKR)
             </p>
-          </div>
+          </motion.div>
 
-          <div className="liquid-glass rounded-[24px] p-5">
+          <motion.div {...cardMotionProps} className="liquid-glass rounded-[24px] p-5">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span>Active CRM Clients</span>
               <Users className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -450,9 +464,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               Synced with Quotation Builder
             </p>
-          </div>
+          </motion.div>
 
-          <div className="liquid-glass rounded-[24px] p-5">
+          <motion.div {...cardMotionProps} className="liquid-glass rounded-[24px] p-5">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span>Catalog SKUs &amp; Stock Risk</span>
               <Package className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -471,7 +485,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                 ? `${baselineWarnings.length} SKU(s) flagged for stock-out risk`
                 : 'All stock levels nominal'}
             </p>
-          </div>
+          </motion.div>
         </div>
       );
     }
@@ -513,8 +527,13 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           ) : (
             <div className="grid md:grid-cols-2 gap-3">
               {followUpReminders.slice(0, 8).map(({ quote, expiry, draft }) => (
-                <div
+                <motion.div
                   key={quote.id}
+                  variants={LIQUID_CARD_ENTRANCE_VARIANTS}
+                  initial={prefersReducedMotion ? false : 'hidden'}
+                  animate="visible"
+                  whileHover={prefersReducedMotion ? undefined : LIQUID_CARD_HOVER_ELEVATION}
+                  transition={LIQUID_CARD_ELEVATION_SPRING}
                   data-testid={`analytics-reminder-${quote.quoteNumber}`}
                   className="rounded-2xl p-4 bg-white/65 dark:bg-slate-900/50 border border-slate-900/10 dark:border-sky-200/15 flex flex-col justify-between gap-3"
                 >
@@ -573,7 +592,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                       <span>Email Follow-Up</span>
                     </a>
                   </div>
-                </div>
+                </motion.div>
               ))}
             </div>
           )}
@@ -914,8 +933,13 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
               <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-3">
                 {strategistResult.recommendations.map((rec, idx) => (
-                  <div
+                  <motion.div
                     key={`${rec.title}-${idx}`}
+                    variants={LIQUID_CARD_ENTRANCE_VARIANTS}
+                    initial={prefersReducedMotion ? false : 'hidden'}
+                    animate="visible"
+                    whileHover={prefersReducedMotion ? undefined : LIQUID_CARD_HOVER_ELEVATION}
+                    transition={LIQUID_CARD_ELEVATION_SPRING}
                     className="rounded-2xl bg-white/70 dark:bg-slate-900/60 border border-slate-900/10 dark:border-sky-200/15 p-4 flex flex-col justify-between gap-2.5"
                   >
                     <div className="space-y-1.5">
@@ -941,7 +965,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                         Next Action: {rec.actionStep}
                       </p>
                     </div>
-                  </div>
+                  </motion.div>
                 ))}
               </div>
             </div>

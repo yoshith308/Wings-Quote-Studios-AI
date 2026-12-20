@@ -1,6 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { CheckCircle2, Eraser, Loader2, PenTool, ShieldCheck, X } from 'lucide-react';
 import type { ClientApprovalRecord, PackageTierName } from '../types';
+import {
+  LIQUID_BACKDROP_VARIANTS,
+  LIQUID_PANEL_VARIANTS,
+} from '../utils/liquidModalMotion';
 import { readJsonResponse } from '../utils/safeFetchJson';
 
 interface ClientSignQuoteModalProps {
@@ -45,21 +50,24 @@ export const ClientSignQuoteModal: React.FC<ClientSignQuoteModalProps> = ({
     setError(null);
     hasStrokeRef.current = false;
     setHasSignature(false);
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const width = 520;
-    const height = 170;
-    canvas.width = width * dpr;
-    canvas.height = height * dpr;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, width, height);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 2.4;
+    const frameId = window.requestAnimationFrame(() => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const width = 520;
+      const height = 170;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2.4;
+    });
+    return () => window.cancelAnimationFrame(frameId);
   }, [open]);
 
   useEffect(() => {
@@ -70,8 +78,6 @@ export const ClientSignQuoteModal: React.FC<ClientSignQuoteModalProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose, submitting]);
-
-  if (!open) return null;
 
   const getPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current!;
@@ -173,14 +179,27 @@ export const ClientSignQuoteModal: React.FC<ClientSignQuoteModalProps> = ({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="client-sign-quote-title"
-      data-testid="client-sign-quote-modal"
-      className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-md"
-    >
-      <div className="liquid-glass-strong w-full max-w-lg rounded-[32px] p-6 border border-white/80 dark:border-sky-200/20 shadow-2xl space-y-5">
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="client-sign-quote-backdrop"
+          variants={LIQUID_BACKDROP_VARIANTS}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="client-sign-quote-title"
+          data-testid="client-sign-quote-modal"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !submitting) onClose();
+          }}
+          className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-md"
+        >
+          <motion.div
+            variants={LIQUID_PANEL_VARIANTS}
+            className="liquid-glass-strong w-full max-w-lg rounded-[32px] p-6 border border-white/80 dark:border-sky-200/20 shadow-2xl space-y-5"
+          >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-2xl bg-sky-500/15 border border-sky-500/25 flex items-center justify-center shrink-0">
@@ -334,7 +353,9 @@ export const ClientSignQuoteModal: React.FC<ClientSignQuoteModalProps> = ({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

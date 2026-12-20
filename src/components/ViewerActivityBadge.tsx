@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Eye,
   X,
@@ -19,6 +20,11 @@ import {
   Clock,
 } from 'lucide-react';
 import type { DocumentMode, PublicActivityEventType, PublicViewTelemetry } from '../types';
+import {
+  LIQUID_BACKDROP_VARIANTS,
+  LIQUID_BUTTON_SPRING,
+  LIQUID_PANEL_VARIANTS,
+} from '../utils/liquidModalMotion';
 
 interface ViewerActivityBadgeProps {
   shareId: string;
@@ -211,8 +217,10 @@ export const ViewerActivityBadge: React.FC<ViewerActivityBadgeProps> = ({
 
   return (
     <>
-      <button
+      <motion.button
         type="button"
+        whileTap={{ scale: 0.97 }}
+        transition={LIQUID_BUTTON_SPRING}
         data-testid={`viewer-activity-pill-${shareId}`}
         onClick={handleOpen}
         title={
@@ -220,7 +228,7 @@ export const ViewerActivityBadge: React.FC<ViewerActivityBadgeProps> = ({
             ? `Click to inspect viewer timeline · ${telemetry?.lastLocation || 'Location unavailable'}`
             : 'Click to check public link viewer activity'
         }
-        className={`inline-flex items-center gap-1.5 rounded-full border transition-all cursor-pointer backdrop-blur-md select-none ${
+        className={`inline-flex items-center gap-1.5 rounded-full border transition-colors cursor-pointer backdrop-blur-md select-none ${
           compact ? 'px-2.5 py-0.5 text-[10.5px]' : 'px-2.5 py-1 text-[11px]'
         } font-medium ${
           hasActivity
@@ -234,23 +242,30 @@ export const ViewerActivityBadge: React.FC<ViewerActivityBadgeProps> = ({
           }`}
         />
         <span className="truncate max-w-[230px] font-mono-num">{summaryPillText}</span>
-      </button>
+      </motion.button>
 
-      {open &&
-        typeof document !== 'undefined' &&
+      {typeof document !== 'undefined' &&
         createPortal(
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Viewer Activity Timeline for ${quoteNumber}`}
-            onClick={() => setOpen(false)}
-            className="fixed inset-0 z-[120] bg-slate-950/35 backdrop-blur-md flex items-center justify-center p-4"
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              data-testid={`viewer-activity-modal-${shareId}`}
-              className="liquid-glass-strong w-full max-w-2xl max-h-[84vh] rounded-[28px] border border-white/60 dark:border-white/15 shadow-2xl flex flex-col overflow-hidden"
-            >
+          <AnimatePresence>
+            {open && (
+              <motion.div
+                key={`viewer-activity-backdrop-${shareId}`}
+                variants={LIQUID_BACKDROP_VARIANTS}
+                initial="hidden"
+                animate="visible"
+                exit="exit"
+                role="dialog"
+                aria-modal="true"
+                aria-label={`Viewer Activity Timeline for ${quoteNumber}`}
+                onClick={() => setOpen(false)}
+                className="fixed inset-0 z-[120] bg-slate-950/35 backdrop-blur-md flex items-center justify-center p-4"
+              >
+                <motion.div
+                  variants={LIQUID_PANEL_VARIANTS}
+                  onClick={(e) => e.stopPropagation()}
+                  data-testid={`viewer-activity-modal-${shareId}`}
+                  className="liquid-glass-strong w-full max-w-2xl max-h-[84vh] rounded-[28px] border border-white/60 dark:border-white/15 shadow-2xl flex flex-col overflow-hidden"
+                >
               {/* Modal Header */}
               <div className="px-6 py-4 border-b border-slate-900/10 dark:border-white/10 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
@@ -425,8 +440,10 @@ export const ViewerActivityBadge: React.FC<ViewerActivityBadgeProps> = ({
                   })
                 )}
               </div>
-            </div>
-          </div>,
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
           document.body
         )}
     </>

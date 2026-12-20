@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   CheckCircle2,
   Clock,
@@ -17,6 +18,12 @@ import type {
   QuotationStatus,
 } from '../types';
 import { formatMoney } from '../utils/calculations';
+import {
+  LIQUID_BUTTON_SPRING,
+  LIQUID_CARD_ELEVATION_SPRING,
+  LIQUID_CARD_ENTRANCE_VARIANTS,
+  LIQUID_CARD_HOVER_ELEVATION,
+} from '../utils/liquidModalMotion';
 import { resolveDocumentMode } from '../utils/quoteShareState';
 import {
   KANBAN_COLUMNS,
@@ -42,6 +49,7 @@ export const KanbanPipelineView: React.FC<KanbanPipelineViewProps> = ({
   onUpdateStatus,
   onNewQuotation,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
   const [searchQuery, setSearchQuery] = useState('');
   const [draggingQuoteId, setDraggingQuoteId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<KanbanStageId | null>(null);
@@ -151,14 +159,16 @@ export const KanbanPipelineView: React.FC<KanbanPipelineViewProps> = ({
             />
           </div>
 
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.97 }}
+            transition={LIQUID_BUTTON_SPRING}
             onClick={() => onNewQuotation('quotation')}
             className="liquid-btn-primary px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>New Quote</span>
-          </button>
+          </motion.button>
         </div>
       </div>
 
@@ -257,23 +267,35 @@ export const KanbanPipelineView: React.FC<KanbanPipelineViewProps> = ({
                       const isDragging = draggingQuoteId === quote.id;
                       const isUpdating = updatingQuoteId === quote.id;
                       return (
-                        <article
+                        <motion.div
                           key={quote.id}
-                          draggable
-                          data-testid={`kanban-card-${quote.id}`}
-                          onDragStart={(e) => {
-                            setDraggingQuoteId(quote.id);
-                            e.dataTransfer.setData('text/plain', quote.id);
-                            e.dataTransfer.effectAllowed = 'move';
-                          }}
-                          onDragEnd={() => {
-                            setDraggingQuoteId(null);
-                            setDragOverStage(null);
-                          }}
-                          className={`rounded-2xl p-3.5 bg-white/75 dark:bg-slate-900/65 border border-slate-900/10 dark:border-sky-200/15 shadow-sm transition-all cursor-grab active:cursor-grabbing space-y-2.5 hover:border-sky-500/35 hover:shadow-md ${
-                            isDragging ? 'opacity-50 scale-[0.98]' : ''
-                          }`}
+                          variants={LIQUID_CARD_ENTRANCE_VARIANTS}
+                          initial={prefersReducedMotion ? false : 'hidden'}
+                          animate="visible"
+                          whileHover={
+                            prefersReducedMotion || isDragging
+                              ? undefined
+                              : LIQUID_CARD_HOVER_ELEVATION
+                          }
+                          transition={LIQUID_CARD_ELEVATION_SPRING}
+                          className="rounded-2xl"
                         >
+                          <article
+                            draggable
+                            data-testid={`kanban-card-${quote.id}`}
+                            onDragStart={(e) => {
+                              setDraggingQuoteId(quote.id);
+                              e.dataTransfer.setData('text/plain', quote.id);
+                              e.dataTransfer.effectAllowed = 'move';
+                            }}
+                            onDragEnd={() => {
+                              setDraggingQuoteId(null);
+                              setDragOverStage(null);
+                            }}
+                            className={`rounded-2xl p-3.5 bg-white/75 dark:bg-slate-900/65 border border-slate-900/10 dark:border-sky-200/15 shadow-sm transition-colors cursor-grab active:cursor-grabbing space-y-2.5 hover:border-sky-500/35 ${
+                              isDragging ? 'opacity-50 scale-[0.98]' : ''
+                            }`}
+                          >
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -361,7 +383,8 @@ export const KanbanPipelineView: React.FC<KanbanPipelineViewProps> = ({
                               </select>
                             </div>
                           </div>
-                        </article>
+                          </article>
+                        </motion.div>
                       );
                     })
                   )}
