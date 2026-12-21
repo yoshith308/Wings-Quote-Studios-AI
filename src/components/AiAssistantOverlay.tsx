@@ -2462,11 +2462,11 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                       setModelMenuOpen(false);
                       setVoiceMenuOpen((v) => !v);
                     }}
-                    title={`AI Voice: ${aiVoiceName} (${getAiVoiceOption(aiVoiceName).gender})`}
+                    title={`AI Voice: ${getAiVoiceOption(aiVoiceName).label} (${getAiVoiceOption(aiVoiceName).gender})`}
                     className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-white/90 dark:bg-slate-800/85 border border-slate-900/12 dark:border-sky-200/20 text-[10.5px] font-semibold text-slate-800 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
                     <AudioLines className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
-                    <span>{aiVoiceName}</span>
+                    <span>{getAiVoiceOption(aiVoiceName).label}</span>
                     <ChevronDown
                       className={`w-2.5 h-2.5 text-slate-500 transition-transform duration-200 ${
                         voiceMenuOpen ? 'rotate-180' : ''
@@ -2483,7 +2483,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                         animate="visible"
                         exit="exit"
                         data-testid="ai-voice-selector-menu"
-                        className="liquid-glass-strong absolute left-0 top-full mt-1.5 w-56 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-900/12 dark:border-sky-200/20 shadow-xl p-2 z-30 space-y-1.5 origin-top-left"
+                        className="liquid-glass-strong ios27-panel-refract absolute left-0 top-full mt-1.5 w-56 rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-900/12 dark:border-sky-200/20 shadow-xl p-2 z-30 space-y-1.5 origin-top-left"
                       >
                         <div className="flex items-center gap-1 pb-1 border-b border-slate-200/70 dark:border-slate-800">
                           <button

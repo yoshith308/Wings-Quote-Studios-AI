@@ -52,7 +52,7 @@ export const AI_VOICE_OPTIONS: readonly AiVoiceOption[] = [
   {
     name: 'Puck',
     gender: 'male',
-    label: 'Puck',
+    label: 'Orion',
     description: 'Energetic & Crisp',
   },
   {
@@ -64,7 +64,13 @@ export const AI_VOICE_OPTIONS: readonly AiVoiceOption[] = [
 ] as const;
 
 const VOICE_LOOKUP = new Map<string, AiVoiceOption>(
-  AI_VOICE_OPTIONS.map((opt) => [opt.name.toLowerCase(), opt])
+  AI_VOICE_OPTIONS.flatMap((opt) => {
+    const entries: Array<[string, AiVoiceOption]> = [[opt.name.toLowerCase(), opt]];
+    if (opt.label.toLowerCase() !== opt.name.toLowerCase()) {
+      entries.push([opt.label.toLowerCase(), opt]);
+    }
+    return entries;
+  })
 );
 
 export const ALLOWED_AI_VOICES: readonly AiVoiceName[] = AI_VOICE_OPTIONS.map((o) => o.name);
@@ -113,8 +119,8 @@ const FEMALE_CUE_RE =
 
 /**
  * Detects an explicit Sinhala, Singlish, or English request to switch the AI voice
- * (by gender or by exact Gemini voice name). Guarded against ERP false positives
- * such as "male gloves" or "female worker uniforms".
+ * (by gender or by exact display/API voice name such as Orion, Charon, Fenrir, Zephyr, Kore, Aoede).
+ * Guarded against ERP false positives such as "male gloves" or "female worker uniforms".
  */
 export function detectVoiceSwitchIntent(
   text: string
@@ -124,11 +130,19 @@ export function detectVoiceSwitchIntent(
 
   const lower = clean.toLowerCase();
 
-  // 1. Check explicit named Gemini voice (e.g. "Switch to Fenrir", "Use Charon", "Kore voice")
+  // 1. Check explicit named Gemini voice by display label or internal name (e.g. "Switch to Orion", "Use Charon")
   for (const opt of AI_VOICE_OPTIONS) {
-    const nameRe = new RegExp(`\\b${opt.name.toLowerCase()}\\b`, 'i');
-    if (nameRe.test(lower) && (SWITCH_VERB_RE.test(clean) || VOICE_INTENT_CONTEXT_RE.test(clean) || lower === opt.name.toLowerCase())) {
-      return { voiceName: opt.name, gender: opt.gender };
+    const candidates = Array.from(
+      new Set([opt.label.toLowerCase(), opt.name.toLowerCase()])
+    );
+    for (const token of candidates) {
+      const nameRe = new RegExp(`\\b${token}\\b`, 'i');
+      if (
+        nameRe.test(lower) &&
+        (SWITCH_VERB_RE.test(clean) || VOICE_INTENT_CONTEXT_RE.test(clean) || lower === token)
+      ) {
+        return { voiceName: opt.name, gender: opt.gender };
+      }
     }
   }
 

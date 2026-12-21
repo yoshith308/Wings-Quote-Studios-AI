@@ -342,7 +342,7 @@ export const SEARCH_WEB_DECLARATION: FunctionDeclaration = {
 export const SET_AI_VOICE_DECLARATION: FunctionDeclaration = {
   name: WORKSPACE_SET_VOICE_TOOL_NAME,
   description:
-    'Switches the Wings AI Assistant voice in real time (Male: Charon [default male], Puck, Fenrir; Female: Zephyr [default female], Kore, Aoede) whenever the user asks in English, Singlish, or Sinhala to change to a male voice, female voice, or a specific named voice.',
+    'Switches the Wings AI Assistant voice in real time (Male: Charon [default male], Orion, Fenrir; Female: Zephyr [default female], Kore, Aoede) whenever the user asks in English, Singlish, or Sinhala to change to a male voice, female voice, or a specific named voice. Always refer to the energetic male voice as "Orion" when speaking to the user.',
   behavior: Behavior.NON_BLOCKING,
   parameters: {
     type: Type.OBJECT,
@@ -350,7 +350,7 @@ export const SET_AI_VOICE_DECLARATION: FunctionDeclaration = {
       voiceName: {
         type: Type.STRING,
         description:
-          'Optional exact Gemini voice name: Charon, Puck, Fenrir (male) or Zephyr, Kore, Aoede (female).',
+          'Optional exact voice name: Charon, Orion, Fenrir (male) or Zephyr, Kore, Aoede (female).',
       },
       gender: {
         type: Type.STRING,

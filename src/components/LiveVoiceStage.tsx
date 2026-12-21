@@ -1041,11 +1041,12 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                   : 'en-US'
               );
               setAiCaption(confirmLine);
+              const switchedLabel = getAiVoiceOption(switchedTo).label;
               // Prompt the newly connected Gemini 4 Live voice to greet/confirm naturally in the new voice
               liveSession?.sendText(
                 languageRef.current === 'si-LK' || SINHALA_SCRIPT_RE.test(userCaptionRef.current)
-                  ? `[System: Voice switched to ${switchedTo}. Briefly confirm in 1 warm Sinhala sentence using your new voice that you switched to ${switchedTo}, and ask how to continue.]`
-                  : `[System: Voice switched to ${switchedTo}. Briefly confirm in 1 warm sentence using your new voice that you switched to ${switchedTo}, and ask how to continue.]`
+                  ? `[System: Voice switched to ${switchedLabel}. Briefly confirm in 1 warm Sinhala sentence using your new voice that you switched to ${switchedLabel}, and ask how to continue.]`
+                  : `[System: Voice switched to ${switchedLabel}. Briefly confirm in 1 warm sentence using your new voice that you switched to ${switchedLabel}, and ask how to continue.]`
               );
             } else {
               setAiCaption(
@@ -1473,26 +1474,32 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
     (phase === 'listening' && userCaption) ||
     phaseText;
 
-  // Compact iOS 27 Top-Center Dynamic Island Liquid Glass Siri Orb (unobstructed Workspace view!)
+  // True Apple iOS 27 Minimalist Top-Center Refracting Siri Orb (ZERO white outer pill, ZERO text clutter!)
   if (presentation === 'dynamic-island') {
+    const canSwitchVoice = mode === 'workspace' && Boolean(onChangeVoice);
     return (
       <AnimatePresence>
         {open && (
           <motion.div
             data-ai-overlay-root="true"
             data-testid="live-dynamic-island-orb"
-            initial={{ opacity: 0, y: -26, scale: 0.9 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -22, scale: 0.92 }}
-            transition={LIQUID_MODAL_SPRING}
+            initial={{ opacity: 0, y: 78, scaleX: 0.72, scaleY: 1.24 }}
+            animate={{ opacity: 1, y: 0, scaleX: 1, scaleY: 1 }}
+            exit={{ opacity: 0, y: -24, scale: 0.78 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 20, mass: 0.76 }}
             onMouseEnter={handleIslandMouseEnter}
             onMouseLeave={handleIslandMouseLeave}
-            className="fixed top-3 left-1/2 -translate-x-1/2 z-[90] flex flex-col items-center pointer-events-auto"
+            className="fixed top-2.5 left-1/2 -translate-x-1/2 z-[90] flex flex-col items-center pointer-events-auto"
           >
-            {/* Compact Refracting Crystal Capsule */}
-            <div
-              role="region"
-              aria-label="Wings AI Live Voice Dynamic Island"
+            {/* Pure Two-Zone Optical iOS 27 Siri Orb (76x58px — ZERO outer white pill, ZERO text clutter) */}
+            <motion.button
+              type="button"
+              data-testid="ios27-siri-orb-trigger"
+              aria-label={`Wings AI Live Voice (${phaseText}) — Tap or hover for controls`}
+              aria-expanded={islandExpanded || islandPinned}
+              whileHover={{ scale: 1.06 }}
+              whileTap={{ scaleX: 1.12, scaleY: 0.9 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 20, mass: 0.72 }}
               onClick={() => {
                 setIslandPinned((prev) => {
                   const next = !prev;
@@ -1500,85 +1507,17 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                   return next;
                 });
               }}
-              className="relative flex items-center gap-2.5 pl-1.5 pr-3 py-1.5 rounded-full cursor-pointer select-none border border-white/85 dark:border-white/25 bg-white/62 dark:bg-slate-900/68 backdrop-blur-[22px] saturate-[190%] shadow-[0_16px_40px_-10px_rgba(15,23,42,0.24),inset_0_1.5px_1px_rgba(255,255,255,0.92),inset_0_-1px_1.5px_rgba(255,255,255,0.45)] dark:shadow-[0_18px_46px_-8px_rgba(0,0,0,0.72),inset_0_1.5px_1px_rgba(255,255,255,0.34)] transition-shadow hover:shadow-[0_20px_48px_-10px_rgba(15,23,42,0.3),inset_0_1.5px_1px_rgba(255,255,255,0.96)]"
+              className="relative p-0 bg-transparent border-0 outline-none cursor-pointer select-none focus-visible:ring-2 focus-visible:ring-sky-400/70 rounded-full"
             >
-              {/* Crisp top specular hairline */}
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-6 top-[1px] h-[1.5px] rounded-full bg-gradient-to-r from-transparent via-white to-transparent opacity-90 dark:opacity-45"
+              <LiquidGlassVoiceOrb
+                size="ios27-island"
+                variant="ios27-belly"
+                phase={phase}
+                audioLevelRef={audioLevelRef}
               />
+            </motion.button>
 
-              {/* Audio-Reactive Apple Clear Liquid Glass Siri Orb */}
-              <div className="shrink-0 rounded-full ring-1 ring-white/85 dark:ring-white/25 shadow-xs">
-                <LiquidGlassVoiceOrb
-                  size="sm"
-                  phase={phase}
-                  audioLevelRef={audioLevelRef}
-                />
-              </div>
-
-              {/* Compact Status & Progress Readout */}
-              <div className="min-w-0 max-w-[210px] sm:max-w-[270px] flex flex-col">
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      phase === 'on_hold'
-                        ? 'bg-amber-500'
-                        : phase === 'speaking'
-                          ? 'bg-sky-500'
-                          : phase === 'connecting'
-                            ? 'bg-slate-400 animate-pulse'
-                            : 'bg-emerald-500'
-                    }`}
-                  />
-                  <span className="text-[11px] font-bold text-slate-900 dark:text-white tracking-tight truncate">
-                    {agentBusy && agentProgressLabel ? agentProgressLabel : phaseText}
-                  </span>
-                  <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
-                    · {currentVoiceOption.label}
-                  </span>
-                </div>
-                {(notice || userCaption || aiCaption) && !(agentBusy && agentProgressLabel) && (
-                  <span className="text-[10px] text-slate-600 dark:text-slate-300 truncate leading-tight">
-                    {islandStatusLine}
-                  </span>
-                )}
-              </div>
-
-              {/* Quick inline Stop button whenever an autonomous multi-step action is running */}
-              {agentBusy && onStopAgent && (
-                <button
-                  type="button"
-                  data-testid="live-island-stop-agent-btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onStopAgent();
-                  }}
-                  title="Stop current AI action"
-                  className="px-2 py-1 rounded-full text-[10px] font-bold bg-rose-600 hover:bg-rose-700 text-white inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
-                >
-                  <Square className="w-2.5 h-2.5 fill-current" />
-                  <span>Stop</span>
-                </button>
-              )}
-
-              {/* Quick End Call icon on the capsule */}
-              <button
-                type="button"
-                data-testid="live-island-end-quick-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleEndClick();
-                }}
-                aria-label="End Live Voice"
-                title="End Live Voice"
-                className="w-6 h-6 rounded-full flex items-center justify-center bg-rose-600/12 hover:bg-rose-600 text-rose-700 dark:text-rose-300 hover:text-white transition-colors shrink-0 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {/* Hover / Click Expandable Floating Liquid Glass Control Pill */}
+            {/* Compact Translucent iOS 27 Liquid Glass Control Pill — Unfurls ONLY on Hover or Tap */}
             <AnimatePresence>
               {(islandExpanded || islandPinned) && (
                 <motion.div
@@ -1588,19 +1527,19 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                   initial="hidden"
                   animate="visible"
                   exit="exit"
-                  className="mt-2 w-[min(92vw,420px)] rounded-[24px] p-3 border border-white/85 dark:border-white/20 bg-white/78 dark:bg-slate-900/82 backdrop-blur-[24px] saturate-[195%] shadow-[0_22px_54px_-12px_rgba(15,23,42,0.28),inset_0_1.5px_1px_rgba(255,255,255,0.92)] dark:shadow-[0_24px_60px_-10px_rgba(0,0,0,0.78),inset_0_1.5px_1px_rgba(255,255,255,0.28)] space-y-2.5 origin-top"
+                  className="ios27-panel-refract mt-2 w-[min(92vw,408px)] rounded-[24px] p-3 border border-white/85 dark:border-white/22 bg-white/76 dark:bg-slate-900/80 shadow-[0_20px_50px_-12px_rgba(15,23,42,0.24),inset_0_1.5px_1px_rgba(255,255,255,0.95),inset_0_-1px_1px_rgba(255,255,255,0.38),0_0_0_0.75px_rgba(15,23,42,0.14)] dark:shadow-[0_22px_56px_-10px_rgba(0,0,0,0.74),inset_0_1.5px_1px_rgba(255,255,255,0.34),0_0_0_0.75px_rgba(255,255,255,0.22)] space-y-2.5 origin-top"
                 >
                   {/* Live Status / Caption / Multi-Step Progress Line */}
-                  <div className="rounded-2xl px-3 py-2 bg-white/65 dark:bg-slate-950/55 border border-slate-900/8 dark:border-white/10 space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Radio className="w-3 h-3 text-sky-600 dark:text-sky-400" />
-                        <span>
+                  <div className="rounded-2xl px-3 py-2 bg-white/55 dark:bg-slate-950/45 border border-slate-900/10 dark:border-white/12 space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[10.5px] font-semibold text-slate-600 dark:text-slate-300">
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
+                        <Radio className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
+                        <span className="truncate">
                           {liveEngine === 'gemini-4-live' ? 'Gemini 4 Live' : 'Live Voice'} ·{' '}
                           {phaseText}
                         </span>
                       </span>
-                      <div className="inline-flex items-center gap-0.5 rounded-full bg-slate-900/[0.05] dark:bg-white/[0.08] p-0.5">
+                      <div className="inline-flex items-center gap-0.5 rounded-full bg-slate-900/[0.06] dark:bg-white/[0.08] p-0.5 shrink-0">
                         {(
                           [
                             { id: 'auto', label: 'Auto' },
@@ -1625,9 +1564,25 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                     </div>
 
                     {agentBusy && agentProgressLabel && (
-                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-sky-800 dark:text-sky-200">
-                        <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                        <span className="truncate">{agentProgressLabel}</span>
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-sky-800 dark:text-sky-200">
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                          <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                          <span className="truncate">{agentProgressLabel}</span>
+                        </span>
+                        {onStopAgent && (
+                          <button
+                            type="button"
+                            data-testid="live-island-stop-agent-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onStopAgent();
+                            }}
+                            className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 hover:bg-rose-700 text-white inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                          >
+                            <Square className="w-2.5 h-2.5 fill-current" />
+                            <span>Stop</span>
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -1652,9 +1607,9 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                     )}
                   </div>
 
-                  {/* Quick Voice Switcher (Male / Female + 6 Gemini Voices) */}
-                  {onChangeVoice && (
-                    <div className="space-y-1.5">
+                  {/* Quick Voice Switcher — STRICTLY Workspace Only (never rendered on Public QR Portal) */}
+                  {canSwitchVoice && (
+                    <div className="space-y-1.5" data-testid="live-island-voice-switcher">
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-slate-600 dark:text-slate-300">
                           <AudioLines className="w-3 h-3 text-sky-600 dark:text-sky-400" />
@@ -1670,7 +1625,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                             className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer transition-colors ${
                               currentVoiceOption.gender === 'female'
                                 ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                                : 'bg-white/75 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border border-slate-900/10 dark:border-white/15'
+                                : 'bg-white/75 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border border-slate-900/12 dark:border-white/16'
                             }`}
                           >
                             Female
@@ -1682,7 +1637,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                             className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer transition-colors ${
                               currentVoiceOption.gender === 'male'
                                 ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                                : 'bg-white/75 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border border-slate-900/10 dark:border-white/15'
+                                : 'bg-white/75 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border border-slate-900/12 dark:border-white/16'
                             }`}
                           >
                             Male
@@ -1701,7 +1656,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                               className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer transition-colors ${
                                 selected
                                   ? 'bg-sky-600 text-white shadow-2xs'
-                                  : 'bg-white/70 dark:bg-slate-800/75 text-slate-700 dark:text-slate-200 border border-slate-900/10 dark:border-white/12 hover:bg-white dark:hover:bg-slate-800'
+                                  : 'bg-white/70 dark:bg-slate-800/75 text-slate-700 dark:text-slate-200 border border-slate-900/12 dark:border-white/14 hover:bg-white dark:hover:bg-slate-800'
                               }`}
                             >
                               {v.label}
@@ -1712,8 +1667,8 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                     </div>
                   )}
 
-                  {/* Compact Control Bar: Mute/Hold · Mic/Interrupt · Stop Action · Chat Drawer · End Live */}
-                  <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-900/8 dark:border-white/10">
+                  {/* Compact Control Bar: Mute · Mic · Stop Action · Chat Drawer · Full Stage · End Live */}
+                  <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-900/10 dark:border-white/12">
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -1722,7 +1677,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                         className={`h-8 px-2.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
                           phase === 'on_hold'
                             ? 'bg-amber-500 text-white'
-                            : 'bg-white/85 dark:bg-slate-800/85 text-slate-700 dark:text-slate-200 border border-slate-900/10 dark:border-white/15 hover:bg-white dark:hover:bg-slate-800'
+                            : 'bg-white/85 dark:bg-slate-800/85 text-slate-700 dark:text-slate-200 border border-slate-900/12 dark:border-white/16 hover:bg-white dark:hover:bg-slate-800'
                         }`}
                       >
                         {phase === 'on_hold' ? (
@@ -1768,7 +1723,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                           type="button"
                           data-testid="live-island-expand-drawer-btn"
                           onClick={onToggleDrawer}
-                          className="h-8 px-2.5 rounded-full text-[11px] font-semibold bg-white/85 dark:bg-slate-800/85 text-slate-800 dark:text-slate-100 border border-slate-900/10 dark:border-white/15 hover:bg-white dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer transition-colors"
+                          className="h-8 px-2.5 rounded-full text-[11px] font-semibold bg-white/85 dark:bg-slate-800/85 text-slate-800 dark:text-slate-100 border border-slate-900/12 dark:border-white/16 hover:bg-white dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer transition-colors"
                         >
                           {drawerExpanded ? (
                             <PanelRightClose className="w-3.5 h-3.5" />
@@ -1786,7 +1741,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                           onClick={onTogglePresentation}
                           title="Open Full Voice Stage"
                           aria-label="Open Full Voice Stage"
-                          className="h-8 w-8 rounded-full flex items-center justify-center bg-white/85 dark:bg-slate-800/85 text-slate-700 dark:text-slate-200 border border-slate-900/10 dark:border-white/15 hover:bg-white dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                          className="h-8 w-8 rounded-full flex items-center justify-center bg-white/85 dark:bg-slate-800/85 text-slate-700 dark:text-slate-200 border border-slate-900/12 dark:border-white/16 hover:bg-white dark:hover:bg-slate-800 cursor-pointer transition-colors"
                         >
                           <Maximize2 className="w-3.5 h-3.5" />
                         </button>
@@ -1860,8 +1815,8 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {/* Compact Voice Switcher Dropdown (Workspace mode) */}
-              {onChangeVoice && (
+              {/* Compact Voice Switcher Dropdown — STRICTLY Workspace Mode Only */}
+              {mode === 'workspace' && onChangeVoice && (
                 <div className="relative">
                   <button
                     type="button"

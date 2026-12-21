@@ -36,7 +36,9 @@ export const LiquidSlider: React.FC<LiquidSliderProps> = ({
   className = '',
 }) => {
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const lastClientXRef = useRef<number | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [velocityStretch, setVelocityStretch] = useState(0);
 
   const clamped = Math.min(max, Math.max(min, value));
   const percent = max > min ? ((clamped - min) / (max - min)) * 100 : 0;
@@ -64,17 +66,26 @@ export const LiquidSlider: React.FC<LiquidSliderProps> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (disabled) return;
     e.currentTarget.setPointerCapture(e.pointerId);
+    lastClientXRef.current = e.clientX;
+    setVelocityStretch(0);
     setDragging(true);
     updateFromClientX(e.clientX);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragging || disabled) return;
+    if (lastClientXRef.current !== null) {
+      const vx = Math.abs(e.clientX - lastClientXRef.current);
+      setVelocityStretch(Math.min(0.14, vx * 0.009));
+    }
+    lastClientXRef.current = e.clientX;
     updateFromClientX(e.clientX);
   };
 
   const handlePointerUp = () => {
     setDragging(false);
+    setVelocityStretch(0);
+    lastClientXRef.current = null;
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -143,15 +154,16 @@ export const LiquidSlider: React.FC<LiquidSliderProps> = ({
           />
         </div>
 
-        {/* Protruding Ultra-Clear Refractive Liquid Glass Pill Thumb */}
+        {/* Protruding iOS 27 Crystal-Clear Droplet Pill Thumb (scale 1.28 + directional jelly stretch) */}
         <motion.div
           aria-hidden="true"
+          data-ios27-droplet={dragging ? 'true' : 'false'}
           animate={{
-            scaleX: dragging ? 1.18 : 1,
-            scaleY: dragging ? 1.08 : 1,
+            scaleX: dragging ? 1.28 + velocityStretch : 1,
+            scaleY: dragging ? 1.2 - velocityStretch * 0.45 : 1,
           }}
-          whileHover={disabled ? undefined : { scale: 1.08 }}
-          transition={{ type: 'spring', stiffness: 480, damping: 22, mass: 0.55 }}
+          whileHover={disabled ? undefined : { scale: 1.1 }}
+          transition={{ type: 'spring', stiffness: 420, damping: 18, mass: 0.68 }}
           style={{
             left: `calc(${percent}% - 22px)`,
           }}

@@ -299,6 +299,70 @@ describe('Strict Zero-Leak Allowlist (buildPublicAllowlistedAiContext & prepareP
     assert.equal('priceBreakdown' in strippedDirect, false);
   });
 
+  it('includes visible bankDetails and commercial/contact metadata while omitting bankDetails when hidden or on Delivery Notes', () => {
+    const withBank = {
+      ...sampleQuote,
+      payload: {
+        ...sampleQuote.payload,
+        companyAddress: 'No. 42, Industrial Zone, Katunayake, Sri Lanka',
+        companyTaxNumber: 'VAT-LK-99210',
+        customerAddress: '100 Galle Road, Colombo 03',
+        customerPhone: '+94 11 234 5678',
+        customerEmail: 'procurement@apex.lk',
+        referencePoNumber: 'PO-2026-8841',
+        deliveryLeadTime: '7-10 working days',
+        deliveryTerms: 'Ex-Works Katunayake',
+        showBankDetails: true,
+        bankDetails: {
+          bankName: 'Commercial Bank of Ceylon PLC',
+          branchName: 'Katunayake Branch',
+          accountName: 'Wings Enterprises (Pvt) Ltd',
+          accountNumber: '1000456789',
+          swiftCode: 'CCEYLKLX',
+        },
+      },
+    };
+    const ctx = buildPublicAllowlistedAiContext({
+      quoteData: withBank,
+      presetData: { config: { showBankDetails: true } },
+      verificationConfig: sampleVerificationConfig,
+    });
+    assert.deepEqual(ctx.bankDetails, {
+      bankName: 'Commercial Bank of Ceylon PLC',
+      branchName: 'Katunayake Branch',
+      accountName: 'Wings Enterprises (Pvt) Ltd',
+      accountNumber: '1000456789',
+      swiftCode: 'CCEYLKLX',
+    });
+    assert.equal(ctx.companyAddress, 'No. 42, Industrial Zone, Katunayake, Sri Lanka');
+    assert.equal(ctx.companyTaxNumber, 'VAT-LK-99210');
+    assert.equal(ctx.customerAddress, '100 Galle Road, Colombo 03');
+    assert.equal(ctx.customerPhone, '+94 11 234 5678');
+    assert.equal(ctx.purchaseOrderNumber, 'PO-2026-8841');
+    assert.equal(ctx.leadTime, '7-10 working days');
+    assert.equal(ctx.deliveryTerms, 'Ex-Works Katunayake');
+
+    // Explicitly hidden bank details must be omitted
+    const hiddenBankCtx = buildPublicAllowlistedAiContext({
+      quoteData: {
+        ...withBank,
+        payload: { ...withBank.payload, showBankDetails: false },
+      },
+      presetData: { config: { showBankDetails: false } },
+    });
+    assert.equal('bankDetails' in hiddenBankCtx, false);
+
+    // Delivery Notes must omit bank details even if bankDetails object exists
+    const deliveryNoteCtx = buildPublicAllowlistedAiContext({
+      quoteData: {
+        ...withBank,
+        payload: { ...withBank.payload, documentTitle: 'Delivery Note' },
+      },
+      presetData: { config: { showBankDetails: true } },
+    });
+    assert.equal('bankDetails' in deliveryNoteCtx, false);
+  });
+
   it('exposes explicit security isolation and hidden-price system prompt guards', () => {
     assert.equal(PUBLIC_AI_ISOLATION_GUARD.includes('ZERO-LEAK'), true);
     assert.equal(HIDDEN_PRICE_SYSTEM_GUARD.includes('intentionally hidden'), true);
@@ -397,6 +461,9 @@ describe('Patient Live Voice VAD, Sinhala (si-LK) TTS & Verbatim Transcription H
 
     const cappedPublic = resolveTtsSpeechConfig('A'.repeat(900), 'en-US', 'Kore', 500);
     assert.equal(cappedPublic.cleanText.length, 500);
+
+    const orionAlias = resolveTtsSpeechConfig('Hello from Orion.', 'en-US', 'Orion', 500);
+    assert.equal(orionAlias.voiceName, 'Puck');
   });
 
   it('builds a verbatim transcription prompt preserving Sinhala, Singlish, and complete long sentences', () => {

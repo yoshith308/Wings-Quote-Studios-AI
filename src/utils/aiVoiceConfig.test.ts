@@ -68,8 +68,14 @@ test('detectVoiceSwitchIntent ignores normal ERP quotation/catalog requests with
   assert.equal(detectVoiceSwitchIntent('Change discount to 10% for female staff uniforms'), null);
 });
 
-test('resolveRequestedAiVoice resolves explicit names, genders, and prompt text', () => {
+test('resolveRequestedAiVoice resolves explicit names (including Orion alias), genders, and prompt text', () => {
   assert.equal(resolveRequestedAiVoice({ voiceName: 'Puck' }), 'Puck');
+  assert.equal(resolveRequestedAiVoice({ voiceName: 'Orion' }), 'Puck');
+  assert.equal(sanitizeVoiceName('orion'), 'Puck');
+  assert.deepEqual(detectVoiceSwitchIntent('Switch to Orion'), {
+    voiceName: 'Puck',
+    gender: 'male',
+  });
   assert.equal(resolveRequestedAiVoice({ gender: 'male' }), 'Charon');
   assert.equal(resolveRequestedAiVoice({ gender: 'female' }), 'Zephyr');
   assert.equal(resolveRequestedAiVoice({ voiceName: 'male' }), 'Charon');
@@ -80,8 +86,21 @@ test('resolveRequestedAiVoice resolves explicit names, genders, and prompt text'
   assert.equal(resolveRequestedAiVoice({ promptText: 'Hello there' }), null);
 });
 
-test('formatVoiceSwitchConfirmation produces Sinhala or English feedback', () => {
+test('formatVoiceSwitchConfirmation produces Sinhala or English feedback and displays Orion instead of Puck', () => {
+  const puckOpt = AI_VOICE_OPTIONS.find((v) => v.name === 'Puck');
+  assert.equal(puckOpt?.label, 'Orion');
+  assert.equal(
+    AI_VOICE_OPTIONS.some((v) => v.label.toLowerCase() === 'puck'),
+    false
+  );
   assert.match(formatVoiceSwitchConfirmation('Charon', 'en-US'), /Charon.*male/i);
   assert.match(formatVoiceSwitchConfirmation('Charon', 'si-LK'), /Charon.*පිරිමි/);
   assert.match(formatVoiceSwitchConfirmation('Zephyr', 'si-LK'), /Zephyr.*ගැහැණු/);
+  const orionEn = formatVoiceSwitchConfirmation('Puck', 'en-US');
+  assert.match(orionEn, /Orion.*male/i);
+  assert.equal(orionEn.toLowerCase().includes('puck'), false);
+  const orionSi = formatVoiceSwitchConfirmation('Puck', 'si-LK');
+  assert.match(orionSi, /Orion.*පිරිමි/);
+  assert.equal(orionSi.toLowerCase().includes('puck'), false);
 });
+

@@ -33,6 +33,8 @@ export const LiquidToggleSwitch: React.FC<LiquidToggleSwitchProps> = ({
   ariaLabel,
 }) => {
   const [isPressed, setIsPressed] = useState(false);
+  const [dragDeltaX, setDragDeltaX] = useState(0);
+  const dragStartRef = React.useRef<{ x: number; moved: boolean } | null>(null);
 
   const dims =
     size === 'sm'
@@ -56,6 +58,13 @@ export const LiquidToggleSwitch: React.FC<LiquidToggleSwitchProps> = ({
   const trackActiveClass =
     tone === 'sky' ? 'liquid-toggle-track-sky' : 'liquid-toggle-track-emerald';
 
+  const baseThumbX = checked ? dims.travelX : dims.offX;
+  const clampedThumbX = Math.max(
+    dims.offX - 2,
+    Math.min(dims.travelX + 2, baseThumbX + dragDeltaX)
+  );
+  const dragStretch = Math.min(0.14, Math.abs(dragDeltaX) * 0.012);
+
   const switchButton = (
     <motion.button
       id={id}
@@ -64,19 +73,62 @@ export const LiquidToggleSwitch: React.FC<LiquidToggleSwitchProps> = ({
       aria-checked={checked}
       aria-label={ariaLabel || label || 'Toggle setting'}
       disabled={disabled}
-      whileHover={disabled ? undefined : { scale: 1.07 }}
-      whileTap={disabled ? undefined : { scale: 0.93 }}
-      transition={{ type: 'spring', stiffness: 480, damping: 20, mass: 0.55 }}
+      whileHover={disabled ? undefined : { scale: 1.06 }}
+      transition={{ type: 'spring', stiffness: 420, damping: 20, mass: 0.68 }}
       onClick={(e) => {
         e.stopPropagation();
+        if (dragStartRef.current?.moved) {
+          dragStartRef.current = null;
+          return;
+        }
         if (!disabled) onChange(!checked);
       }}
-      onPointerDown={() => !disabled && setIsPressed(true)}
-      onPointerUp={() => setIsPressed(false)}
-      onPointerLeave={() => setIsPressed(false)}
-      onPointerCancel={() => setIsPressed(false)}
+      onPointerDown={(e) => {
+        if (disabled) return;
+        e.stopPropagation();
+        setIsPressed(true);
+        dragStartRef.current = { x: e.clientX, moved: false };
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+      }}
+      onPointerMove={(e) => {
+        if (!isPressed || disabled || !dragStartRef.current) return;
+        const dx = e.clientX - dragStartRef.current.x;
+        if (Math.abs(dx) > 4) {
+          dragStartRef.current.moved = true;
+        }
+        setDragDeltaX(Math.max(-dims.travelX, Math.min(dims.travelX, dx)));
+      }}
+      onPointerUp={(e) => {
+        if (!isPressed) return;
+        try {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // ignore
+        }
+        const drag = dragStartRef.current;
+        if (drag?.moved && !disabled) {
+          const mid = (dims.offX + dims.travelX) / 2;
+          const nextChecked = clampedThumbX >= mid;
+          if (nextChecked !== checked) {
+            onChange(nextChecked);
+          }
+        }
+        setIsPressed(false);
+        setDragDeltaX(0);
+      }}
+      onPointerCancel={() => {
+        setIsPressed(false);
+        setDragDeltaX(0);
+        dragStartRef.current = null;
+      }}
       style={{ width: dims.trackW, height: dims.trackH }}
-      className={`liquid-toggle-track relative inline-flex items-center shrink-0 rounded-full cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/80 ${
+      className={`liquid-toggle-track relative inline-flex items-center shrink-0 rounded-full cursor-pointer select-none touch-none focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/80 ${
         checked ? trackActiveClass : 'liquid-toggle-track-off'
       } ${disabled ? 'opacity-45 cursor-not-allowed' : ''}`}
     >
@@ -94,20 +146,21 @@ export const LiquidToggleSwitch: React.FC<LiquidToggleSwitchProps> = ({
         />
       </span>
 
-      {/* Oversized refractive Liquid Glass droplet thumb */}
+      {/* Oversized iOS 27 Crystal-Clear Droplet Thumb (scale 1.28 on press/hold/drag) */}
       <motion.span
         aria-hidden="true"
+        data-ios27-droplet={isPressed ? 'true' : 'false'}
         initial={false}
         animate={{
-          x: checked ? dims.travelX : dims.offX,
-          scaleX: isPressed ? 1.18 : 1,
-          scaleY: isPressed ? 0.9 : 1,
+          x: clampedThumbX,
+          scaleX: isPressed ? 1.28 + dragStretch : 1,
+          scaleY: isPressed ? 1.18 - dragStretch * 0.45 : 1,
         }}
         transition={{
           type: 'spring',
-          stiffness: 460,
-          damping: 20,
-          mass: 0.58,
+          stiffness: 420,
+          damping: 18,
+          mass: 0.68,
         }}
         style={{
           width: dims.thumbW,

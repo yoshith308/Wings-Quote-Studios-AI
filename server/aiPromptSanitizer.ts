@@ -266,6 +266,17 @@ export interface AllowlistedPublicFooterContact {
   whatsappNumber?: string;
 }
 
+export interface AllowlistedPublicBankDetails {
+  bankName?: string;
+  branchName?: string;
+  accountName?: string;
+  accountNumber?: string;
+  swiftCode?: string;
+  iban?: string;
+  routingNumber?: string;
+  notes?: string;
+}
+
 export interface AllowlistedPublicAiContext {
   documentMode: 'quotation' | 'invoice' | 'note';
   documentTitle?: string;
@@ -273,15 +284,30 @@ export interface AllowlistedPublicAiContext {
   issueDate?: string;
   validUntil?: string;
   invoiceDueDate?: string;
+  companyAddress?: string;
+  companyTaxNumber?: string;
   clientName?: string;
   recipientName?: string;
   recipientContact?: string;
+  customerAddress?: string;
+  customerEmail?: string;
+  customerPhone?: string;
+  customerTaxNumber?: string;
+  purchaseOrderNumber?: string;
+  incoterms?: string;
+  deliveryTerms?: string;
+  leadTime?: string;
+  packingSpec?: string;
+  warrantyNote?: string;
+  customFields?: Array<{ label: string; value: string }>;
   noteSubject?: string;
   noteSalutation?: string;
   noteBody?: string;
   noteSignOff?: string;
   termsAndConditions?: string;
+  additionalNotes?: string;
   notes?: string;
+  bankDetails?: AllowlistedPublicBankDetails | string;
   currency?: string;
   pricingHidden: boolean;
   visibleLineItems: AllowlistedPublicLineItem[];
@@ -444,6 +470,85 @@ export function buildPublicAllowlistedAiContext(
 
   const clientName = cleanText(payload.customerName, 160);
   const recipientContact = cleanText(payload.customerContact, 160);
+  const companyAddress = cleanText(
+    payload.companyAddress || mergedConfig.companyAddressOverride,
+    400
+  );
+  const companyTaxNumber = cleanText(payload.companyTaxNumber, 80);
+  const customerAddress = cleanText(payload.customerAddress, 400);
+  const customerEmail = cleanText(payload.customerEmail, 160);
+  const customerPhone = cleanText(payload.customerPhone, 80);
+  const customerTaxNumber = cleanText(payload.customerTaxNumber, 80);
+  const purchaseOrderNumber = cleanText(
+    payload.invoicePoNumber || payload.referencePoNumber || payload.purchaseOrderNumber,
+    120
+  );
+  const incoterms = cleanText(payload.incoterms, 120);
+  const deliveryTerms = cleanText(payload.deliveryTerms, 400);
+  const leadTime = cleanText(payload.deliveryLeadTime || payload.leadTime, 200);
+  const packingSpec = cleanText(payload.packingSpec, 300);
+  const warrantyNote = cleanText(payload.warrantyNote, 600);
+  const additionalNotes = cleanText(payload.additionalNotes, 1800);
+
+  const customFields: Array<{ label: string; value: string }> = Array.isArray(payload.customFields)
+    ? payload.customFields
+        .slice(0, 20)
+        .map((entry): { label: string; value: string } | null => {
+          if (!entry || typeof entry !== 'object') return null;
+          const cf = entry as Record<string, unknown>;
+          const label = cleanText(cf.label, 80);
+          const value = cleanText(cf.value, 240);
+          return label && value ? { label, value } : null;
+        })
+        .filter((x): x is { label: string; value: string } => x !== null)
+    : [];
+
+  const subtypeLower = String(payload.documentSubtype || '').toLowerCase();
+  const titleUpper = String(
+    payload.title || payload.documentTitle || mergedConfig.documentTitle || ''
+  ).toUpperCase();
+  const isDeliveryNote =
+    subtypeLower === 'delivery_note' ||
+    titleUpper.includes('DELIVERY NOTE') ||
+    titleUpper.includes('DISPATCH NOTE');
+
+  // Include visible bank details whenever rendered on the public document (not a delivery note & not explicitly hidden)
+  const showBankDetailsFlag =
+    payload.showBankDetails !== undefined
+      ? payload.showBankDetails !== false
+      : mergedConfig.showBankDetails !== false;
+  let visibleBankDetails: AllowlistedPublicBankDetails | string | undefined;
+  if (!isDeliveryNote && showBankDetailsFlag) {
+    const rawBank = payload.bankDetails ?? mergedConfig.bankDetails;
+    if (typeof rawBank === 'string') {
+      const cleaned = cleanText(rawBank, 1000);
+      if (cleaned) visibleBankDetails = cleaned;
+    } else if (rawBank && typeof rawBank === 'object') {
+      const b = rawBank as Record<string, unknown>;
+      const bankObj: AllowlistedPublicBankDetails = {
+        ...(cleanText(b.bankName, 160) ? { bankName: cleanText(b.bankName, 160) } : {}),
+        ...(cleanText(b.branchName || b.branch, 160)
+          ? { branchName: cleanText(b.branchName || b.branch, 160) }
+          : {}),
+        ...(cleanText(b.accountName, 180) ? { accountName: cleanText(b.accountName, 180) } : {}),
+        ...(cleanText(b.accountNumber, 120)
+          ? { accountNumber: cleanText(b.accountNumber, 120) }
+          : {}),
+        ...(cleanText(b.swiftCode || b.swift, 60)
+          ? { swiftCode: cleanText(b.swiftCode || b.swift, 60) }
+          : {}),
+        ...(cleanText(b.iban, 80) ? { iban: cleanText(b.iban, 80) } : {}),
+        ...(cleanText(b.routingNumber, 80)
+          ? { routingNumber: cleanText(b.routingNumber, 80) }
+          : {}),
+        ...(cleanText(b.notes, 400) ? { notes: cleanText(b.notes, 400) } : {}),
+      };
+      if (Object.keys(bankObj).length > 0) {
+        visibleBankDetails = bankObj;
+      }
+    }
+  }
+
   const paymentTerms =
     mergedConfig.showPaymentTerms !== false
       ? cleanText(payload.paymentTerms || mergedConfig.paymentTermsText, 1200)
@@ -479,8 +584,21 @@ export function buildPublicAllowlistedAiContext(
     cleanText(payload.invoiceDueDate, 40)
       ? { invoiceDueDate: cleanText(payload.invoiceDueDate, 40) }
       : {}),
+    ...(companyAddress ? { companyAddress } : {}),
+    ...(companyTaxNumber ? { companyTaxNumber } : {}),
     ...(clientName ? { clientName, recipientName: clientName } : {}),
     ...(recipientContact ? { recipientContact } : {}),
+    ...(customerAddress ? { customerAddress } : {}),
+    ...(customerEmail ? { customerEmail } : {}),
+    ...(customerPhone ? { customerPhone } : {}),
+    ...(customerTaxNumber ? { customerTaxNumber } : {}),
+    ...(purchaseOrderNumber ? { purchaseOrderNumber } : {}),
+    ...(incoterms ? { incoterms } : {}),
+    ...(deliveryTerms ? { deliveryTerms } : {}),
+    ...(leadTime ? { leadTime } : {}),
+    ...(packingSpec ? { packingSpec } : {}),
+    ...(warrantyNote ? { warrantyNote } : {}),
+    ...(customFields.length > 0 ? { customFields } : {}),
     ...(cleanText(payload.noteSubject, 300)
       ? { noteSubject: cleanText(payload.noteSubject, 300) }
       : {}),
@@ -492,7 +610,9 @@ export function buildPublicAllowlistedAiContext(
       ? { noteSignOff: cleanText(payload.noteSignOff, 300) }
       : {}),
     ...(termsAndConditions ? { termsAndConditions } : {}),
+    ...(additionalNotes ? { additionalNotes } : {}),
     ...(cleanText(payload.notes, 1800) ? { notes: cleanText(payload.notes, 1800) } : {}),
+    ...(visibleBankDetails ? { bankDetails: visibleBankDetails } : {}),
     pricingHidden,
     visibleLineItems,
     publicFooterContact,
@@ -582,7 +702,15 @@ export interface ResolvedTtsSpeechConfig {
   style: string;
 }
 
-const ALLOWED_TTS_VOICES = new Set(['Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir', 'Aoede']);
+const ALLOWED_TTS_VOICE_MAP: Record<string, string> = {
+  kore: 'Kore',
+  zephyr: 'Zephyr',
+  puck: 'Puck',
+  orion: 'Puck',
+  charon: 'Charon',
+  fenrir: 'Fenrir',
+  aoede: 'Aoede',
+};
 
 /**
  * Auto-detects Sinhala Unicode (`\u0D80-\u0DFF`) or explicit `si-LK` language preference
@@ -599,7 +727,8 @@ export function resolveTtsSpeechConfig(
   const normalizedLang = String(language || 'auto').trim().toLowerCase();
   const isSinhala =
     normalizedLang === 'si-lk' || normalizedLang === 'si' || hasSinhalaScript(cleanText);
-  const safeVoice = ALLOWED_TTS_VOICES.has(voiceName) ? voiceName : 'Kore';
+  const safeVoice =
+    ALLOWED_TTS_VOICE_MAP[String(voiceName || '').trim().toLowerCase()] || 'Kore';
 
   return {
     cleanText,

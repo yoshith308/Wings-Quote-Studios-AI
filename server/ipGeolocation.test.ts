@@ -6,6 +6,7 @@ import {
   extractProxyGeoHeaders,
   formatGeolocationString,
   isPublicRoutableIp,
+  resolveExactDeviceLabel,
   resolveIpGeolocation,
 } from './ipGeolocation.js';
 import { parseUserAgentSummary } from '../src/utils/accessApproval.js';
@@ -130,3 +131,52 @@ test('parseUserAgentSummary detects WhatsApp In-App Browser cleanly', () => {
   assert.equal(parsed.device, 'Mobile (iOS 17)');
   assert.equal(parsed.os, 'iOS 17');
 });
+
+test('resolveExactDeviceLabel resolves Android marketing names, fallback raw models, Windows 11, macOS Apple Silicon, and iPhone tiers', () => {
+  const s24 = resolveExactDeviceLabel(
+    'Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36',
+    { model: 'SM-S928B', platform: 'Android', mobile: true }
+  );
+  assert.equal(s24, 'Samsung Galaxy S24 Ultra (SM-S928B) · Android 14');
+
+  const unknownAndroid = resolveExactDeviceLabel(
+    'Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36',
+    { model: 'CUSTOM-990X', platform: 'Android', mobile: true }
+  );
+  assert.equal(unknownAndroid, 'CUSTOM-990X · Android 14');
+
+  const win11 = resolveExactDeviceLabel(
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+    {
+      platform: 'Windows',
+      platformVersion: '15.0.0',
+      architecture: 'x86',
+      bitness: '64',
+      gpuRenderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)',
+    }
+  );
+  assert.equal(win11, 'Windows 11 (x64) · NVIDIA RTX 4070');
+
+  const macArm = resolveExactDeviceLabel(
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+    {
+      platform: 'macOS',
+      architecture: 'arm',
+      bitness: '64',
+      gpuRenderer: 'ANGLE (Apple, Apple M3 Pro, OpenGL 4.1)',
+    }
+  );
+  assert.equal(macArm, 'macOS (Apple Silicon) · Apple M3 Pro');
+
+  const iphone = resolveExactDeviceLabel(
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+    {
+      screenWidth: 440,
+      screenHeight: 956,
+      devicePixelRatio: 3,
+      gpuRenderer: 'Apple GPU',
+    }
+  );
+  assert.equal(iphone, 'iPhone 16 Pro Max · Apple GPU');
+});
+

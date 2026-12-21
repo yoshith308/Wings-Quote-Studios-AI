@@ -344,47 +344,131 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
   }, [snapshot, isDark, onToggleTheme]);
 
   // Silent, zero-friction public activity telemetry (never shows popups or blocks UI)
-  const clientOsHintsRef = useRef<{ platform?: string; platformVersion?: string } | null | undefined>(
-    undefined
-  );
+  type RichClientDeviceHints = {
+    model?: string;
+    platform?: string;
+    platformVersion?: string;
+    architecture?: string;
+    bitness?: string;
+    mobile?: boolean;
+    fullVersionList?: string;
+    screenWidth?: number;
+    screenHeight?: number;
+    devicePixelRatio?: number;
+    gpuRenderer?: string;
+  };
 
-  const resolveClientOsHints = async (): Promise<
-    { platform?: string; platformVersion?: string } | undefined
-  > => {
+  const clientOsHintsRef = useRef<RichClientDeviceHints | null | undefined>(undefined);
+
+  const readBestEffortWebGlRenderer = (): string | undefined => {
+    try {
+      const canvas = document.createElement('canvas');
+      const gl =
+        canvas.getContext('webgl', { failIfMajorPerformanceCaveat: false }) ||
+        canvas.getContext('experimental-webgl');
+      if (!gl || !('getExtension' in gl)) return undefined;
+      const webgl = gl as WebGLRenderingContext;
+      const debugExt = webgl.getExtension('WEBGL_debug_renderer_info');
+      const rawRenderer = debugExt
+        ? webgl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL)
+        : webgl.getParameter(webgl.RENDERER);
+      const loseExt = webgl.getExtension('WEBGL_lose_context');
+      if (loseExt) loseExt.loseContext();
+      if (typeof rawRenderer === 'string' && rawRenderer.trim()) {
+        return rawRenderer.trim().slice(0, 140);
+      }
+    } catch {
+      // Graceful fallback when WebGL is disabled or unavailable
+    }
+    return undefined;
+  };
+
+  const resolveClientOsHints = async (): Promise<RichClientDeviceHints | undefined> => {
     if (clientOsHintsRef.current !== undefined) {
       return clientOsHintsRef.current || undefined;
     }
+    const hints: RichClientDeviceHints = {};
     try {
+      if (typeof window !== 'undefined' && window.screen) {
+        if (Number.isFinite(window.screen.width) && window.screen.width > 0) {
+          hints.screenWidth = Math.round(window.screen.width);
+        }
+        if (Number.isFinite(window.screen.height) && window.screen.height > 0) {
+          hints.screenHeight = Math.round(window.screen.height);
+        }
+      }
+      if (typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)) {
+        hints.devicePixelRatio = Number(window.devicePixelRatio.toFixed(2));
+      }
+      const gpuRenderer = readBestEffortWebGlRenderer();
+      if (gpuRenderer) {
+        hints.gpuRenderer = gpuRenderer;
+      }
+
       const navWithUaData = navigator as Navigator & {
         userAgentData?: {
           platform?: string;
+          mobile?: boolean;
           getHighEntropyValues?: (
-            hints: string[]
-          ) => Promise<{ platform?: string; platformVersion?: string }>;
+            requested: string[]
+          ) => Promise<{
+            model?: string;
+            platform?: string;
+            platformVersion?: string;
+            architecture?: string;
+            bitness?: string;
+            mobile?: boolean;
+            fullVersionList?: Array<{ brand?: string; version?: string }>;
+          }>;
         };
       };
       if (typeof navWithUaData.userAgentData?.getHighEntropyValues === 'function') {
         const vals = await navWithUaData.userAgentData.getHighEntropyValues([
+          'model',
           'platform',
           'platformVersion',
+          'architecture',
+          'bitness',
+          'fullVersionList',
         ]);
-        const hints = {
-          platform: vals?.platform || navWithUaData.userAgentData.platform,
-          platformVersion: vals?.platformVersion,
-        };
-        clientOsHintsRef.current = hints;
-        return hints;
-      }
-      if (navWithUaData.userAgentData?.platform) {
-        const hints = { platform: navWithUaData.userAgentData.platform };
-        clientOsHintsRef.current = hints;
-        return hints;
+        if (vals?.model) hints.model = String(vals.model).slice(0, 64);
+        if (vals?.platform || navWithUaData.userAgentData.platform) {
+          hints.platform = String(vals?.platform || navWithUaData.userAgentData.platform).slice(
+            0,
+            40
+          );
+        }
+        if (vals?.platformVersion) {
+          hints.platformVersion = String(vals.platformVersion).slice(0, 32);
+        }
+        if (vals?.architecture) hints.architecture = String(vals.architecture).slice(0, 24);
+        if (vals?.bitness) hints.bitness = String(vals.bitness).slice(0, 16);
+        if (typeof vals?.mobile === 'boolean') {
+          hints.mobile = vals.mobile;
+        } else if (typeof navWithUaData.userAgentData.mobile === 'boolean') {
+          hints.mobile = navWithUaData.userAgentData.mobile;
+        }
+        if (Array.isArray(vals?.fullVersionList) && vals.fullVersionList.length > 0) {
+          const summary = vals.fullVersionList
+            .filter((b) => b?.brand && !/Not[_;]?A|Brand/i.test(b.brand))
+            .slice(0, 3)
+            .map((b) => `${b.brand} ${b.version || ''}`.trim())
+            .join(', ')
+            .slice(0, 120);
+          if (summary) hints.fullVersionList = summary;
+        }
+      } else if (navWithUaData.userAgentData?.platform) {
+        hints.platform = navWithUaData.userAgentData.platform.slice(0, 40);
+        if (typeof navWithUaData.userAgentData.mobile === 'boolean') {
+          hints.mobile = navWithUaData.userAgentData.mobile;
+        }
       }
     } catch {
       // Graceful fallback for browsers without Client Hints
     }
-    clientOsHintsRef.current = null;
-    return undefined;
+    const hasAnyHint = Object.keys(hints).length > 0;
+    clientOsHintsRef.current = hasAnyHint ? hints : null;
+    return hasAnyHint ? hints : undefined;
   };
 
   const trackPublicActivity = (
@@ -401,7 +485,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
       timezone = undefined;
     }
     const cleanDetail = typeof detail === 'string' ? detail.trim().slice(0, 120) : undefined;
-    void resolveClientOsHints().then((clientOsHints) =>
+    void resolveClientOsHints().then((clientHints) =>
       fetch(`/api/public-quotes/${encodeURIComponent(sid)}/track-activity`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -410,7 +494,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({
           eventType,
           ...(cleanDetail ? { detail: cleanDetail } : {}),
           ...(timezone ? { timezone } : {}),
-          ...(clientOsHints ? { clientOsHints } : {}),
+          ...(clientHints ? { clientHints, clientOsHints: clientHints } : {}),
         }),
       }).catch(() => {
         // Silent best-effort telemetry; never disturb client experience

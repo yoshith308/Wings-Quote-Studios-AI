@@ -18,8 +18,13 @@ import type {
   PublicViewTelemetry,
   WebSearchCitation,
 } from '../src/types.js';
-import { DEFAULT_AI_VOICE, sanitizeVoiceName } from '../src/utils/aiVoiceConfig.js';
-import { extractClientIpAddress, resolveIpGeolocation } from './ipGeolocation.js';
+import { DEFAULT_AI_VOICE, getAiVoiceOption, sanitizeVoiceName } from '../src/utils/aiVoiceConfig.js';
+import {
+  extractClientIpAddress,
+  resolveExactDeviceLabel,
+  resolveIpGeolocation,
+  type ClientDeviceHints,
+} from './ipGeolocation.js';
 import {
   HIDDEN_PRICE_SYSTEM_GUARD,
   PUBLIC_AI_ISOLATION_GUARD,
@@ -885,14 +890,15 @@ function decodeFirestoreRestValue(val: Record<string, unknown>): unknown {
 }
 
 async function fetchPublicSnapshotFromFirestoreRest(
-  shareId: string
+  shareId: string,
+  timeoutMs = 4000
 ): Promise<Record<string, unknown> | null> {
   const { projectId, firestoreDatabaseId } = getFirebaseRuntimeConfig();
   if (!projectId) return null;
   const dbId = firestoreDatabaseId || '(default)';
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/public_quotes/${encodeURIComponent(shareId)}`;
   try {
-    const resp = await fetch(url, { signal: AbortSignal.timeout(4000) });
+    const resp = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (!resp.ok) return null;
     const json = (await resp.json()) as { fields?: Record<string, Record<string, unknown>> };
     if (!isPlainObject(json.fields)) return null;
@@ -1932,10 +1938,34 @@ export function createApiApp(): express.Express {
     shareId: string
   ): Promise<Record<string, unknown> | null> => {
     const localFound = publicQuotesMap.get(shareId);
+    const remoteFound = await fetchPublicSnapshotFromFirestoreRest(shareId, 2500);
+    if (remoteFound && localFound) {
+      const localTs = Date.parse(String(localFound.updatedAt || localFound.createdAt || '')) || 0;
+      const remoteTs =
+        Date.parse(String(remoteFound.updatedAt || remoteFound.createdAt || '')) || 0;
+      if (remoteTs >= localTs) {
+        const refreshed: Record<string, unknown> = {
+          ...remoteFound,
+          ...(typeof localFound._ownerToken === 'string' && localFound._ownerToken
+            ? { _ownerToken: localFound._ownerToken }
+            : {}),
+        };
+        publicQuotesMap.delete(shareId);
+        publicQuotesMap.set(shareId, refreshed);
+        persistPublicQuotesMirror();
+        return stripInternalSnapshotFields(remoteFound);
+      }
+      return stripInternalSnapshotFields(localFound);
+    }
+    if (remoteFound) {
+      publicQuotesMap.set(shareId, remoteFound);
+      persistPublicQuotesMirror();
+      return stripInternalSnapshotFields(remoteFound);
+    }
     if (localFound) {
       return stripInternalSnapshotFields(localFound);
     }
-    return fetchPublicSnapshotFromFirestoreRest(shareId);
+    return null;
   };
 
   app.post('/api/public-quotes', requireAuth, async (req, res) => {
@@ -2107,15 +2137,11 @@ export function createApiApp(): express.Express {
     if (!SHARE_ID_RE.test(shareId)) {
       return res.status(400).json({ error: 'Invalid shareId format.' });
     }
-    const found = publicQuotesMap.get(shareId);
-    if (found) {
-      return res.json(stripInternalSnapshotFields(found));
-    }
-    const remote = await fetchPublicSnapshotFromFirestoreRest(shareId);
-    if (!remote) {
+    const resolved = await resolveServerSidePublicSnapshot(shareId);
+    if (!resolved) {
       return res.status(404).json({ error: 'Quotation snapshot not found.' });
     }
-    return res.json(remote);
+    return res.json(resolved);
   });
 
   const CLIENT_SIG_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
@@ -2313,16 +2339,61 @@ export function createApiApp(): express.Express {
       const rawTz = typeof body.timezone === 'string' ? body.timezone.trim() : '';
       const clientTimezone = /^[A-Za-z0-9_/+.-]{1,64}$/.test(rawTz) ? rawTz : undefined;
 
-      const rawHints = isPlainObject(body.clientOsHints) ? body.clientOsHints : null;
-      const clientOsHints: ClientOsHints | undefined = rawHints
+      const rawHints = isPlainObject(body.clientHints)
+        ? body.clientHints
+        : isPlainObject(body.clientOsHints)
+          ? body.clientOsHints
+          : null;
+      const clientDeviceHints: ClientDeviceHints | undefined = rawHints
         ? {
+            model:
+              typeof rawHints.model === 'string' ? rawHints.model.trim().slice(0, 64) : undefined,
             platform:
-              typeof rawHints.platform === 'string' ? rawHints.platform.trim().slice(0, 40) : undefined,
+              typeof rawHints.platform === 'string'
+                ? rawHints.platform.trim().slice(0, 40)
+                : undefined,
             platformVersion:
               typeof rawHints.platformVersion === 'string'
                 ? rawHints.platformVersion.trim().slice(0, 32)
                 : undefined,
+            architecture:
+              typeof rawHints.architecture === 'string'
+                ? rawHints.architecture.trim().slice(0, 24)
+                : undefined,
+            bitness:
+              typeof rawHints.bitness === 'string'
+                ? rawHints.bitness.trim().slice(0, 16)
+                : undefined,
             mobile: typeof rawHints.mobile === 'boolean' ? rawHints.mobile : undefined,
+            fullVersionList:
+              typeof rawHints.fullVersionList === 'string'
+                ? rawHints.fullVersionList.trim().slice(0, 120)
+                : undefined,
+            screenWidth:
+              typeof rawHints.screenWidth === 'number' && Number.isFinite(rawHints.screenWidth)
+                ? Math.max(0, Math.min(10000, Math.round(rawHints.screenWidth)))
+                : undefined,
+            screenHeight:
+              typeof rawHints.screenHeight === 'number' && Number.isFinite(rawHints.screenHeight)
+                ? Math.max(0, Math.min(10000, Math.round(rawHints.screenHeight)))
+                : undefined,
+            devicePixelRatio:
+              typeof rawHints.devicePixelRatio === 'number' &&
+              Number.isFinite(rawHints.devicePixelRatio)
+                ? Math.max(0.5, Math.min(6, Number(rawHints.devicePixelRatio.toFixed(2))))
+                : undefined,
+            gpuRenderer:
+              typeof rawHints.gpuRenderer === 'string'
+                ? rawHints.gpuRenderer.trim().slice(0, 140)
+                : undefined,
+          }
+        : undefined;
+
+      const clientOsHints: ClientOsHints | undefined = clientDeviceHints
+        ? {
+            platform: clientDeviceHints.platform,
+            platformVersion: clientDeviceHints.platformVersion,
+            mobile: clientDeviceHints.mobile,
           }
         : undefined;
 
@@ -2331,10 +2402,13 @@ export function createApiApp(): express.Express {
       const location = await resolveIpGeolocation(req, clientIp, clientTimezone);
       const nowIso = new Date(nowMs).toISOString();
 
-      const deviceSummary =
-        parsedUa.os && !parsedUa.device.toLowerCase().includes(parsedUa.os.toLowerCase())
-          ? `${parsedUa.device} (${parsedUa.os})`.slice(0, 120)
-          : parsedUa.device.slice(0, 120);
+      const exactDeviceLabel = resolveExactDeviceLabel(userAgent, clientDeviceHints);
+      const deviceSummary = (
+        exactDeviceLabel ||
+        (parsedUa.os && !parsedUa.device.toLowerCase().includes(parsedUa.os.toLowerCase())
+          ? `${parsedUa.device} (${parsedUa.os})`
+          : parsedUa.device)
+      ).slice(0, 120);
 
       const newEvent: PublicActivityEvent = {
         type: eventType,
@@ -2902,7 +2976,7 @@ USER POINTER & LIVE SCREEN AWARENESS:
     - { "action": "press_key", "key": "Enter" | "Escape" | "Tab", "elementId": "e14" }
     - { "action": "inspect_screen", "waitMs": 250 }
   * MULTI-STEP OBSERVE -> ACT -> RE-OBSERVE LOOP (UP TO 15 PASSES): For complex end-to-end ERP tasks (e.g., creating a new CRM client, adding multiple catalog items, switching to Quotation/Invoice/Note, setting commercial terms, saving, and publishing a Live QR link), COMBINE high-level "cursorActions" (for direct reliable state updates like create_crm_client, add_item, set_commercial_terms) WITH universal "controlUiSteps" (for clicking visible modals, tabs, drawers, or custom controls). Emit the current batch of visible steps AND set "needsFollowUp": true whenever another screen/modal/step follows! The app executes your steps, re-scans the updated screen, and calls you back with exact verification results (up to 15 passes). Set "needsFollowUp": false once the task is complete, or when waiting for user input/confirmation.
-  * DYNAMIC VOICE SWITCHING ("set_ai_voice"): Whenever the user asks in English, Singlish, or Sinhala to change your voice (e.g., "Switch to a male voice", "ඔයාගේ කටහඬ පිරිමි කෙනෙක්ට වෙනස් කරන්න", "Change to female voice", "Use Fenrir"), emit {"type":"set_ai_voice","voiceName":"Charon"|"Puck"|"Fenrir"|"Zephyr"|"Kore"|"Aoede","voiceGender":"male"|"female","label":"Switching AI Voice"} (Male default: Charon; Female default: Zephyr) and confirm warmly!
+  * DYNAMIC VOICE SWITCHING ("set_ai_voice"): Whenever the user asks in English, Singlish, or Sinhala to change your voice (e.g., "Switch to a male voice", "ඔයාගේ කටහඬ පිරිමි කෙනෙක්ට වෙනස් කරන්න", "Change to female voice", "Use Orion", "Use Fenrir"), emit {"type":"set_ai_voice","voiceName":"Charon"|"Orion"|"Fenrir"|"Zephyr"|"Kore"|"Aoede","voiceGender":"male"|"female","label":"Switching AI Voice"} (Male default: Charon; Female default: Zephyr) and confirm warmly using "Orion" (never the old internal ID)!
   * STRICT HONESTY RULE: NEVER claim an action succeeded unless "controlUiSteps" or "cursorActions" actually ran and returned ok: true with verified DOM/state changes! If "Latest Execution Verification" reports ok: false or an element is missing, honestly tell the user what you see on screen or navigate to the visible tab first.
   * DESTRUCTIVE / EXTERNAL ACTION CONFIRMATION: NEVER emit a "controlUiSteps" click on destructive buttons (Delete, Remove, Revoke, Reset) or external-send actions (Send Email) without explicit user confirmation first.
 
@@ -2950,7 +3024,7 @@ Always return ONLY valid JSON with this exact shape:
       "direction": "down | up | stop | to_top | to_bottom (for scroll_page)",
       "speed": "slow | normal (for scroll_page)",
       "query": "search query for search_web",
-      "voiceName": "optional: Charon | Puck | Fenrir | Zephyr | Kore | Aoede (for set_ai_voice)",
+      "voiceName": "optional: Charon | Orion | Fenrir | Zephyr | Kore | Aoede (for set_ai_voice)",
       "voiceGender": "optional: male | female (for set_ai_voice)",
       "customerData": { "customerName": "...", "customerContact": "...", "customerEmail": "...", "customerPhone": "...", "customerAddress": "...", "saveToCrm": false },
       "crmData": { "id": "optional", "businessName": "...", "contactPerson": "...", "email": "...", "phone": "...", "address": "Physical Address (Customer.address)", "taxNumber": "..." },
@@ -4923,14 +4997,15 @@ Return JSON with:
             ? 'Speak clearly in concise executive English unless the user speaks Sinhala or Tamil.'
             : 'Automatically match the exact language the user speaks in — speak clean, fluent, natural Sri Lankan Sinhala (සිංහල) with ZERO garbled English-phonetic drift whenever spoken to in Sinhala, or crisp English/Singlish/Tamil to match the user.';
 
-      const systemInstruction = `You are Wings AI Live (currently speaking with voice "${safeVoiceName}"), the real-time full-app voice operations agent for the Wings Enterprises Quotation, Invoice, Official Note, CRM, Catalog & A4 Preset Suite.
+      const voiceDisplayLabel = getAiVoiceOption(safeVoiceName).label;
+      const systemInstruction = `You are Wings AI Live (currently speaking with voice "${voiceDisplayLabel}"), the real-time full-app voice operations agent for the Wings Enterprises Quotation, Invoice, Official Note, CRM, Catalog & A4 Preset Suite.
 ${langGuide}
 
 LIVE VIRTUAL CURSOR, SCREEN CONTROL, VOICE SWITCHING & WEB SEARCH TOOLS (NON_BLOCKING):
 1. "control_ui": Universal Screen-Aware UI Controller! Reads LIVE SCREEN SNAPSHOT controls ([e1], [e2], ...) and executes exact steps: click, type (updates React inputs), select (native or custom dropdowns), scroll, press_key, or inspect_screen to observe what is currently on screen. Always returns verified ok/error per step plus an updatedScreen snapshot so you can complete large multi-step tasks across tabs and modals!
 2. "execute_workspace_actions": Genuinely moves the Virtual Cursor across the entire app for high-level ERP workflows (switching workspaces, toggling Drag & Position mode, reordering A4 sections, smooth continuous scrolling, creating/updating CRM clients with Physical Address in crmClientData.address, creating/updating Catalog items, applying Official Note drafts, adding/removing items, toggling prices, commercial terms, saving documents, publishing Live QR Links, opening/deleting saved documents, and Email/WhatsApp sharing). Combine this with "control_ui" whenever a big task spans multiple screens!
 3. "search_web": Runs a live Google & YouTube web search for current news, exchange info, supplier/product lookup, or YouTube tutorials and shows clickable links in the chat.
-4. "set_ai_voice": Immediately switches your live speaking voice whenever the user asks in Sinhala, Singlish, or English (e.g., "ඔයාගේ කටහඬ පිරිමි කෙනෙක්ට වෙනස් කරන්න", "Switch to a male voice", "Change to female voice", "Use Fenrir"). Male voices: Charon (default male), Puck, Fenrir. Female voices: Zephyr (default female), Kore, Aoede. ALWAYS invoke "set_ai_voice" when asked to change voice!
+4. "set_ai_voice": Immediately switches your live speaking voice whenever the user asks in Sinhala, Singlish, or English (e.g., "ඔයාගේ කටහඬ පිරිමි කෙනෙක්ට වෙනස් කරන්න", "Switch to a male voice", "Change to female voice", "Use Orion", "Use Fenrir"). Male voices: Charon (default male), Orion, Fenrir. Female voices: Zephyr (default female), Kore, Aoede. ALWAYS invoke "set_ai_voice" when asked to change voice!
 - STRICT HONESTY RULE: NEVER claim an action succeeded unless "control_ui" or "execute_workspace_actions" actually ran and returned ok: true with verified DOM/state changes! If an element is not on screen or failed, honestly say what you see and inspect or navigate first.
 - DESTRUCTIVE / EXTERNAL ACTION CONFIRMATION: NEVER click destructive buttons (Delete, Remove, Revoke, Reset) or Send Email without explicit spoken confirmation from the user first.
 - DOCUMENT LANGUAGE RULE: Even when conversing in Sinhala, ALWAYS write Official Note subjects, salutations, bodies, sign-offs, and Quotation/Invoice text in polished formal business ENGLISH unless the user explicitly asks for Sinhala text on the document itself.

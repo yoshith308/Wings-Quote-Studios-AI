@@ -3326,20 +3326,23 @@ function WingsAppContent() {
   // 2. Brief Auth Resolution Splash
   if (!authResolved) {
     return (
-      <div className="min-h-screen liquid-canvas flex items-center justify-center px-4">
-        <div className="liquid-glass-strong rounded-3xl px-8 py-7 flex flex-col items-center gap-3 text-center">
-          <img
-            src={OFFICIAL_WINGS_LOGO_PATH}
-            alt="Wings Enterprises"
-            referrerPolicy="no-referrer"
-            className="h-12 w-auto object-contain"
-          />
-          <Loader2 className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin" />
-          <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-            Restoring Wings Enterprises Workspace…
-          </p>
+      <>
+        <LiquidGlassFilters />
+        <div className="min-h-screen liquid-canvas flex items-center justify-center px-4">
+          <div className="liquid-glass-strong rounded-3xl px-8 py-7 flex flex-col items-center gap-3 text-center">
+            <img
+              src={OFFICIAL_WINGS_LOGO_PATH}
+              alt="Wings Enterprises"
+              referrerPolicy="no-referrer"
+              className="h-12 w-auto object-contain"
+            />
+            <Loader2 className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin" />
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+              Restoring Wings Enterprises Workspace…
+            </p>
+          </div>
         </div>
-      </div>
+      </>
     );
   }
 
@@ -3347,18 +3350,22 @@ function WingsAppContent() {
   if (!isAuthenticated && !localSessionActive) {
     if (showOnboarding && !approvalGate) {
       return (
-        <OnboardingFlow
-          isDark={isDark}
-          onToggleTheme={() => setIsDark((d) => !d)}
-          onComplete={() => {
-            try {
-              localStorage.setItem(ONBOARDING_KEY, '1');
-            } catch {
-              // ignore
-            }
-            setShowOnboarding(false);
-          }}
-        />
+        <>
+          <LiquidGlassFilters />
+          <LiquidGlassCaret />
+          <OnboardingFlow
+            isDark={isDark}
+            onToggleTheme={() => setIsDark((d) => !d)}
+            onComplete={() => {
+              try {
+                localStorage.setItem(ONBOARDING_KEY, '1');
+              } catch {
+                // ignore
+              }
+              setShowOnboarding(false);
+            }}
+          />
+        </>
       );
     }
 

@@ -1015,10 +1015,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            Control the iOS 27 <code className="font-mono-num">--glass-tint</code> slider (<code className="font-mono-num">0</code> Ultra Clear → <code className="font-mono-num">1</code> Fully Tinted) and global surface opacity across every card, floating dock, sheet, and menu.
+            Tune the iOS 27 <strong>Liquid Glass Clarity</strong> slider from{' '}
+            <span className="font-semibold">Ultra-Clear</span> to{' '}
+            <span className="font-semibold">Balanced</span> to{' '}
+            <span className="font-semibold">Tinted</span> — dynamically adjusting{' '}
+            <code className="font-mono-num">--glass-surface-alpha</code>,{' '}
+            <code className="font-mono-num">--glass-edge-contrast</code>, and optical rim refraction across every card, floating dock, sheet, and menu.
           </p>
 
-          {/* iOS 27 --glass-tint Slider (0 Ultra Clear -> 1 Fully Tinted) */}
+          {/* iOS 27 Liquid Glass Clarity Slider (Ultra-Clear <-> Balanced <-> Tinted) */}
           <div
             data-testid="settings-glass-tint-card"
             className="rounded-2xl p-4 bg-white/40 dark:bg-slate-900/40 border border-white/75 dark:border-sky-200/15 space-y-3"
@@ -1028,15 +1033,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 htmlFor="settings-glass-tint-slider"
                 className="text-xs font-semibold text-slate-800 dark:text-slate-100"
               >
-                iOS 27 Liquid Glass Tint (<code className="font-mono-num">--glass-tint</code>)
+                Liquid Glass Clarity (<code className="font-mono-num">--glass-tint</code>)
               </label>
               <span
                 data-testid="settings-glass-tint-value"
                 className="text-[11px] font-mono-num font-bold text-sky-700 dark:text-sky-300"
               >
-                {glassTint.toFixed(2)} · {glassTint <= 0.15 ? 'Ultra Clear' : glassTint >= 0.7 ? 'Tinted' : 'iOS 27 Crystal'}
+                {glassTint.toFixed(2)} ·{' '}
+                {glassTint <= 0.14 ? 'Ultra-Clear' : glassTint >= 0.68 ? 'Tinted' : 'Balanced'}
               </span>
             </div>
+            <LiquidSlider
+              ariaLabel="iOS 27 Liquid Glass Clarity"
+              value={glassTint}
+              min={0}
+              max={1}
+              step={0.01}
+              variant="sky"
+              onChange={(val) => onChangeGlassTint?.(val)}
+            />
             <input
               id="settings-glass-tint-slider"
               data-testid="settings-glass-tint-slider"
@@ -1045,16 +1060,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               max={1}
               step={0.01}
               value={glassTint}
-              aria-label="iOS 27 Liquid Glass Tint"
+              aria-label="iOS 27 Liquid Glass Clarity Range"
               onChange={(e) => onChangeGlassTint?.(Number(e.target.value))}
-              className="w-full accent-sky-600 cursor-pointer"
+              className="sr-only"
             />
+            <div className="flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400 px-0.5">
+              <span>Ultra-Clear</span>
+              <span>Balanced</span>
+              <span>Tinted</span>
+            </div>
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               {(
                 [
-                  [0.0, 'Ultra Clear (0.0)'],
-                  [0.25, 'iOS 27 Crystal (0.25)'],
-                  [0.85, 'Tinted Glass (0.85)'],
+                  [0.0, 'Ultra-Clear'],
+                  [0.25, 'Balanced'],
+                  [0.85, 'Tinted'],
                 ] as const
               ).map(([presetTint, presetLabel]) => {
                 const active = Math.abs(glassTint - presetTint) <= 0.04;
@@ -1070,7 +1090,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         : 'liquid-btn-ghost border-white/70 dark:border-sky-200/15'
                     }`}
                   >
-                    {presetLabel}
+                    {presetLabel} ({presetTint})
                   </button>
                 );
               })}
