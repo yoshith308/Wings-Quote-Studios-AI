@@ -6,6 +6,8 @@ import {
   clampGlassTint,
   computeGlassTintVariables,
   computeLiquidGlass2Variables,
+  evaluateIos27OpticalPixel,
+  evaluateSiriBellyLens,
   evaluateSquircleBevel,
   IOS27_MOTION,
   IOS27_RADII,
@@ -85,28 +87,63 @@ test('computeGlassTintVariables scales fill, blur (<=28px), and edge dark smooth
   assert.ok(IOS27_MOTION.spring.startsWith('linear('));
 });
 
-test('computeLiquidGlass2Variables enforces 7px glass blur, 5px dock blur, 100% refraction (0-150%), and 0px droplet blur', () => {
+test('computeLiquidGlass2Variables enforces crystal-clear 2px glass blur, 1px dock blur, 100% refraction, and ultra-transparent fills', () => {
   assert.equal(clampGlassBlurPx(-5), 0);
   assert.equal(clampGlassBlurPx(42), 18);
-  assert.equal(clampGlassBlurPx('bad'), 7);
+  assert.equal(clampGlassBlurPx('bad'), 2);
 
   assert.equal(clampGlassRefractionPct(-10), 0);
   assert.equal(clampGlassRefractionPct(250), 150);
   assert.equal(clampGlassRefractionPct('bad'), 100);
 
-  const lightVars = computeLiquidGlass2Variables({ blurPx: 7, refractionPct: 100, isDark: false });
-  assert.equal(lightVars['--ios27-glass-blur'], '7px');
-  assert.equal(lightVars['--ios27-dock-blur'], '5px');
-  assert.equal(lightVars['--glass-blur'], '7px');
-  assert.equal(lightVars['--glass-blur-dock'], '5px');
-  assert.equal(lightVars['--glass-blur-menu'], '7px');
+  const lightVars = computeLiquidGlass2Variables({ blurPx: 2, refractionPct: 100, isDark: false });
+  assert.equal(lightVars['--ios27-glass-blur'], '2px');
+  assert.equal(lightVars['--ios27-dock-blur'], '1px');
+  assert.equal(lightVars['--glass-blur'], '2px');
+  assert.equal(lightVars['--glass-blur-dock'], '1px');
+  assert.equal(lightVars['--glass-blur-menu'], '2px');
   assert.equal(lightVars['--glass-blur-droplet'], '0px');
   assert.equal(lightVars['--glass-refraction-pct'], '100%');
-  assert.equal(lightVars['--glass-fill'], 'rgba(255, 255, 255, 0.72)');
+  assert.equal(lightVars['--glass-saturate'], '195%');
+  assert.equal(lightVars['--glass-fill'], 'rgba(255, 255, 255, 0.24)');
+  assert.equal(lightVars['--glass-fill-dock'], 'rgba(255, 255, 255, 0.180)');
 
   const darkVars = computeLiquidGlass2Variables({ blurPx: 0, refractionPct: 150, isDark: true });
   assert.equal(darkVars['--ios27-glass-blur'], '0px');
   assert.equal(darkVars['--ios27-dock-blur'], '0px');
   assert.equal(darkVars['--glass-refraction-pct'], '150%');
-  assert.equal(darkVars['--glass-fill'], 'rgba(18, 22, 32, 0.66)');
+  assert.equal(darkVars['--glass-fill'], 'rgba(18, 22, 32, 0.3)');
+});
+
+test('evaluateIos27OpticalPixel computes physical Snell Law (n=1.50, slope=2.6) displacement and Blue-channel 3D specular rim light', () => {
+  const panelOpts = { width: 320, height: 224, radius: 28, bevelPx: 24, ior: 1.5, slope: 2.6, bodyMagnify: 0 };
+
+  // Center of an editable panel (bodyMagnify = 0) stays 100% neutral (128, 128) with zero rim light
+  const center = evaluateIos27OpticalPixel(0, 0, panelOpts);
+  assert.equal(center.r, 128);
+  assert.equal(center.g, 128);
+  assert.equal(center.b, 0);
+
+  // Near top-left bevel rim (inside r=28 corner arc) -> strong INWARD (+X/+Y) Snell displacement + bright Blue specular rim
+  const topLeftRim = evaluateIos27OpticalPixel(-150, -100, panelOpts);
+  assert.ok(topLeftRim.r > 180, `Expected strong inward +X bevel refraction, got ${topLeftRim.r}`);
+  assert.ok(topLeftRim.g > 180, `Expected strong inward +Y bevel refraction, got ${topLeftRim.g}`);
+  assert.ok(topLeftRim.b > 150, `Expected bright Blue-channel 3D top-left specular rim, got ${topLeftRim.b}`);
+
+  // Droplet lens with bodyMagnify=0.26 exhibits gentle inward convex lens magnification
+  const dropletOpts = { width: 240, height: 112, radius: 56, bevelPx: 28, ior: 1.5, slope: 2.6, bodyMagnify: 0.26 };
+  const innerRight = evaluateIos27OpticalPixel(68, 0, dropletOpts);
+  assert.ok(innerRight.r < 121, `Expected gentle inward convex body magnification on droplet, got ${innerRight.r}`);
+});
+
+test('evaluateSiriBellyLens keeps upper hemisphere neutral and bends lower hemisphere inward with Blue-channel bottom crescent', () => {
+  const upper = evaluateSiriBellyLens(0, -0.5);
+  assert.equal(upper.r, 128);
+  assert.equal(upper.g, 128);
+  assert.equal(upper.b, 0);
+
+  const lowerBottomRim = evaluateSiriBellyLens(0, 0.92);
+  assert.equal(lowerBottomRim.r, 128);
+  assert.ok(lowerBottomRim.g < 45, `Expected strong inward lower spherical Snell refraction, got ${lowerBottomRim.g}`);
+  assert.ok(lowerBottomRim.b > 140, `Expected bright Blue-channel lower specular crescent, got ${lowerBottomRim.b}`);
 });

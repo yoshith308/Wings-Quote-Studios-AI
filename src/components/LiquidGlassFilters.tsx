@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   clampGlassRefractionPct,
   DEFAULT_GLASS_REFRACTION_PCT,
+  getCachedButtonPillMap,
+  getCachedDockGlassMap,
   getCachedLensDropletMap,
   getCachedPanelEdgeMap,
   getCachedSiriBellyMap,
@@ -12,14 +14,14 @@ import {
 
 /**
  * Detects whether the active browser engine supports SVG filter references
- * inside CSS `backdrop-filter: url(#ios27-lens-droplet)` (Chromium supports it;
+ * inside CSS `backdrop-filter: url(#ios27-dock-glass)` (Chromium supports it;
  * Safari & Firefox fall back gracefully via `.no-refraction` on <html>).
  */
 function detectBackdropUrlRefractionSupport(): boolean {
   if (typeof window === 'undefined' || typeof CSS === 'undefined' || !CSS.supports) {
     return false;
   }
-  const cssOk = CSS.supports('backdrop-filter', 'url(#ios27-lens-droplet) saturate(155%)');
+  const cssOk = CSS.supports('backdrop-filter', 'url(#ios27-dock-glass) saturate(195%)');
   if (!cssOk) return false;
   const ua = navigator.userAgent || '';
   const isChromium =
@@ -45,18 +47,148 @@ interface LiquidGlassFiltersProps {
   refractionPct?: number;
 }
 
+interface OpticalFilterSpec {
+  id: string;
+  mapHref: string;
+  blurStdDev: number;
+  scaleR: number;
+  scaleG: number;
+  scaleB: number;
+  rimStrength: number;
+}
+
 /**
- * Shared root Apple iOS 27 Liquid Glass 2.0 SVG optical filter definitions.
- * - Every <filter> explicitly specifies `colorInterpolationFilters="sRGB"` so
- *   neutral rgb(128,128,128) center pixels map to exact zero-offset.
- * - Uses alpha-preserving `feComposite operator="arithmetic" k1="0" k2="1" k3="1" k4="0"`
- *   instead of `feBlend mode="screen"` so light backgrounds NEVER wash out into pale fog.
- * - Dynamically scales `<feDisplacementMap scale>` in real time via the Optical Refraction slider (0%–150%).
+ * Renders the exact Apple iOS 27 Clear Liquid Glass 2.0 4-stage SVG optical pipeline:
+ * 1. Optional ultra-light frost (`0` for droplet/siri-belly, `0.5` for dock/button, `1.0` for panel)
+ * 2. Edge alpha pin (`255`) so Chromium never fades blurred box borders into milky white
+ * 3. Alpha-preserving 3-pass RGB chromatic dispersion displacement (`feComposite arithmetic`)
+ * 4. 3D specular rim reflection light extracted from the Blue channel of the Snell map
+ */
+function renderIos27OpticalFilter(spec: OpticalFilterSpec): React.ReactElement {
+  const { id, mapHref, blurStdDev, scaleR, scaleG, scaleB, rimStrength } = spec;
+  const hasBlur = blurStdDev > 0;
+  const dispInput = hasBlur ? 'opaque' : 'SourceGraphic';
+
+  return (
+    <filter
+      key={id}
+      id={id}
+      x="0%"
+      y="0%"
+      width="100%"
+      height="100%"
+      filterUnits="objectBoundingBox"
+      colorInterpolationFilters="sRGB"
+    >
+      <feImage href={mapHref} result="map" preserveAspectRatio="none" />
+      {hasBlur && (
+        <>
+          {/* 1. Ultra-light frost (0.5 for dock/button, 1.0 for panel) */}
+          <feGaussianBlur in="SourceGraphic" stdDeviation={blurStdDev} result="blurred" />
+          {/* 2. Pin edge alpha to 1.0 so Chromium never fades blurred box borders to ugly white */}
+          <feColorMatrix
+            in="blurred"
+            type="matrix"
+            values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 255 0"
+            result="opaque"
+          />
+        </>
+      )}
+      {/* 3. Three-pass RGB chromatic dispersion displacement */}
+      <feDisplacementMap
+        in={dispInput}
+        in2="map"
+        scale={scaleR}
+        xChannelSelector="R"
+        yChannelSelector="G"
+        result="dispR"
+      />
+      <feDisplacementMap
+        in={dispInput}
+        in2="map"
+        scale={scaleG}
+        xChannelSelector="R"
+        yChannelSelector="G"
+        result="dispG"
+      />
+      <feDisplacementMap
+        in={dispInput}
+        in2="map"
+        scale={scaleB}
+        xChannelSelector="R"
+        yChannelSelector="G"
+        result="dispB"
+      />
+      <feColorMatrix
+        in="dispR"
+        type="matrix"
+        values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"
+        result="r"
+      />
+      <feColorMatrix
+        in="dispG"
+        type="matrix"
+        values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0"
+        result="g"
+      />
+      <feColorMatrix
+        in="dispB"
+        type="matrix"
+        values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0"
+        result="b"
+      />
+      <feComposite
+        in="r"
+        in2="g"
+        operator="arithmetic"
+        k1="0"
+        k2="1"
+        k3="1"
+        k4="0"
+        result="rg"
+      />
+      <feComposite
+        in="rg"
+        in2="b"
+        operator="arithmetic"
+        k1="0"
+        k2="1"
+        k3="1"
+        k4="0"
+        result="rgb"
+      />
+      <feComposite in="rgb" in2="dispG" operator="in" result="refracted" />
+      {/* 4. Extract 3D specular rim reflection light from Blue channel of map & blend cleanly */}
+      <feColorMatrix
+        in="map"
+        type="matrix"
+        values="0 0 1 0 0  0 0 1 0 0  0 0 1 0 0  0 0 0.42 0 0"
+        result="rimGlow"
+      />
+      <feComposite
+        in="refracted"
+        in2="rimGlow"
+        operator="arithmetic"
+        k1="0"
+        k2="1"
+        k3={rimStrength}
+        k4="0"
+      />
+    </filter>
+  );
+}
+
+/**
+ * Shared root Apple iOS 27 Clear Liquid Glass 2.0 SVG Optical Engine.
+ * Powered by physical Snell's Law (n=1.50) + Optical Rim Folding (slope=2.6) +
+ * Blue-Channel 3D Specular Rim Lighting + Alpha-Pinned 3-Pass RGB Chromatic Dispersion.
  *
- * Dedicated iOS 27 Liquid Glass 2.0 Filters:
- * 1. `#ios27-lens-droplet`: 0px blur, steep 28% radial SDF bevel (R=34, G=36, B=38 base).
- * 2. `#ios27-siri-belly`: 0px blur, spherical lower-hemisphere convex lens (scale=42 base).
- * 3. `#ios27-panel-glass` (+ `#ios27-panel-edge` alias): subtle perimeter glass refraction (scale=14 base), 100% neutral center.
+ * Dedicated iOS 27 Optical Filters:
+ * 1. `#ios27-lens-droplet`: 0px blur, deep Snell bevel + body magnify (R=46, G=50, B=56 base)
+ * 2. `#ios27-dock-glass`:   0.5 stdDev frost + alpha-pin (R=32, G=35, B=39 base)
+ * 3. `#ios27-button-pill`:  0.5 stdDev frost + alpha-pin (R=24, G=27, B=31 base)
+ * 4. `#ios27-panel-glass`:  1.0 stdDev frost + alpha-pin, 0 body distortion (R=20, G=22, B=25 base)
+ * 5. `#ios27-siri-belly`:   0px blur, spherical lower-hemisphere Snell dome (R=48, G=52, B=58 base)
  */
 export const LiquidGlassFilters: React.FC<LiquidGlassFiltersProps> = ({
   refractionPct: refractionPctProp,
@@ -89,20 +221,21 @@ export const LiquidGlassFilters: React.FC<LiquidGlassFiltersProps> = ({
     };
   }, []);
 
-  const [mapUri, setMapUri] = useState<string>(() =>
-    getCachedSquircleDisplacementMap(256, 96, 0.22)
-  );
-  const [cardMapUri, setCardMapUri] = useState<string>(() =>
-    getCachedSquircleDisplacementMap(320, 224, 0.18)
-  );
   const [dropletMapUri, setDropletMapUri] = useState<string>(() =>
-    getCachedLensDropletMap(192, 96, 0.28)
+    getCachedLensDropletMap(240, 112, 0.28)
+  );
+  const [dockMapUri, setDockMapUri] = useState<string>(() => getCachedDockGlassMap(512, 84));
+  const [buttonPillMapUri, setButtonPillMapUri] = useState<string>(() =>
+    getCachedButtonPillMap(220, 64)
+  );
+  const [panelMapUri, setPanelMapUri] = useState<string>(() =>
+    getCachedPanelEdgeMap(320, 224, 0.14)
   );
   const [siriBellyMapUri, setSiriBellyMapUri] = useState<string>(() =>
-    getCachedSiriBellyMap(128, 96)
+    getCachedSiriBellyMap(160, 120)
   );
-  const [panelEdgeMapUri, setPanelEdgeMapUri] = useState<string>(() =>
-    getCachedPanelEdgeMap(256, 192, 0.18)
+  const [cardMapUri, setCardMapUri] = useState<string>(() =>
+    getCachedSquircleDisplacementMap(320, 224, 0.16)
   );
 
   useEffect(() => {
@@ -111,23 +244,30 @@ export const LiquidGlassFilters: React.FC<LiquidGlassFiltersProps> = ({
     root.classList.toggle('no-refraction', !supported);
 
     const updateMaps = () => {
-      const vw = Math.max(320, window.innerWidth || 1280);
-      const pillW = Math.min(384, Math.max(192, Math.round(vw * 0.25)));
-      const nextPillMap = getCachedSquircleDisplacementMap(pillW, 64, 0.24);
-      const nextCardMap = getCachedSquircleDisplacementMap(320, 224, 0.18);
-      const nextDropletMap = getCachedLensDropletMap(192, 96, 0.28);
-      const nextBellyMap = getCachedSiriBellyMap(128, 96);
-      const nextPanelMap = getCachedPanelEdgeMap(256, 192, 0.18);
+      const nextDropletMap = getCachedLensDropletMap(240, 112, 0.28);
+      const nextDockMap = getCachedDockGlassMap(512, 84);
+      const nextButtonMap = getCachedButtonPillMap(220, 64);
+      const nextPanelMap = getCachedPanelEdgeMap(320, 224, 0.14);
+      const nextBellyMap = getCachedSiriBellyMap(160, 120);
+      const nextCardMap = getCachedSquircleDisplacementMap(320, 224, 0.16);
 
-      setMapUri(nextPillMap);
-      setCardMapUri(nextCardMap);
       setDropletMapUri(nextDropletMap);
+      setDockMapUri(nextDockMap);
+      setButtonPillMapUri(nextButtonMap);
+      setPanelMapUri(nextPanelMap);
       setSiriBellyMapUri(nextBellyMap);
-      setPanelEdgeMapUri(nextPanelMap);
+      setCardMapUri(nextCardMap);
 
       const ready =
         supported &&
-        Boolean(nextPillMap && nextCardMap && nextDropletMap && nextBellyMap && nextPanelMap);
+        Boolean(
+          nextDropletMap &&
+            nextDockMap &&
+            nextButtonMap &&
+            nextPanelMap &&
+            nextBellyMap &&
+            nextCardMap
+        );
       root.classList.toggle('lg-refract-ready', ready);
       root.classList.toggle('ios27-refract-ready', ready);
     };
@@ -152,18 +292,29 @@ export const LiquidGlassFilters: React.FC<LiquidGlassFiltersProps> = ({
   const factor = liveRefractionPct / 100;
   const scaled = (base: number) => Math.max(0, Math.round(base * factor));
 
-  // Exact iOS 27 base scales at 100% refraction (multiplied dynamically across 0..1.5x)
-  const dropletR = scaled(34);
-  const dropletG = scaled(36);
-  const dropletB = scaled(38);
-  const siriBellyScale = scaled(42);
-  const panelGlassScale = scaled(14);
-  const refractR = scaled(18);
-  const refractG = scaled(20);
-  const refractB = scaled(22);
-  const pressR = scaled(32);
-  const pressG = scaled(35);
-  const pressB = scaled(38);
+  const dropletR = scaled(46);
+  const dropletG = scaled(50);
+  const dropletB = scaled(56);
+
+  const dockR = scaled(32);
+  const dockG = scaled(35);
+  const dockB = scaled(39);
+
+  const btnR = scaled(24);
+  const btnG = scaled(27);
+  const btnB = scaled(31);
+
+  const panelR = scaled(20);
+  const panelG = scaled(22);
+  const panelB = scaled(25);
+
+  const bellyR = scaled(48);
+  const bellyG = scaled(52);
+  const bellyB = scaled(58);
+
+  const pressR = scaled(40);
+  const pressG = scaled(44);
+  const pressB = scaled(49);
 
   return (
     <svg
@@ -175,287 +326,112 @@ export const LiquidGlassFilters: React.FC<LiquidGlassFiltersProps> = ({
       style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }}
     >
       <defs>
-        {/* 1. iOS 27 Liquid Glass 2.0 Crystal-Clear Droplet Lens — 0px blur, strong edge refraction */}
-        <filter
-          id="ios27-lens-droplet"
-          x="0%"
-          y="0%"
-          width="100%"
-          height="100%"
-          colorInterpolationFilters="sRGB"
-        >
-          <feImage href={dropletMapUri || mapUri} result="dropletMap" preserveAspectRatio="none" />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="dropletMap"
-            scale={dropletG}
-            xChannelSelector="R"
-            yChannelSelector="G"
-            result="dispG"
-          />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="dropletMap"
-            scale={dropletB}
-            xChannelSelector="R"
-            yChannelSelector="G"
-            result="dispB"
-          />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="dropletMap"
-            scale={dropletR}
-            xChannelSelector="R"
-            yChannelSelector="G"
-            result="dispR"
-          />
-          <feColorMatrix
-            in="dispR"
-            type="matrix"
-            values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"
-            result="r"
-          />
-          <feColorMatrix
-            in="dispG"
-            type="matrix"
-            values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0"
-            result="g"
-          />
-          <feColorMatrix
-            in="dispB"
-            type="matrix"
-            values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0"
-            result="b"
-          />
-          <feComposite
-            in="r"
-            in2="g"
-            operator="arithmetic"
-            k1="0"
-            k2="1"
-            k3="1"
-            k4="0"
-            result="rg"
-          />
-          <feComposite
-            in="rg"
-            in2="b"
-            operator="arithmetic"
-            k1="0"
-            k2="1"
-            k3="1"
-            k4="0"
-            result="rgb"
-          />
-          <feComposite in="rgb" in2="dispG" operator="in" />
-        </filter>
+        {/* 1. #ios27-lens-droplet — 0px blur, oversized Dock Drag Lens & Toggle/Slider droplets */}
+        {renderIos27OpticalFilter({
+          id: 'ios27-lens-droplet',
+          mapHref: dropletMapUri,
+          blurStdDev: 0,
+          scaleR: dropletR,
+          scaleG: dropletG,
+          scaleB: dropletB,
+          rimStrength: 0.54,
+        })}
 
-        {/* 2. iOS 27 Siri Orb Spherical Lower-Hemisphere Clear Convex Belly — 0px blur, scale 42 base */}
-        <filter
-          id="ios27-siri-belly"
-          x="0%"
-          y="0%"
-          width="100%"
-          height="100%"
-          colorInterpolationFilters="sRGB"
-        >
-          <feImage href={siriBellyMapUri || dropletMapUri} result="bellyMap" preserveAspectRatio="none" />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="bellyMap"
-            scale={siriBellyScale}
-            xChannelSelector="R"
-            yChannelSelector="G"
-          />
-        </filter>
+        {/* 2. #ios27-dock-glass — 0.5 stdDev frost + alpha-pin, Floating Dock & Top Header */}
+        {renderIos27OpticalFilter({
+          id: 'ios27-dock-glass',
+          mapHref: dockMapUri,
+          blurStdDev: 0.5,
+          scaleR: dockR,
+          scaleG: dockG,
+          scaleB: dockB,
+          rimStrength: 0.48,
+        })}
 
-        {/* 3. iOS 27 Uniform Perimeter Panel Glass Refraction — scale=14 base, 100% neutral center */}
-        <filter
-          id="ios27-panel-glass"
-          x="0%"
-          y="0%"
-          width="100%"
-          height="100%"
-          colorInterpolationFilters="sRGB"
-        >
-          <feImage href={panelEdgeMapUri || cardMapUri} result="panelMap" preserveAspectRatio="none" />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="panelMap"
-            scale={panelGlassScale}
-            xChannelSelector="R"
-            yChannelSelector="G"
-          />
-        </filter>
+        {/* 3. #ios27-button-pill — 0.5 stdDev frost + alpha-pin, Buttons, Triggers & Pills */}
+        {renderIos27OpticalFilter({
+          id: 'ios27-button-pill',
+          mapHref: buttonPillMapUri,
+          blurStdDev: 0.5,
+          scaleR: btnR,
+          scaleG: btnG,
+          scaleB: btnB,
+          rimStrength: 0.46,
+        })}
+
+        {/* 4. #ios27-panel-glass — 1.0 stdDev frost + alpha-pin, Panels, Cards, Modals & Menus */}
+        {renderIos27OpticalFilter({
+          id: 'ios27-panel-glass',
+          mapHref: panelMapUri,
+          blurStdDev: 1.0,
+          scaleR: panelR,
+          scaleG: panelG,
+          scaleB: panelB,
+          rimStrength: 0.4,
+        })}
 
         {/* Compatible alias for #ios27-panel-glass */}
-        <filter
-          id="ios27-panel-edge"
-          x="0%"
-          y="0%"
-          width="100%"
-          height="100%"
-          colorInterpolationFilters="sRGB"
-        >
-          <feImage href={panelEdgeMapUri || cardMapUri} result="panelMap" preserveAspectRatio="none" />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="panelMap"
-            scale={panelGlassScale}
-            xChannelSelector="R"
-            yChannelSelector="G"
-          />
-        </filter>
+        {renderIos27OpticalFilter({
+          id: 'ios27-panel-edge',
+          mapHref: panelMapUri,
+          blurStdDev: 1.0,
+          scaleR: panelR,
+          scaleG: panelG,
+          scaleB: panelB,
+          rimStrength: 0.4,
+        })}
 
-        {/* Squircle Bevel Refraction + Alpha-Preserving RGB Dispersion */}
-        <filter
-          id="lg-refract"
-          x="0%"
-          y="0%"
-          width="100%"
-          height="100%"
-          colorInterpolationFilters="sRGB"
-        >
-          <feImage href={cardMapUri || mapUri} result="map" preserveAspectRatio="none" />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="map"
-            scale={refractG}
-            xChannelSelector="R"
-            yChannelSelector="G"
-            result="dispG"
-          />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="map"
-            scale={refractB}
-            xChannelSelector="R"
-            yChannelSelector="G"
-            result="dispB"
-          />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="map"
-            scale={refractR}
-            xChannelSelector="R"
-            yChannelSelector="G"
-            result="dispR"
-          />
-          <feColorMatrix
-            in="dispR"
-            type="matrix"
-            values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"
-            result="r"
-          />
-          <feColorMatrix
-            in="dispG"
-            type="matrix"
-            values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0"
-            result="g"
-          />
-          <feColorMatrix
-            in="dispB"
-            type="matrix"
-            values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0"
-            result="b"
-          />
-          <feComposite
-            in="r"
-            in2="g"
-            operator="arithmetic"
-            k1="0"
-            k2="1"
-            k3="1"
-            k4="0"
-            result="rg"
-          />
-          <feComposite
-            in="rg"
-            in2="b"
-            operator="arithmetic"
-            k1="0"
-            k2="1"
-            k3="1"
-            k4="0"
-            result="rgb"
-          />
-          <feComposite in="rgb" in2="dispG" operator="in" />
-        </filter>
+        {/* 5. #ios27-siri-belly — 0px blur, spherical lower-hemisphere convex Siri Orb lens */}
+        {renderIos27OpticalFilter({
+          id: 'ios27-siri-belly',
+          mapHref: siriBellyMapUri || dropletMapUri,
+          blurStdDev: 0,
+          scaleR: bellyR,
+          scaleG: bellyG,
+          scaleB: bellyB,
+          rimStrength: 0.52,
+        })}
 
-        {/* Press-Boosted Refraction (Pointer Down) */}
-        <filter
-          id="lg-refract-press"
-          x="0%"
-          y="0%"
-          width="100%"
-          height="100%"
-          colorInterpolationFilters="sRGB"
-        >
-          <feImage href={dropletMapUri || mapUri} result="map" preserveAspectRatio="none" />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="map"
-            scale={pressG}
-            xChannelSelector="R"
-            yChannelSelector="G"
-            result="dispG"
-          />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="map"
-            scale={pressB}
-            xChannelSelector="R"
-            yChannelSelector="G"
-            result="dispB"
-          />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="map"
-            scale={pressR}
-            xChannelSelector="R"
-            yChannelSelector="G"
-            result="dispR"
-          />
-          <feColorMatrix
-            in="dispR"
-            type="matrix"
-            values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"
-            result="r"
-          />
-          <feColorMatrix
-            in="dispG"
-            type="matrix"
-            values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0"
-            result="g"
-          />
-          <feColorMatrix
-            in="dispB"
-            type="matrix"
-            values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0"
-            result="b"
-          />
-          <feComposite
-            in="r"
-            in2="g"
-            operator="arithmetic"
-            k1="0"
-            k2="1"
-            k3="1"
-            k4="0"
-            result="rg"
-          />
-          <feComposite
-            in="rg"
-            in2="b"
-            operator="arithmetic"
-            k1="0"
-            k2="1"
-            k3="1"
-            k4="0"
-            result="rgb"
-          />
-          <feComposite in="rgb" in2="dispG" operator="in" />
-        </filter>
+        {/* Compatible legacy aliases upgraded to exact Snell's Law + Alpha-Pin pipeline */}
+        {renderIos27OpticalFilter({
+          id: 'lg-refract',
+          mapHref: cardMapUri || panelMapUri,
+          blurStdDev: 0.5,
+          scaleR: panelR,
+          scaleG: panelG,
+          scaleB: panelB,
+          rimStrength: 0.42,
+        })}
+
+        {renderIos27OpticalFilter({
+          id: 'lg-refract-press',
+          mapHref: dropletMapUri,
+          blurStdDev: 0,
+          scaleR: pressR,
+          scaleG: pressG,
+          scaleB: pressB,
+          rimStrength: 0.52,
+        })}
+
+        {renderIos27OpticalFilter({
+          id: 'liquid-lens-magnify',
+          mapHref: dropletMapUri,
+          blurStdDev: 0,
+          scaleR: dropletR,
+          scaleG: dropletG,
+          scaleB: dropletB,
+          rimStrength: 0.5,
+        })}
+
+        {renderIos27OpticalFilter({
+          id: 'liquid-glass-refract',
+          mapHref: buttonPillMapUri,
+          blurStdDev: 0.5,
+          scaleR: btnR,
+          scaleG: btnG,
+          scaleB: btnB,
+          rimStrength: 0.46,
+        })}
 
         {/* Liquid Merging Gooey Filter — Applied ONLY to Shape Layers, NEVER Text */}
         <filter id="lg-goo" colorInterpolationFilters="sRGB">
@@ -467,45 +443,6 @@ export const LiquidGlassFilters: React.FC<LiquidGlassFiltersProps> = ({
             result="goo"
           />
           <feComposite in="SourceGraphic" in2="goo" operator="atop" />
-        </filter>
-
-        {/* Capsule/Dock Refraction Filter (compatible alias) */}
-        <filter
-          id="liquid-lens-magnify"
-          x="0%"
-          y="0%"
-          width="100%"
-          height="100%"
-          colorInterpolationFilters="sRGB"
-        >
-          <feImage href={dropletMapUri || mapUri} result="lensMap" preserveAspectRatio="none" />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="lensMap"
-            scale={dropletG}
-            xChannelSelector="R"
-            yChannelSelector="G"
-            result="refracted"
-          />
-          <feColorMatrix in="refracted" type="saturate" values="1.16" />
-        </filter>
-
-        <filter
-          id="liquid-glass-refract"
-          x="0%"
-          y="0%"
-          width="100%"
-          height="100%"
-          colorInterpolationFilters="sRGB"
-        >
-          <feImage href={panelEdgeMapUri || mapUri} result="btnLens" preserveAspectRatio="none" />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="btnLens"
-            scale={panelGlassScale}
-            xChannelSelector="R"
-            yChannelSelector="G"
-          />
         </filter>
       </defs>
     </svg>

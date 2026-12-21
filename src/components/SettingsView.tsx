@@ -231,7 +231,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onChangeGlassOpacity,
   glassTint = 0.25,
   onChangeGlassTint,
-  glassBlurPx = 7,
+  glassBlurPx = 2,
   onChangeGlassBlurPx,
   glassRefractionPct = 100,
   onChangeGlassRefractionPct,
@@ -1015,7 +1015,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onClick={() => {
                 onChangeGlassMode('clear');
                 onChangeGlassTint?.(0.25);
-                onChangeGlassBlurPx?.(7);
+                onChangeGlassBlurPx?.(2);
                 onChangeGlassRefractionPct?.(100);
               }}
               className="liquid-btn-ghost lg-pressable px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
@@ -1083,7 +1083,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
               <div className="flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400 px-0.5">
                 <span>0px Crystal Clear</span>
-                <span>7px Default</span>
+                <span>2px Default</span>
                 <span>18px Frosted</span>
               </div>
             </div>
@@ -1145,9 +1145,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="flex flex-wrap items-center gap-2 pt-1">
               {(
                 [
-                  { label: 'Crystal Clear (0px / 135%)', blur: 0, refract: 135, tint: 0.0 },
-                  { label: 'iOS 27 Default (7px / 100%)', blur: 7, refract: 100, tint: 0.25 },
-                  { label: 'Soft Studio (14px / 70%)', blur: 14, refract: 70, tint: 0.7 },
+                  { label: 'Ultra Clear (0px / 135%)', blur: 0, refract: 135, tint: 0.0 },
+                  { label: 'iOS 27 Default (2px / 100%)', blur: 2, refract: 100, tint: 0.25 },
+                  { label: 'Soft Frost (10px / 70%)', blur: 10, refract: 70, tint: 0.7 },
                 ] as const
               ).map((preset) => {
                 const active =
