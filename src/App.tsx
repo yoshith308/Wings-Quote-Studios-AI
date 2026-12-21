@@ -61,8 +61,15 @@ import {
   reformatDocumentNumberWithPattern,
 } from './utils/documentSettings';
 import {
+  clampGlassBlurPx,
+  clampGlassRefractionPct,
   clampGlassTint,
-  computeGlassTintVariables,
+  computeLiquidGlass2Variables,
+  DEFAULT_GLASS_BLUR_PX,
+  DEFAULT_GLASS_REFRACTION_PCT,
+  GLASS_BLUR_STORAGE_KEY,
+  GLASS_REFRACTION_EVENT,
+  GLASS_REFRACTION_STORAGE_KEY,
   loadLongTermWorkspaceConfig,
   saveLongTermWorkspaceConfig,
 } from './utils/liquidGlassTokens';
@@ -495,20 +502,83 @@ function WingsAppContent() {
     }
   }, [glassMode]);
 
-  // Single authoritative iOS 27 Liquid Glass optics synchronization (zero conflicting overwrites)
+  const [glassBlurPx, setGlassBlurPx] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(GLASS_BLUR_STORAGE_KEY);
+      if (saved !== null && saved !== '') {
+        return clampGlassBlurPx(Number(saved));
+      }
+      return DEFAULT_GLASS_BLUR_PX;
+    } catch {
+      return DEFAULT_GLASS_BLUR_PX;
+    }
+  });
+
+  const [glassRefractionPct, setGlassRefractionPct] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(GLASS_REFRACTION_STORAGE_KEY);
+      if (saved !== null && saved !== '') {
+        return clampGlassRefractionPct(Number(saved));
+      }
+      return DEFAULT_GLASS_REFRACTION_PCT;
+    } catch {
+      return DEFAULT_GLASS_REFRACTION_PCT;
+    }
+  });
+
+  const handleSetGlassBlurPx = (nextBlur: number) => {
+    const clamped = clampGlassBlurPx(nextBlur);
+    setGlassBlurPx(clamped);
+    try {
+      localStorage.setItem(GLASS_BLUR_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSetGlassRefractionPct = (nextRefraction: number) => {
+    const clamped = clampGlassRefractionPct(nextRefraction);
+    setGlassRefractionPct(clamped);
+    try {
+      localStorage.setItem(GLASS_REFRACTION_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(GLASS_REFRACTION_EVENT, { detail: { refractionPct: clamped } })
+      );
+    }
+  };
+
+  // Single authoritative iOS 27 Liquid Glass 2.0 optics synchronization (Blur + Refraction + Tint)
   useEffect(() => {
-    const clamped = clampGlassTint(glassTint);
+    const clampedTint = clampGlassTint(glassTint);
+    const clampedBlur = clampGlassBlurPx(glassBlurPx);
+    const clampedRefraction = clampGlassRefractionPct(glassRefractionPct);
     const rootStyle = document.documentElement.style;
-    const vars = computeGlassTintVariables(clamped, isDark);
+    const vars = computeLiquidGlass2Variables({
+      blurPx: clampedBlur,
+      refractionPct: clampedRefraction,
+      isDark,
+      tint: clampedTint,
+    });
     (Object.entries(vars) as Array<[string, string]>).forEach(([key, value]) => {
       rootStyle.setProperty(key, value);
     });
     try {
-      localStorage.setItem(GLASS_TINT_KEY, clamped.toFixed(2));
+      localStorage.setItem(GLASS_TINT_KEY, clampedTint.toFixed(2));
+      localStorage.setItem(GLASS_BLUR_STORAGE_KEY, String(clampedBlur));
+      localStorage.setItem(GLASS_REFRACTION_STORAGE_KEY, String(clampedRefraction));
     } catch {
       // ignore
     }
-  }, [glassTint, isDark]);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(GLASS_REFRACTION_EVENT, { detail: { refractionPct: clampedRefraction } })
+      );
+    }
+  }, [glassTint, glassBlurPx, glassRefractionPct, isDark]);
 
   // Global iOS 27 pointer specular glow (--px/--py) & instant <100ms touch press illumination
   useEffect(() => {
@@ -3714,6 +3784,10 @@ function WingsAppContent() {
             onChangeGlassOpacity={handleSetGlassOpacity}
             glassTint={glassTint}
             onChangeGlassTint={handleSetGlassTint}
+            glassBlurPx={glassBlurPx}
+            onChangeGlassBlurPx={handleSetGlassBlurPx}
+            glassRefractionPct={glassRefractionPct}
+            onChangeGlassRefractionPct={handleSetGlassRefractionPct}
             densityMode={densityMode}
             onChangeDensityMode={setDensityMode}
             pendingOfflineCount={pendingOfflineCount}
@@ -3752,7 +3826,7 @@ function WingsAppContent() {
   // 4. Main Authenticated / Clean Local Workspace
   return (
     <div className="min-h-screen liquid-canvas text-slate-900 dark:text-slate-100 pb-28">
-      <LiquidGlassFilters />
+      <LiquidGlassFilters refractionPct={glassRefractionPct} />
       <LiquidGlassCaret />
       {!isPrintPreview && (
         <TopHeader

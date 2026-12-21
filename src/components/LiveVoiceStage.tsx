@@ -1491,15 +1491,15 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
             onMouseLeave={handleIslandMouseLeave}
             className="fixed top-2.5 left-1/2 -translate-x-1/2 z-[90] flex flex-col items-center pointer-events-auto"
           >
-            {/* Pure Two-Zone Optical iOS 27 Siri Orb (76x58px — ZERO outer white pill, ZERO text clutter) */}
+            {/* Pure Three-Zone Optical iOS 27 Siri Orb (114x86px — ZERO outer white pill, ZERO text clutter) */}
             <motion.button
               type="button"
               data-testid="ios27-siri-orb-trigger"
               aria-label={`Wings AI Live Voice (${phaseText}) — Tap or hover for controls`}
               aria-expanded={islandExpanded || islandPinned}
-              whileHover={{ scale: 1.06 }}
-              whileTap={{ scaleX: 1.12, scaleY: 0.9 }}
-              transition={{ type: 'spring', stiffness: 420, damping: 20, mass: 0.72 }}
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scaleX: 1.1, scaleY: 0.92 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 22, mass: 0.72 }}
               onClick={() => {
                 setIslandPinned((prev) => {
                   const next = !prev;
@@ -1527,7 +1527,7 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                   initial="hidden"
                   animate="visible"
                   exit="exit"
-                  className="ios27-panel-refract mt-2 w-[min(92vw,408px)] rounded-[24px] p-3 border border-white/85 dark:border-white/22 bg-white/76 dark:bg-slate-900/80 shadow-[0_20px_50px_-12px_rgba(15,23,42,0.24),inset_0_1.5px_1px_rgba(255,255,255,0.95),inset_0_-1px_1px_rgba(255,255,255,0.38),0_0_0_0.75px_rgba(15,23,42,0.14)] dark:shadow-[0_22px_56px_-10px_rgba(0,0,0,0.74),inset_0_1.5px_1px_rgba(255,255,255,0.34),0_0_0_0.75px_rgba(255,255,255,0.22)] space-y-2.5 origin-top"
+                  className="ios27-panel-refract mt-2.5 w-[min(92vw,408px)] rounded-[24px] p-3 border border-slate-900/16 dark:border-white/24 bg-white/84 dark:bg-slate-900/84 shadow-[0_20px_50px_-12px_rgba(15,23,42,0.24),inset_0_1.5px_1px_rgba(255,255,255,0.96),inset_0_-1.5px_1.5px_rgba(255,255,255,0.42)] dark:shadow-[0_22px_56px_-10px_rgba(0,0,0,0.74),inset_0_1.5px_1px_rgba(255,255,255,0.4),inset_0_-1.5px_1.5px_rgba(255,255,255,0.16)] space-y-2.5 origin-top"
                 >
                   {/* Live Status / Caption / Multi-Step Progress Line */}
                   <div className="rounded-2xl px-3 py-2 bg-white/55 dark:bg-slate-950/45 border border-slate-900/10 dark:border-white/12 space-y-1">

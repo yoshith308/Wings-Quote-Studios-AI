@@ -46,6 +46,12 @@ export interface AdaptiveNoiseGateState {
   noiseFloor: number;
   hangoverFrames: number;
   gateGain: number;
+  consecutiveBargeInFrames: number;
+}
+
+export interface AdaptiveNoiseGateOptions {
+  /** True while the AI model is actively speaking (plus 250ms acoustic echo tail). */
+  isModelSpeaking?: boolean;
 }
 
 export function createAdaptiveNoiseGateState(): AdaptiveNoiseGateState {
@@ -53,19 +59,23 @@ export function createAdaptiveNoiseGateState(): AdaptiveNoiseGateState {
     noiseFloor: 0.008,
     hangoverFrames: 0,
     gateGain: 0.15,
+    consecutiveBargeInFrames: 0,
   };
 }
 
 /**
- * Adaptive RMS noise gate for foreground speech clarity:
+ * Adaptive RMS noise gate for foreground speech clarity & speaking-time echo ducking:
  * - Tracks rolling ambient noise floor during quiet frames.
  * - Opens smoothly whenever foreground speech exceeds `max(0.012, noiseFloor * 2.2)`.
  * - Holds open for 3 trailing frames (~750ms at 4096/16kHz) so soft syllable endings never clip.
- * - Attenuates distant background rumble/chatter to 12% instead of hard-muting so VAD stays natural.
+ * - While the model is speaking (`isModelSpeaking: true`), requires `rms > 0.065` (and 2 consecutive
+ *   loud frames) for true human barge-in, attenuating low-level speaker bleed by 0.08x so speaker
+ *   echo NEVER triggers false self-interruptions.
  */
 export function applyAdaptiveNoiseGate(
   samples: Float32Array,
-  state: AdaptiveNoiseGateState
+  state: AdaptiveNoiseGateState,
+  options: AdaptiveNoiseGateOptions = {}
 ): { gated: Float32Array; rms: number; speechActive: boolean } {
   if (!samples.length) {
     return { gated: samples, rms: 0, speechActive: false };
@@ -76,26 +86,49 @@ export function applyAdaptiveNoiseGate(
     sumSq += s * s;
   }
   const rms = Math.sqrt(sumSq / samples.length);
-  const threshold = Math.max(0.012, state.noiseFloor * 2.2);
+  const baseThreshold = Math.max(0.012, state.noiseFloor * 2.2);
+  const isModelSpeaking = Boolean(options.isModelSpeaking);
 
   let speechActive = false;
-  if (rms >= threshold) {
-    speechActive = true;
-    state.hangoverFrames = 3;
-    // Slowly adapt floor upward only slightly in noisy rooms
-    state.noiseFloor = Math.min(0.035, state.noiseFloor * 0.995 + rms * 0.005);
-  } else {
-    // Track ambient room floor downward/steadily during silence
-    state.noiseFloor = Math.max(0.004, Math.min(0.03, state.noiseFloor * 0.92 + rms * 0.08));
-    if (state.hangoverFrames > 0) {
-      state.hangoverFrames -= 1;
-      speechActive = true;
+  let targetGain = 0.12;
+  let blendRate = 0.35;
+
+  if (isModelSpeaking) {
+    const bargeInThreshold = Math.max(0.065, baseThreshold * 2.4);
+    if (rms > bargeInThreshold) {
+      state.consecutiveBargeInFrames += 1;
+      if (state.consecutiveBargeInFrames >= 2) {
+        speechActive = true;
+        state.hangoverFrames = 3;
+      }
+    } else {
+      state.consecutiveBargeInFrames = 0;
+      state.hangoverFrames = 0;
     }
+
+    targetGain = speechActive ? 1 : 0.08;
+    blendRate = speechActive ? 0.85 : 0.85;
+  } else {
+    state.consecutiveBargeInFrames = 0;
+    if (rms >= baseThreshold) {
+      speechActive = true;
+      state.hangoverFrames = 3;
+      // Slowly adapt floor upward only slightly in noisy rooms
+      state.noiseFloor = Math.min(0.035, state.noiseFloor * 0.995 + rms * 0.005);
+    } else {
+      // Track ambient room floor downward/steadily during silence
+      state.noiseFloor = Math.max(0.004, Math.min(0.03, state.noiseFloor * 0.92 + rms * 0.08));
+      if (state.hangoverFrames > 0) {
+        state.hangoverFrames -= 1;
+        speechActive = true;
+      }
+    }
+    targetGain = speechActive ? 1 : 0.12;
+    blendRate = speechActive ? 0.65 : 0.35;
   }
 
-  const targetGain = speechActive ? 1 : 0.12;
   const startGain = state.gateGain;
-  state.gateGain = startGain + (targetGain - startGain) * (speechActive ? 0.65 : 0.35);
+  state.gateGain = startGain + (targetGain - startGain) * blendRate;
 
   const gated = new Float32Array(samples.length);
   const g = state.gateGain;
@@ -104,6 +137,91 @@ export function applyAdaptiveNoiseGate(
   }
 
   return { gated, rms, speechActive };
+}
+
+/**
+ * Applies a short 2ms linear micro-ramp (48 samples at 24 kHz) at the start and end
+ * of each scheduled PCM chunk to eliminate boundary clicks and pops.
+ */
+export function applyPcmEdgeRamp(samples: Float32Array, rampSamples: number = 48): Float32Array {
+  if (!samples.length) return samples;
+  const out = new Float32Array(samples);
+  const ramp = Math.min(Math.max(1, rampSamples), Math.floor(out.length / 4));
+  if (ramp <= 1) return out;
+  for (let i = 0; i < ramp; i += 1) {
+    const gain = i / ramp;
+    out[i] *= gain;
+    out[out.length - 1 - i] *= gain;
+  }
+  return out;
+}
+
+/**
+ * Computes gapless WebAudio playback start timestamp for incoming 24 kHz PCM chunks:
+ * - Applies an 80ms jitter pre-buffer (`now + 0.08`) whenever a new burst begins
+ *   or the queue has drained (`nextStartTime <= now + 0.005`).
+ * - Schedules consecutive chunks gaplessly at `Math.max(now + 0.015, nextStartTime)`.
+ */
+export function computePcmChunkStartTime(now: number, nextStartTime: number): number {
+  if (nextStartTime <= now + 0.005) {
+    return now + 0.08;
+  }
+  return Math.max(now + 0.015, nextStartTime);
+}
+
+export type LiveClientPhase = 'listening' | 'speaking' | 'on_hold';
+
+/**
+ * Deduplicated phase & 350ms speaking->listening tail controller:
+ * - Prevents duplicate `'speaking'` emissions on every PCM chunk.
+ * - Debounces `'speaking' -> 'listening'` by 350ms so micro-gaps between chunks
+ *   never flicker UI state or drop playback continuity.
+ * - Cancels cleanly whenever a new chunk arrives, on `interruptPlayback()`, or on `close()`.
+ */
+export class SpeakingTailDebouncer {
+  private currentPhase: LiveClientPhase | null = null;
+  private speakingTailTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly tailMs: number;
+  private readonly onPhaseChange?: (phase: LiveClientPhase) => void;
+
+  constructor(onPhaseChange?: (phase: LiveClientPhase) => void, tailMs: number = 350) {
+    this.onPhaseChange = onPhaseChange;
+    this.tailMs = tailMs;
+  }
+
+  public getPhase(): LiveClientPhase | null {
+    return this.currentPhase;
+  }
+
+  public hasPendingTail(): boolean {
+    return this.speakingTailTimer !== null;
+  }
+
+  public emitPhase(phase: LiveClientPhase): void {
+    if (this.currentPhase === phase) return;
+    this.currentPhase = phase;
+    this.onPhaseChange?.(phase);
+  }
+
+  public onChunkScheduled(): void {
+    this.cancelTail();
+    this.emitPhase('speaking');
+  }
+
+  public scheduleListeningTail(onSettle: () => void): void {
+    this.cancelTail();
+    this.speakingTailTimer = setTimeout(() => {
+      this.speakingTailTimer = null;
+      onSettle();
+    }, this.tailMs);
+  }
+
+  public cancelTail(): void {
+    if (this.speakingTailTimer !== null) {
+      clearTimeout(this.speakingTailTimer);
+      this.speakingTailTimer = null;
+    }
+  }
 }
 
 export interface GeminiLiveCallbacks {
@@ -257,6 +375,8 @@ export class GeminiLiveVoiceSession {
   private outputAnalyser: AnalyserNode | null = null;
   private activeSources = new Set<AudioBufferSourceNode>();
   private nextStartTime = 0;
+  private lastPlaybackEndedAtMs = 0;
+  private readonly phaseController: SpeakingTailDebouncer;
 
   private inputRms = 0;
   private outputRms = 0;
@@ -271,6 +391,10 @@ export class GeminiLiveVoiceSession {
   constructor(token: LiveTokenPayload, callbacks: GeminiLiveCallbacks = {}) {
     this.token = token;
     this.callbacks = callbacks;
+    this.phaseController = new SpeakingTailDebouncer(
+      (phase) => this.callbacks.onPhaseChange?.(phase),
+      350
+    );
   }
 
   public async connect(): Promise<void> {
@@ -376,7 +500,7 @@ export class GeminiLiveVoiceSession {
             resolve();
           }
           this.callbacks.onOpen?.();
-          this.callbacks.onPhaseChange?.(this.onHold ? 'on_hold' : 'listening');
+          this.phaseController.emitPhase(this.onHold ? 'on_hold' : 'listening');
           return;
         }
 
@@ -444,7 +568,14 @@ export class GeminiLiveVoiceSession {
     processor.onaudioprocess = (ev) => {
       if (this.closed) return;
       const channelData = ev.inputBuffer.getChannelData(0);
-      const { gated, rms, speechActive } = applyAdaptiveNoiseGate(channelData, this.noiseGateState);
+      const isModelSpeaking =
+        this.activeSources.size > 0 ||
+        (this.lastPlaybackEndedAtMs > 0 && Date.now() - this.lastPlaybackEndedAtMs < 250);
+      const { gated, rms, speechActive } = applyAdaptiveNoiseGate(
+        channelData,
+        this.noiseGateState,
+        { isModelSpeaking }
+      );
 
       this.inputRms = this.onHold ? 0 : Math.min(1, (speechActive ? rms : rms * 0.25) * 4.2);
 
@@ -515,7 +646,7 @@ export class GeminiLiveVoiceSession {
       this.interruptPlayback();
       this.callbacks.onInterrupted?.();
       if (!this.onHold) {
-        this.callbacks.onPhaseChange?.('listening');
+        this.phaseController.emitPhase('listening');
       }
     }
 
@@ -545,8 +676,8 @@ export class GeminiLiveVoiceSession {
     // 5. Turn completion -> persist spoken turn pair into chat history
     if (msg.turnComplete) {
       this.flushPendingTurn();
-      if (this.activeSources.size === 0 && !this.onHold) {
-        this.callbacks.onPhaseChange?.('listening');
+      if (this.activeSources.size === 0 && !this.phaseController.hasPendingTail() && !this.onHold) {
+        this.phaseController.emitPhase('listening');
       }
     }
   }
@@ -598,7 +729,8 @@ export class GeminiLiveVoiceSession {
 
     const int16 = base64ToInt16Array(base64Pcm);
     if (int16.length === 0) return;
-    const float32 = int16ToFloat32(int16);
+
+    const float32 = applyPcmEdgeRamp(int16ToFloat32(int16), 48);
 
     const buffer = ctx.createBuffer(1, float32.length, 24000);
     buffer.copyToChannel(new Float32Array(float32), 0);
@@ -608,17 +740,25 @@ export class GeminiLiveVoiceSession {
     source.connect(analyser);
 
     const now = ctx.currentTime;
-    const startAt = Math.max(now + 0.01, this.nextStartTime);
+    // 80ms jitter pre-buffer cushion on new bursts; gapless stitch on subsequent chunks
+    const startAt = computePcmChunkStartTime(now, this.nextStartTime);
     this.nextStartTime = startAt + buffer.duration;
 
     this.activeSources.add(source);
-    this.callbacks.onPhaseChange?.('speaking');
+    // Cancels any pending 350ms speaking->listening tail & deduplicates 'speaking' emissions
+    this.phaseController.onChunkScheduled();
 
     source.onended = () => {
       this.activeSources.delete(source);
       if (this.activeSources.size === 0 && !this.closed && !this.onHold) {
-        this.nextStartTime = 0;
-        this.callbacks.onPhaseChange?.('listening');
+        this.lastPlaybackEndedAtMs = Date.now();
+        // 350ms debounced speaking -> listening tail eliminates rapid phase flicker
+        this.phaseController.scheduleListeningTail(() => {
+          if (this.activeSources.size === 0 && !this.closed && !this.onHold) {
+            this.nextStartTime = 0;
+            this.phaseController.emitPhase('listening');
+          }
+        });
       }
     };
 
@@ -633,6 +773,7 @@ export class GeminiLiveVoiceSession {
    * Immediately halts all active & queued model playback (instant barge-in).
    */
   public interruptPlayback(): void {
+    this.phaseController.cancelTail();
     for (const src of this.activeSources) {
       try {
         src.onended = null;
@@ -652,9 +793,9 @@ export class GeminiLiveVoiceSession {
     if (paused) {
       this.interruptPlayback();
       this.inputRms = 0;
-      this.callbacks.onPhaseChange?.('on_hold');
+      this.phaseController.emitPhase('on_hold');
     } else {
-      this.callbacks.onPhaseChange?.('listening');
+      this.phaseController.emitPhase('listening');
     }
   }
 

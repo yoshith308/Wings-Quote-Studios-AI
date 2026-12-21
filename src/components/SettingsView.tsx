@@ -126,6 +126,10 @@ interface SettingsViewProps {
   onChangeGlassOpacity: (opacity: number) => void;
   glassTint?: number;
   onChangeGlassTint?: (tint: number) => void;
+  glassBlurPx?: number;
+  onChangeGlassBlurPx?: (blurPx: number) => void;
+  glassRefractionPct?: number;
+  onChangeGlassRefractionPct?: (refractionPct: number) => void;
   densityMode: DensityMode;
   onChangeDensityMode: (mode: DensityMode) => void;
   pendingOfflineCount: number;
@@ -227,6 +231,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onChangeGlassOpacity,
   glassTint = 0.25,
   onChangeGlassTint,
+  glassBlurPx = 7,
+  onChangeGlassBlurPx,
+  glassRefractionPct = 100,
+  onChangeGlassRefractionPct,
   densityMode,
   onChangeDensityMode,
   pendingOfflineCount,
@@ -1007,6 +1015,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onClick={() => {
                 onChangeGlassMode('clear');
                 onChangeGlassTint?.(0.25);
+                onChangeGlassBlurPx?.(7);
+                onChangeGlassRefractionPct?.(100);
               }}
               className="liquid-btn-ghost lg-pressable px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
             >
@@ -1015,82 +1025,150 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            Tune the iOS 27 <strong>Liquid Glass Clarity</strong> slider from{' '}
-            <span className="font-semibold">Ultra-Clear</span> to{' '}
-            <span className="font-semibold">Balanced</span> to{' '}
-            <span className="font-semibold">Tinted</span> — dynamically adjusting{' '}
-            <code className="font-mono-num">--glass-surface-alpha</code>,{' '}
-            <code className="font-mono-num">--glass-edge-contrast</code>, and optical rim refraction across every card, floating dock, sheet, and menu.
+            Tune iOS 27 <strong>Liquid Glass 2.0</strong> optics in real time with independent{' '}
+            <span className="font-semibold">Glass Blur Amount</span> (0px crystal clear → 18px soft frost) and{' '}
+            <span className="font-semibold">Optical Refraction Amount</span> (0% → 150% edge lens bending), updating{' '}
+            <code className="font-mono-num">--ios27-glass-blur</code> and SVG{' '}
+            <code className="font-mono-num">feDisplacementMap</code> lenses live across every card, floating dock, Siri orb, and dropdown menu.
           </p>
 
-          {/* iOS 27 Liquid Glass Clarity Slider (Ultra-Clear <-> Balanced <-> Tinted) */}
+          {/* iOS 27 Liquid Glass 2.0 Dual Sliders: Glass Blur Amount + Optical Refraction Amount */}
           <div
             data-testid="settings-glass-tint-card"
-            className="rounded-2xl p-4 bg-white/40 dark:bg-slate-900/40 border border-white/75 dark:border-sky-200/15 space-y-3"
+            className="rounded-2xl p-4 bg-white/55 dark:bg-slate-900/55 border border-slate-900/12 dark:border-white/15 space-y-4"
           >
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="settings-glass-tint-slider"
-                className="text-xs font-semibold text-slate-800 dark:text-slate-100"
-              >
-                Liquid Glass Clarity (<code className="font-mono-num">--glass-tint</code>)
-              </label>
-              <span
-                data-testid="settings-glass-tint-value"
-                className="text-[11px] font-mono-num font-bold text-sky-700 dark:text-sky-300"
-              >
-                {glassTint.toFixed(2)} ·{' '}
-                {glassTint <= 0.14 ? 'Ultra-Clear' : glassTint >= 0.68 ? 'Tinted' : 'Balanced'}
-              </span>
+            {/* 1. Glass Blur Amount (0px -> 18px, default 7px) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="settings-glass-blur-slider"
+                  className="text-xs font-semibold text-slate-800 dark:text-slate-100"
+                >
+                  Glass Blur Amount (<code className="font-mono-num">--ios27-glass-blur</code>)
+                </label>
+                <span
+                  data-testid="settings-glass-blur-value"
+                  className="text-[11px] font-mono-num font-bold text-sky-700 dark:text-sky-300"
+                >
+                  {glassBlurPx}px ·{' '}
+                  {glassBlurPx <= 2
+                    ? 'Crystal Clear'
+                    : glassBlurPx <= 8
+                      ? 'iOS 27 Crisp'
+                      : glassBlurPx <= 13
+                        ? 'Soft Frost'
+                        : 'Deep Frost'}
+                </span>
+              </div>
+              <LiquidSlider
+                ariaLabel="Glass Blur Amount"
+                value={glassBlurPx}
+                min={0}
+                max={18}
+                step={1}
+                variant="sky"
+                onChange={(val) => onChangeGlassBlurPx?.(val)}
+              />
+              <input
+                id="settings-glass-blur-slider"
+                data-testid="settings-glass-blur-slider"
+                type="range"
+                min={0}
+                max={18}
+                step={1}
+                value={glassBlurPx}
+                aria-label="Glass Blur Amount Range"
+                onChange={(e) => onChangeGlassBlurPx?.(Number(e.target.value))}
+                className="sr-only"
+              />
+              <div className="flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400 px-0.5">
+                <span>0px Crystal Clear</span>
+                <span>7px Default</span>
+                <span>18px Frosted</span>
+              </div>
             </div>
-            <LiquidSlider
-              ariaLabel="iOS 27 Liquid Glass Clarity"
-              value={glassTint}
-              min={0}
-              max={1}
-              step={0.01}
-              variant="sky"
-              onChange={(val) => onChangeGlassTint?.(val)}
-            />
-            <input
-              id="settings-glass-tint-slider"
-              data-testid="settings-glass-tint-slider"
-              type="range"
-              min={0}
-              max={1}
-              step={0.01}
-              value={glassTint}
-              aria-label="iOS 27 Liquid Glass Clarity Range"
-              onChange={(e) => onChangeGlassTint?.(Number(e.target.value))}
-              className="sr-only"
-            />
-            <div className="flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400 px-0.5">
-              <span>Ultra-Clear</span>
-              <span>Balanced</span>
-              <span>Tinted</span>
+
+            <div className="h-px bg-slate-900/10 dark:bg-white/10" />
+
+            {/* 2. Optical Refraction Amount (0% -> 150%, default 100%) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="settings-glass-refraction-slider"
+                  className="text-xs font-semibold text-slate-800 dark:text-slate-100"
+                >
+                  Optical Refraction Amount (<code className="font-mono-num">feDisplacementMap</code>)
+                </label>
+                <span
+                  data-testid="settings-glass-refraction-value"
+                  className="text-[11px] font-mono-num font-bold text-sky-700 dark:text-sky-300"
+                >
+                  {glassRefractionPct}% ·{' '}
+                  {glassRefractionPct === 0
+                    ? 'Flat Glass'
+                    : glassRefractionPct <= 60
+                      ? 'Subtle Bevel'
+                      : glassRefractionPct <= 110
+                        ? 'iOS 27 Optics'
+                        : 'Deep Prism'}
+                </span>
+              </div>
+              <LiquidSlider
+                ariaLabel="Optical Refraction Amount"
+                value={glassRefractionPct}
+                min={0}
+                max={150}
+                step={1}
+                variant="spectrum"
+                onChange={(val) => onChangeGlassRefractionPct?.(val)}
+              />
+              <input
+                id="settings-glass-refraction-slider"
+                data-testid="settings-glass-refraction-slider"
+                type="range"
+                min={0}
+                max={150}
+                step={1}
+                value={glassRefractionPct}
+                aria-label="Optical Refraction Amount Range"
+                onChange={(e) => onChangeGlassRefractionPct?.(Number(e.target.value))}
+                className="sr-only"
+              />
+              <div className="flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400 px-0.5">
+                <span>0% Flat</span>
+                <span>100% Default</span>
+                <span>150% Max Lens</span>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+
+            {/* Quick Liquid Glass 2.0 Presets */}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               {(
                 [
-                  [0.0, 'Ultra-Clear'],
-                  [0.25, 'Balanced'],
-                  [0.85, 'Tinted'],
+                  { label: 'Crystal Clear (0px / 135%)', blur: 0, refract: 135, tint: 0.0 },
+                  { label: 'iOS 27 Default (7px / 100%)', blur: 7, refract: 100, tint: 0.25 },
+                  { label: 'Soft Studio (14px / 70%)', blur: 14, refract: 70, tint: 0.7 },
                 ] as const
-              ).map(([presetTint, presetLabel]) => {
-                const active = Math.abs(glassTint - presetTint) <= 0.04;
+              ).map((preset) => {
+                const active =
+                  glassBlurPx === preset.blur && Math.abs(glassRefractionPct - preset.refract) <= 3;
                 return (
                   <button
-                    key={presetLabel}
+                    key={preset.label}
                     type="button"
-                    data-testid={`settings-glass-tint-preset-${presetTint}`}
-                    onClick={() => onChangeGlassTint?.(presetTint)}
+                    data-testid={`settings-glass-preset-${preset.blur}-${preset.refract}`}
+                    onClick={() => {
+                      onChangeGlassBlurPx?.(preset.blur);
+                      onChangeGlassRefractionPct?.(preset.refract);
+                      onChangeGlassTint?.(preset.tint);
+                    }}
                     className={`lg-pressable px-3 py-1.5 rounded-full text-[11px] font-semibold cursor-pointer transition-all border ${
                       active
                         ? 'liquid-seg-active text-slate-900 dark:text-white border-white/80'
-                        : 'liquid-btn-ghost border-white/70 dark:border-sky-200/15'
+                        : 'liquid-btn-ghost border-slate-900/12 dark:border-white/18'
                     }`}
                   >
-                    {presetLabel} ({presetTint})
+                    {preset.label}
                   </button>
                 );
               })}
@@ -2189,21 +2267,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <label className="block text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                         Unit
                       </label>
-                      <select
-                        aria-label="Custom retention unit"
-                        data-testid="audit-custom-unit-select"
+                      <LiquidSelect
+                        ariaLabel="Custom retention unit"
+                        testId="audit-custom-unit-select"
                         value={customUnitDraft}
-                        onChange={(e) => {
-                          const nextUnit = e.target.value as CustomDurationUnit;
+                        size="sm"
+                        minMenuWidth={152}
+                        onChange={(nextVal) => {
+                          const nextUnit = nextVal as CustomDurationUnit;
                           setCustomUnitDraft(nextUnit);
                           setRetentionDaysDraft(convertDurationToDays(customValueDraft, nextUnit));
                         }}
-                        className="liquid-input w-full px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
-                      >
-                        <option value="days">Days</option>
-                        <option value="weeks">Weeks</option>
-                        <option value="months">Months (30d)</option>
-                      </select>
+                        options={[
+                          { value: 'days', label: 'Days' },
+                          { value: 'weeks', label: 'Weeks' },
+                          { value: 'months', label: 'Months (30d)' },
+                        ]}
+                        className="w-full"
+                      />
                     </div>
                     <div className="text-xs font-mono-num text-sky-800 dark:text-sky-200 pb-1.5">
                       ={' '}

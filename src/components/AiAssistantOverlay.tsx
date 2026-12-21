@@ -2415,7 +2415,7 @@ export const AiAssistantOverlay: React.FC<AiAssistantOverlayProps> = ({
                       animate="visible"
                       exit="exit"
                       data-testid="ai-model-selector-menu"
-                      className="liquid-glass-strong absolute left-0 top-full mt-1.5 w-72 max-h-60 overflow-y-auto rounded-2xl bg-white/94 dark:bg-slate-900/94 backdrop-blur-xl border border-slate-900/12 dark:border-sky-200/20 shadow-xl p-1.5 z-30 space-y-0.5 origin-top-left"
+                      className="liquid-dropdown-menu ios27-panel-refract absolute left-0 top-full mt-1.5 w-72 max-h-60 overflow-y-auto rounded-[22px] p-1.5 z-30 space-y-0.5 origin-top-left"
                     >
                       {availableModels.map((opt) => {
                         const selected = opt.id === selectedModelId;

@@ -33,6 +33,7 @@ import {
   LIQUID_BACKDROP_VARIANTS,
   LIQUID_MODAL_VARIANTS,
 } from '../utils/liquidModalMotion';
+import { LiquidSelect } from './LiquidSelect';
 
 interface VoiceMemoModalProps {
   isOpen: boolean;
@@ -541,24 +542,26 @@ export const VoiceMemoModal: React.FC<VoiceMemoModalProps> = ({
                 {target.type === 'line_item' ? 'Line Item' : 'Customer Request'}
               </span>
             </div>
-            <select
-              aria-label="Select voice memo annotation target"
-              data-testid="voice-memo-target-select"
+            <LiquidSelect
+              ariaLabel="Select voice memo annotation target"
+              testId="voice-memo-target-select"
               value={targetSelectValue}
-              onChange={(e) => handleChangeTarget(e.target.value)}
+              onChange={(nextVal) => handleChangeTarget(nextVal)}
               disabled={isRecording || transcribing}
-              className="liquid-input w-full px-3.5 py-2 rounded-full text-xs font-medium"
-            >
-              <option value="customer_request">
-                Customer Request — {customerName.trim() || 'General Client Instructions'}
-              </option>
-              {lineItems.map((li, idx) => (
-                <option key={li.id} value={`item:${li.id}`}>
-                  Item #{idx + 1}: {li.name || 'Unnamed Item'}
-                  {li.sku ? ` (${li.sku})` : ''}
-                </option>
-              ))}
-            </select>
+              size="sm"
+              minMenuWidth={280}
+              options={[
+                {
+                  value: 'customer_request',
+                  label: `Customer Request — ${customerName.trim() || 'General Client Instructions'}`,
+                },
+                ...lineItems.map((li, idx) => ({
+                  value: `item:${li.id}`,
+                  label: `Item #${idx + 1}: ${li.name || 'Unnamed Item'}${li.sku ? ` (${li.sku})` : ''}`,
+                })),
+              ]}
+              className="w-full"
+            />
           </div>
 
           {/* Recording Stage & Waveform */}

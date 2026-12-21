@@ -143,10 +143,113 @@ export function computeGlassTintVariables(
   };
 }
 
+export const GLASS_BLUR_STORAGE_KEY = 'wings_glass_blur_px';
+export const GLASS_REFRACTION_STORAGE_KEY = 'wings_glass_refraction_pct';
+export const GLASS_REFRACTION_EVENT = 'wings-liquid-glass-refraction';
+export const DEFAULT_GLASS_BLUR_PX = 7;
+export const DEFAULT_GLASS_REFRACTION_PCT = 100;
+
+export function clampGlassBlurPx(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_GLASS_BLUR_PX;
+  return Math.round(Math.min(18, Math.max(0, n)));
+}
+
+export function clampGlassRefractionPct(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_GLASS_REFRACTION_PCT;
+  return Math.round(Math.min(150, Math.max(0, n)));
+}
+
+/**
+ * Computes authoritative iOS 27 Liquid Glass 2.0 CSS custom properties from the
+ * dual Glass Blur Amount (0..18px, default 7px / 5px dock) and Optical Refraction
+ * Amount (0..150%, default 100%) controls, paired with crystal-clear readable glass
+ * fill (0.72 light / 0.66 dark) and darkened outer hairline + inner specular rim.
+ */
+export function computeLiquidGlass2Variables(options: {
+  blurPx: number;
+  refractionPct: number;
+  isDark: boolean;
+  tint?: number;
+}): Record<string, string> {
+  const blur = clampGlassBlurPx(options.blurPx);
+  const dockBlur = Math.max(0, Math.round((blur / 7) * 5));
+  const refraction = clampGlassRefractionPct(options.refractionPct);
+  const t = clampGlassTint(options.tint ?? 0.25);
+  const isDark = options.isDark;
+
+  // Crisp iOS 27 surface clarity anchored at 0.72 (light) / 0.66 (dark) at default t=0.25
+  const lightBaseAlpha =
+    t <= 0.25
+      ? Number((0.62 + (t / 0.25) * 0.10).toFixed(3))
+      : Number((0.72 + ((t - 0.25) / 0.75) * 0.18).toFixed(3));
+  const darkBaseAlpha =
+    t <= 0.25
+      ? Number((0.56 + (t / 0.25) * 0.10).toFixed(3))
+      : Number((0.66 + ((t - 0.25) / 0.75) * 0.20).toFixed(3));
+  const baseAlpha = isDark ? darkBaseAlpha : lightBaseAlpha;
+  const clampA = (v: number) => Math.min(0.95, Math.max(0.46, v)).toFixed(3);
+
+  const saturatePct = Math.round(148 + (Math.min(150, refraction) / 150) * 42); // 148%..190%
+  const brightness = isDark ? '0.99' : '1.02';
+  const lightOuterEdge = 'rgba(15, 23, 42, 0.14)';
+  const darkOuterEdge = 'rgba(255, 255, 255, 0.22)';
+
+  return {
+    '--glass-tint': t.toFixed(2),
+    '--glass-opacity': Number((0.25 + t * 0.70).toFixed(2)).toFixed(2),
+    '--glass-surface-alpha': baseAlpha.toFixed(3),
+    '--glass-edge-contrast': '1.08',
+    '--glass-refraction': (refraction / 100).toFixed(2),
+    '--glass-refraction-pct': `${refraction}%`,
+    '--glass-refract-intensity': (0.4 + (refraction / 100) * 0.6).toFixed(2),
+    '--ios27-glass-blur': `${blur}px`,
+    '--ios27-dock-blur': `${dockBlur}px`,
+    '--glass-blur': `${blur}px`,
+    '--glass-blur-dock': `${dockBlur}px`,
+    '--glass-blur-menu': `${blur}px`,
+    '--glass-blur-input': `${blur}px`,
+    '--glass-blur-btn': `${blur}px`,
+    '--glass-blur-strong': `${Math.min(20, blur + 2)}px`,
+    '--glass-blur-droplet': '0px',
+    '--glass-blur-thumb': '0px',
+    '--glass-saturate': `${saturatePct}%`,
+    '--glass-brightness': brightness,
+    '--glass-fill': isDark
+      ? `rgba(18, 22, 32, ${darkBaseAlpha})`
+      : `rgba(255, 255, 255, ${lightBaseAlpha})`,
+    '--glass-fill-subtle': isDark
+      ? `rgba(18, 22, 32, ${clampA(darkBaseAlpha - 0.08)})`
+      : `rgba(255, 255, 255, ${clampA(lightBaseAlpha - 0.08)})`,
+    '--glass-fill-strong': isDark
+      ? `rgba(15, 19, 28, ${clampA(darkBaseAlpha + 0.10)})`
+      : `rgba(255, 255, 255, ${clampA(lightBaseAlpha + 0.12)})`,
+    '--glass-edge-dark': isDark ? darkOuterEdge : lightOuterEdge,
+    '--glass-border-outer': isDark ? darkOuterEdge : lightOuterEdge,
+    '--glass-alpha-hi': clampA(lightBaseAlpha + 0.06),
+    '--glass-alpha-mid': clampA(lightBaseAlpha - 0.04),
+    '--glass-alpha-lo': clampA(lightBaseAlpha),
+    '--glass-alpha-strong-hi': clampA(lightBaseAlpha + 0.12),
+    '--glass-alpha-strong-mid': clampA(lightBaseAlpha + 0.06),
+    '--glass-alpha-subtle-hi': clampA(lightBaseAlpha - 0.04),
+    '--glass-alpha-subtle-lo': clampA(lightBaseAlpha - 0.10),
+    '--glass-alpha-dock-top': clampA(lightBaseAlpha + 0.04),
+    '--glass-alpha-dock-mid': clampA(lightBaseAlpha - 0.06),
+    '--glass-alpha-dock-bot': clampA(lightBaseAlpha),
+    '--glass-alpha-dark-hi': clampA(darkBaseAlpha + 0.06),
+    '--glass-alpha-dark-mid': clampA(darkBaseAlpha - 0.04),
+    '--glass-alpha-dark-strong-hi': clampA(darkBaseAlpha + 0.12),
+    '--glass-alpha-dark-strong-mid': clampA(darkBaseAlpha + 0.06),
+    '--glass-alpha-dark-dock-top': clampA(darkBaseAlpha + 0.04),
+    '--glass-alpha-dark-dock-mid': clampA(darkBaseAlpha - 0.06),
+  };
+}
+
 /**
  * Computes superellipse (squircle) signed distance & outward normal at normalized
  * coordinates (nx, ny) in [-1, 1] x [-1, 1]. Exponent n=4.6 matches Apple's continuous
- * curvature squircle profile. Flat inner ~70%+ center returns exact neutral (128, 128)
+ * curvature squircle profile. Flat inner center returns exact neutral (128, 128)
  * so text and icons inside remain 100% razor-sharp with zero distortion.
  */
 export function evaluateSquircleBevel(
@@ -157,7 +260,7 @@ export function evaluateSquircleBevel(
 ): { r: number; g: number; strength: number } {
   const ax = Math.abs(nx);
   const ay = Math.abs(ny);
-  const safeBevel = Math.min(0.32, Math.max(0.08, bevelRatio));
+  const safeBevel = Math.min(0.36, Math.max(0.08, bevelRatio));
 
   // Superellipse norm: (|x|^n + |y|^n)^(1/n), equals 1 on the squircle perimeter
   const norm = Math.pow(Math.pow(ax, exponent) + Math.pow(ay, exponent), 1 / exponent);
@@ -188,9 +291,9 @@ export function evaluateSquircleBevel(
 /**
  * Computes the lower-hemisphere convex spherical lens refraction map for the
  * iOS 27 Siri Orb clear optical belly (`#ios27-siri-belly`).
- * Upper half fades smoothly to neutral (128, 128); lower hemisphere encodes
- * true radial Snell-law convex magnification & rim bending so underlying page
- * content visibly curves inside the lower glass belly.
+ * Upper half stays neutral (128, 128); lower hemisphere encodes deep radial
+ * Snell-law convex curvature so underlying page text/buttons visibly bend
+ * inside the crystal-clear lower glass belly at 0px blur.
  */
 export function evaluateSiriBellyLens(
   nx: number,
@@ -201,21 +304,21 @@ export function evaluateSiriBellyLens(
     return { r: 128, g: 128, strength: 0 };
   }
 
-  // Smooth vertical mask activating primarily across the lower crystal belly (ny >= -0.1)
-  const bellyMask = Math.min(1, Math.max(0, (ny + 0.16) / 0.42));
+  // Activate smoothly across the lower crystal belly (ny >= -0.08 -> 1.0)
+  const bellyMask = Math.min(1, Math.max(0, (ny + 0.08) / 0.36));
   const smoothBelly = bellyMask * bellyMask * (3 - 2 * bellyMask);
   if (smoothBelly <= 0.001) {
     return { r: 128, g: 128, strength: 0 };
   }
 
-  // Convex glass dome normal (strongest refraction toward the curved bottom lip)
+  // Deep convex spherical glass dome curvature (strongest warp toward curved bottom rim)
   const clampedR = Math.min(0.99, rad);
-  const rimFactor = Math.pow(clampedR, 1.45);
+  const rimFactor = Math.pow(clampedR, 1.25);
   const snellBend = Math.sin(rimFactor * Math.PI * 0.5) * smoothBelly;
 
   const dirX = nx / rad;
   const dirY = ny / rad;
-  const amplitude = 118 * snellBend;
+  const amplitude = 124 * snellBend;
 
   const r = Math.round(Math.min(255, Math.max(0, 128 + dirX * amplitude)));
   const g = Math.round(Math.min(255, Math.max(0, 128 + dirY * amplitude)));
@@ -254,8 +357,8 @@ function renderDisplacementMapPng(
       const idx = (y * bw + x) * 4;
       data[idx] = r;
       data[idx + 1] = g;
-      // Exact neutral rgb(128, 128, 0) center for zero text/icon distortion
-      data[idx + 2] = 0;
+      // Exact neutral rgb(128, 128, 128) center for zero text/icon distortion
+      data[idx + 2] = 128;
       data[idx + 3] = 255;
     }
   }
@@ -291,7 +394,7 @@ export function getCachedSquircleDisplacementMap(
 export function getCachedLensDropletMap(
   width: number = 192,
   height: number = 96,
-  bevelRatio: number = 0.2
+  bevelRatio: number = 0.28
 ): string {
   const bw = Math.max(96, Math.min(256, Math.round(width / 32) * 32 || 192));
   const bh = Math.max(64, Math.min(160, Math.round(height / 32) * 32 || 96));

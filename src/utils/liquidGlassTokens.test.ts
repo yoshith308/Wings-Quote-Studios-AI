@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clampGlassBlurPx,
+  clampGlassRefractionPct,
   clampGlassTint,
   computeGlassTintVariables,
+  computeLiquidGlass2Variables,
   evaluateSquircleBevel,
   IOS27_MOTION,
   IOS27_RADII,
@@ -80,4 +83,30 @@ test('computeGlassTintVariables scales fill, blur (<=28px), and edge dark smooth
   assert.ok(tintedBlur > clearBlur && tintedBlur <= 28);
   assert.equal(IOS27_RADII.card, '28px');
   assert.ok(IOS27_MOTION.spring.startsWith('linear('));
+});
+
+test('computeLiquidGlass2Variables enforces 7px glass blur, 5px dock blur, 100% refraction (0-150%), and 0px droplet blur', () => {
+  assert.equal(clampGlassBlurPx(-5), 0);
+  assert.equal(clampGlassBlurPx(42), 18);
+  assert.equal(clampGlassBlurPx('bad'), 7);
+
+  assert.equal(clampGlassRefractionPct(-10), 0);
+  assert.equal(clampGlassRefractionPct(250), 150);
+  assert.equal(clampGlassRefractionPct('bad'), 100);
+
+  const lightVars = computeLiquidGlass2Variables({ blurPx: 7, refractionPct: 100, isDark: false });
+  assert.equal(lightVars['--ios27-glass-blur'], '7px');
+  assert.equal(lightVars['--ios27-dock-blur'], '5px');
+  assert.equal(lightVars['--glass-blur'], '7px');
+  assert.equal(lightVars['--glass-blur-dock'], '5px');
+  assert.equal(lightVars['--glass-blur-menu'], '7px');
+  assert.equal(lightVars['--glass-blur-droplet'], '0px');
+  assert.equal(lightVars['--glass-refraction-pct'], '100%');
+  assert.equal(lightVars['--glass-fill'], 'rgba(255, 255, 255, 0.72)');
+
+  const darkVars = computeLiquidGlass2Variables({ blurPx: 0, refractionPct: 150, isDark: true });
+  assert.equal(darkVars['--ios27-glass-blur'], '0px');
+  assert.equal(darkVars['--ios27-dock-blur'], '0px');
+  assert.equal(darkVars['--glass-refraction-pct'], '150%');
+  assert.equal(darkVars['--glass-fill'], 'rgba(18, 22, 32, 0.66)');
 });

@@ -31,6 +31,7 @@ import {
   type KanbanStageId,
 } from '../utils/pipelineEngine';
 import { ViewerActivityBadge } from './ViewerActivityBadge';
+import { LiquidSelect } from './LiquidSelect';
 
 interface KanbanPipelineViewProps {
   quotations: Quotation[];
@@ -365,22 +366,23 @@ export const KanbanPipelineView: React.FC<KanbanPipelineViewProps> = ({
                               {isUpdating && (
                                 <Loader2 className="w-3 h-3 animate-spin text-sky-600" />
                               )}
-                              <select
-                                aria-label={`Move quote ${quote.quoteNumber} to stage`}
-                                data-testid={`kanban-card-status-${quote.id}`}
+                              <LiquidSelect
+                                ariaLabel={`Move quote ${quote.quoteNumber} to stage`}
+                                testId={`kanban-card-status-${quote.id}`}
                                 value={spec.id}
                                 disabled={isUpdating}
-                                onChange={(e) =>
-                                  void handleTransition(quote, e.target.value as KanbanStageId)
+                                size="xs"
+                                align="right"
+                                minMenuWidth={168}
+                                onChange={(nextStage) =>
+                                  void handleTransition(quote, nextStage as KanbanStageId)
                                 }
-                                className="liquid-input px-2 py-0.5 rounded-full text-[10.5px] font-semibold cursor-pointer max-w-[125px]"
-                              >
-                                {KANBAN_COLUMNS.map((opt) => (
-                                  <option key={opt.id} value={opt.id}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
+                                options={KANBAN_COLUMNS.map((opt) => ({
+                                  value: opt.id,
+                                  label: opt.label,
+                                }))}
+                                className="max-w-[132px]"
+                              />
                             </div>
                           </div>
                           </article>

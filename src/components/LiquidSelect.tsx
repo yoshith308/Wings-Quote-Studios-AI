@@ -1,7 +1,8 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'motion/react';
 import { Check, ChevronDown } from 'lucide-react';
+import { LIQUID_MODAL_SPRING } from '../utils/liquidModalMotion';
 
 export interface LiquidSelectOption {
   value: string;
@@ -22,6 +23,7 @@ interface LiquidSelectProps {
   menuClassName?: string;
   ariaLabel?: string;
   id?: string;
+  testId?: string;
   align?: 'left' | 'right';
   minMenuWidth?: number;
 }
@@ -43,6 +45,7 @@ export const LiquidSelect: React.FC<LiquidSelectProps> = ({
   menuClassName = '',
   ariaLabel,
   id,
+  testId,
   align = 'left',
   minMenuWidth = 176,
 }) => {
@@ -167,6 +170,7 @@ export const LiquidSelect: React.FC<LiquidSelectProps> = ({
       <motion.button
         ref={triggerRef}
         id={id}
+        data-testid={testId}
         type="button"
         role="combobox"
         aria-expanded={open}
@@ -209,8 +213,8 @@ export const LiquidSelect: React.FC<LiquidSelectProps> = ({
                 aria-label={ariaLabel || placeholder}
                 initial={{
                   opacity: 0,
-                  scale: 0.92,
-                  y: menuPos.openUpward ? 10 : -10,
+                  scale: 0.96,
+                  y: menuPos.openUpward ? 6 : -6,
                 }}
                 animate={{
                   opacity: 1,
@@ -219,15 +223,10 @@ export const LiquidSelect: React.FC<LiquidSelectProps> = ({
                 }}
                 exit={{
                   opacity: 0,
-                  scale: 0.94,
-                  y: menuPos.openUpward ? 8 : -8,
+                  scale: 0.96,
+                  y: menuPos.openUpward ? 6 : -6,
                 }}
-                transition={{
-                  type: 'spring',
-                  stiffness: 460,
-                  damping: 26,
-                  mass: 0.62,
-                }}
+                transition={LIQUID_MODAL_SPRING}
                 style={{
                   position: 'fixed',
                   top: menuPos.openUpward ? undefined : menuPos.top,
@@ -237,7 +236,7 @@ export const LiquidSelect: React.FC<LiquidSelectProps> = ({
                   zIndex: 9999,
                   transformOrigin: menuPos.openUpward ? 'bottom center' : 'top center',
                 }}
-                className={`liquid-dropdown-menu p-2 rounded-[26px] max-h-[290px] overflow-y-auto ${menuClassName}`}
+                className={`liquid-dropdown-menu ios27-panel-refract p-2 rounded-[26px] max-h-[290px] overflow-y-auto ${menuClassName}`}
               >
                 <div className="space-y-1">
                   {options.map((opt, index) => {

@@ -453,13 +453,15 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
       );
       lensX.set(clampedX);
       lensW.set(hit.width + 10);
+      const clampedScaleX = Math.min(1.08, Math.max(0.98, metrics.scaleX));
+      const clampedScaleY = Math.max(0.95, Math.min(1.04, metrics.scaleY));
       setDraggingLens({
         active: true,
         x: clampedX,
         width: hit.width + 10,
         targetTab: hit.tab,
-        scaleX: metrics.scaleX,
-        scaleY: metrics.scaleY,
+        scaleX: clampedScaleX,
+        scaleY: clampedScaleY,
         skewX: metrics.skewXDeg,
       });
     }
@@ -531,21 +533,26 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
             className="pointer-events-none absolute inset-x-8 top-[1px] h-[2px] rounded-full bg-gradient-to-r from-white/95 via-white/90 to-sky-200/40 dark:from-white/50 dark:via-white/35 dark:to-sky-300/20"
           />
 
-          {/* Detached Interactive Crystal-Clear iOS 27 Optical Lens (0px blur, expanded 6px above/below track) */}
+          {/* Exact iOS 27 Press & Drag Oversized 3D Crystal-Clear Glass Capsule (0px blur, extends 7px above/below bar) */}
           {draggingLens?.active && (
             <motion.div
               aria-hidden="true"
               data-testid="liquid-dock-drag-lens"
-              style={{ x: lensX, width: lensW }}
-              initial={{ scaleX: 0.96, scaleY: 0.92, opacity: 0.8 }}
+              style={{
+                x: lensX,
+                width: lensW,
+                height: 'calc(100% + 14px)',
+                top: -7,
+              }}
+              initial={{ scaleX: 0.94, scaleY: 0.92, opacity: 0.85 }}
               animate={{
-                scaleX: draggingLens.scaleX,
-                scaleY: draggingLens.scaleY * 1.06,
+                scaleX: Math.min(1.08, draggingLens.scaleX),
+                scaleY: Math.max(0.95, draggingLens.scaleY),
                 skewX: draggingLens.skewX,
                 opacity: 1,
               }}
-              transition={{ type: 'spring', stiffness: 420, damping: 20, mass: 0.72 }}
-              className="liquid-drag-lens pointer-events-none absolute -top-1.5 -bottom-1.5 left-0 rounded-full z-20"
+              transition={{ type: 'spring', stiffness: 420, damping: 28, mass: 0.7 }}
+              className="liquid-drag-lens pointer-events-none absolute left-0 rounded-full z-20"
             />
           )}
 
@@ -566,9 +573,9 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
               : hoverIndex === null
               ? 1
               : distance === 0
-              ? 1.09
+              ? 1.08
               : distance === 1
-              ? 1.035
+              ? 1.03
               : 1;
 
             return (
@@ -588,11 +595,11 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
                   handleSelect(item.id);
                 }}
                 animate={{
-                  scale: isBouncing ? 1.13 : hoverScale,
-                  y: isFocusedByLens ? -1.5 : distance === 0 ? -2 : 0,
+                  scale: isBouncing ? 1.12 : hoverScale,
+                  y: isFocusedByLens ? -1.5 : distance === 0 ? -1.5 : 0,
                 }}
-                whileTap={{ scale: 1.08 }}
-                transition={{ type: 'spring', stiffness: 420, damping: 20, mass: 0.72 }}
+                whileTap={{ scale: 1.06 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 22, mass: 0.72 }}
                 className={`lg-pressable relative z-10 flex flex-col sm:flex-row items-center justify-center rounded-full text-[11px] sm:text-xs font-semibold shrink-0 cursor-pointer transition-colors duration-200 ${
                   compactOnScroll
                     ? isActive
@@ -601,11 +608,11 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
                     : 'gap-1 sm:gap-1.5 px-3 sm:px-4 py-2 sm:py-2.5'
                 } ${
                   isActive
-                    ? 'text-slate-950 dark:text-white'
+                    ? 'text-[#007AFF] dark:text-[#38BDF8]'
                     : 'text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white'
                 }`}
               >
-                {/* Crisp White/Clear iOS 27 Liquid Glass Active Pill with Spring Stretch (damped liquid jelly settle) */}
+                {/* Exact iOS 27 Beta Resting Active Inner Pill (clean inner pill with damped spring settle) */}
                 {isActive && !draggingLens?.active && (
                   <motion.div
                     layoutId="liquid-dock-jelly-pill"
@@ -613,29 +620,25 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
                     animate={
                       isBouncing
                         ? {
-                            scaleX: [1, 1.14, 0.95, 1.04, 0.99, 1],
-                            scaleY: [1, 0.9, 1.07, 0.98, 1.01, 1],
+                            scaleX: [1, 1.12, 0.96, 1.03, 1],
+                            scaleY: [1, 0.92, 1.05, 0.99, 1],
                           }
                         : { scaleX: 1, scaleY: 1 }
                     }
                     transition={{
-                      layout: { type: 'spring', stiffness: 420, damping: 20, mass: 0.72 },
-                      duration: 0.48,
+                      layout: { type: 'spring', stiffness: 420, damping: 22, mass: 0.72 },
+                      duration: 0.44,
                     }}
-                    className="absolute -inset-y-1 inset-x-0 rounded-full liquid-jelly-pill pointer-events-none"
-                  >
-                    {/* Crisp convex specular top glint & subtle bottom caustic edge inside clear glass droplet */}
-                    <span className="absolute inset-x-3 top-[1.5px] h-[1.5px] rounded-full bg-gradient-to-r from-transparent via-white to-transparent opacity-95" />
-                    <span className="absolute inset-x-4 bottom-[1.5px] h-[1.5px] rounded-full bg-gradient-to-r from-transparent via-white/65 to-transparent dark:via-white/35 opacity-80" />
-                  </motion.div>
+                    className="absolute inset-0 rounded-full liquid-jelly-pill pointer-events-none"
+                  />
                 )}
 
                 <motion.span
                   className="relative z-10 flex items-center"
                   animate={{
-                    scale: isFocusedByLens ? 1.06 : isActive ? 1.1 : 1,
+                    scale: isFocusedByLens ? 1.06 : isActive ? 1.08 : 1,
                   }}
-                  transition={{ type: 'spring', stiffness: 420, damping: 20, mass: 0.72 }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 22, mass: 0.72 }}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
                 </motion.span>
