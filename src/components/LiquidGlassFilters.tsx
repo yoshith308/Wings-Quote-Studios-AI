@@ -180,15 +180,16 @@ function renderIos27OpticalFilter(spec: OpticalFilterSpec): React.ReactElement {
 
 /**
  * Shared root Apple iOS 27 Clear Liquid Glass 2.0 SVG Optical Engine.
- * Powered by physical Snell's Law (n=1.50) + Optical Rim Folding (slope=2.6) +
- * Blue-Channel 3D Specular Rim Lighting + Alpha-Pinned 3-Pass RGB Chromatic Dispersion.
+ * Powered by physically-based Convex Squircle geometry `h(x) = (1 - (1 - x)^4)^(1/4)` +
+ * 3D Snell's Law ray projection (`n = 1.52`) + Crystal Full-Dome Siri Orb (`h(r) = sqrt(1 - r^2)`,
+ * `n = 1.54`) + Blue-Channel 3D Specular Rim Lighting + Alpha-Pinned 3-Pass RGB Chromatic Dispersion.
  *
  * Dedicated iOS 27 Optical Filters:
- * 1. `#ios27-lens-droplet`: 0px blur, deep Snell bevel + body magnify (R=46, G=50, B=56 base)
+ * 1. `#ios27-lens-droplet`: 0px blur, convex squircle Snell bevel + body magnify (R=46, G=50, B=56 base)
  * 2. `#ios27-dock-glass`:   0.5 stdDev frost + alpha-pin (R=32, G=35, B=39 base)
  * 3. `#ios27-button-pill`:  0.5 stdDev frost + alpha-pin (R=24, G=27, B=31 base)
  * 4. `#ios27-panel-glass`:  1.0 stdDev frost + alpha-pin, 0 body distortion (R=20, G=22, B=25 base)
- * 5. `#ios27-siri-belly`:   0px blur, spherical lower-hemisphere Snell dome (R=48, G=52, B=58 base)
+ * 5. `#ios27-siri-belly`:   0px blur, full-dome crystal Siri lens with inward rim sampling (R=-48, G=-52, B=-58 base)
  */
 export const LiquidGlassFilters: React.FC<LiquidGlassFiltersProps> = ({
   refractionPct: refractionPctProp,
@@ -381,14 +382,14 @@ export const LiquidGlassFilters: React.FC<LiquidGlassFiltersProps> = ({
           rimStrength: 0.4,
         })}
 
-        {/* 5. #ios27-siri-belly — 0px blur, spherical lower-hemisphere convex Siri Orb lens */}
+        {/* 5. #ios27-siri-belly — 0px blur, full-dome crystal Siri Orb lens (negative scale samples strictly inward) */}
         {renderIos27OpticalFilter({
           id: 'ios27-siri-belly',
           mapHref: siriBellyMapUri || dropletMapUri,
           blurStdDev: 0,
-          scaleR: bellyR,
-          scaleG: bellyG,
-          scaleB: bellyB,
+          scaleR: -bellyR,
+          scaleG: -bellyG,
+          scaleB: -bellyB,
           rimStrength: 0.52,
         })}
 

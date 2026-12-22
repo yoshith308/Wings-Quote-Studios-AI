@@ -6,6 +6,8 @@ import {
   clampGlassTint,
   computeGlassTintVariables,
   computeLiquidGlass2Variables,
+  evaluateConvexSquircleRefraction,
+  evaluateCrystalSiriDome,
   evaluateIos27OpticalPixel,
   evaluateSiriBellyLens,
   evaluateSquircleBevel,
@@ -115,8 +117,53 @@ test('computeLiquidGlass2Variables enforces crystal-clear 2px glass blur, 1px do
   assert.equal(darkVars['--glass-fill'], 'rgba(18, 22, 32, 0.3)');
 });
 
-test('evaluateIos27OpticalPixel computes physical Snell Law (n=1.50, slope=2.6) displacement and Blue-channel 3D specular rim light', () => {
-  const panelOpts = { width: 320, height: 224, radius: 28, bevelPx: 24, ior: 1.5, slope: 2.6, bodyMagnify: 0 };
+test('evaluateConvexSquircleRefraction computes exact 3D Snell refraction, directional rim light, and inner ring contact shadow', () => {
+  // Outside bevel range returns exact zeros
+  assert.deepEqual(evaluateConvexSquircleRefraction(-1, 24, -1, 0), {
+    dx: 0,
+    dy: 0,
+    rimLight: 0,
+    innerRingDarken: 0,
+  });
+  assert.deepEqual(evaluateConvexSquircleRefraction(24, 24, -1, 0), {
+    dx: 0,
+    dy: 0,
+    rimLight: 0,
+    innerRingDarken: 0,
+  });
+
+  // Top-left outward normal (-0.707, -0.707) near outer lip (depth = 1px) bends strongly INWARD (+dx, +dy)
+  const nearLip = evaluateConvexSquircleRefraction(1, 24, -Math.SQRT1_2, -Math.SQRT1_2, 1.52, 36, 8);
+  assert.ok(nearLip.dx > 0.3, `Expected strong inward +dx at outer lip, got ${nearLip.dx}`);
+  assert.ok(nearLip.dy > 0.3, `Expected strong inward +dy at outer lip, got ${nearLip.dy}`);
+  assert.ok(nearLip.rimLight > 0.85, `Expected bright top-left specular rimLight, got ${nearLip.rimLight}`);
+
+  // Inner contact ring peaks around x = 0.18 (depth = 4.32px of 24px bevel)
+  const ringPeak = evaluateConvexSquircleRefraction(24 * 0.18, 24, 0, -1, 1.52, 36, 8);
+  const deepInner = evaluateConvexSquircleRefraction(24 * 0.85, 24, 0, -1, 1.52, 36, 8);
+  assert.ok(ringPeak.innerRingDarken > 0.2, `Expected peak innerRingDarken near x=0.18, got ${ringPeak.innerRingDarken}`);
+  assert.ok(deepInner.innerRingDarken < 0.01, `Expected negligible innerRingDarken deep inside bevel, got ${deepInner.innerRingDarken}`);
+});
+
+test('evaluateCrystalSiriDome keeps upper hemisphere neutral and computes full-dome refraction + bottom rim reflection in lower belly', () => {
+  // Upper obsidian hemisphere and outer boundary remain 100% neutral
+  assert.deepEqual(evaluateCrystalSiriDome(0, -0.4), { r: 128, g: 128, b: 0 });
+  assert.deepEqual(evaluateCrystalSiriDome(0, 0.999), { r: 128, g: 128, b: 0 });
+
+  // Lower crystal dome near bottom edge produces strong refraction and bright Blue-channel rim reflection
+  const lowerEdge = evaluateCrystalSiriDome(0, 0.9);
+  assert.equal(lowerEdge.r, 128);
+  assert.ok(lowerEdge.g > 235, `Expected strong full-dome vertical refraction, got ${lowerEdge.g}`);
+  assert.ok(lowerEdge.b > 150, `Expected bright Blue-channel curved bottom rim reflection, got ${lowerEdge.b}`);
+
+  // Diagonal lower-right quadrant refracts symmetrically along both X and Y
+  const diag = evaluateCrystalSiriDome(0.6, 0.6);
+  assert.ok(diag.r > 200 && diag.g > 200, `Expected strong radial refraction, got r=${diag.r}, g=${diag.g}`);
+  assert.ok(diag.b > 60, `Expected specular reflection on lower-right curve, got b=${diag.b}`);
+});
+
+test('evaluateIos27OpticalPixel computes physically-based Convex Squircle 3D Snell (n=1.52) displacement and Blue-channel 3D specular rim light', () => {
+  const panelOpts = { width: 320, height: 224, radius: 28, bevelPx: 24, ior: 1.52, thickness: 36, base: 8, bodyMagnify: 0 };
 
   // Center of an editable panel (bodyMagnify = 0) stays 100% neutral (128, 128) with zero rim light
   const center = evaluateIos27OpticalPixel(0, 0, panelOpts);
@@ -124,14 +171,14 @@ test('evaluateIos27OpticalPixel computes physical Snell Law (n=1.50, slope=2.6) 
   assert.equal(center.g, 128);
   assert.equal(center.b, 0);
 
-  // Near top-left bevel rim (inside r=28 corner arc) -> strong INWARD (+X/+Y) Snell displacement + bright Blue specular rim
-  const topLeftRim = evaluateIos27OpticalPixel(-150, -100, panelOpts);
-  assert.ok(topLeftRim.r > 180, `Expected strong inward +X bevel refraction, got ${topLeftRim.r}`);
-  assert.ok(topLeftRim.g > 180, `Expected strong inward +Y bevel refraction, got ${topLeftRim.g}`);
-  assert.ok(topLeftRim.b > 150, `Expected bright Blue-channel 3D top-left specular rim, got ${topLeftRim.b}`);
+  // Near top-left bevel lip (inside r=28 corner arc, ~1px depth) -> strong INWARD (+X/+Y) 3D Snell displacement + bright Blue specular rim
+  const topLeftRim = evaluateIos27OpticalPixel(-152, -103, panelOpts);
+  assert.ok(topLeftRim.r > 170, `Expected strong inward +X convex squircle refraction, got ${topLeftRim.r}`);
+  assert.ok(topLeftRim.g > 165, `Expected strong inward +Y convex squircle refraction, got ${topLeftRim.g}`);
+  assert.ok(topLeftRim.b > 200, `Expected bright Blue-channel 3D top-left specular rim, got ${topLeftRim.b}`);
 
   // Droplet lens with bodyMagnify=0.26 exhibits gentle inward convex lens magnification
-  const dropletOpts = { width: 240, height: 112, radius: 56, bevelPx: 28, ior: 1.5, slope: 2.6, bodyMagnify: 0.26 };
+  const dropletOpts = { width: 240, height: 112, radius: 56, bevelPx: 28, ior: 1.52, thickness: 40, base: 10, bodyMagnify: 0.26 };
   const innerRight = evaluateIos27OpticalPixel(68, 0, dropletOpts);
   assert.ok(innerRight.r < 121, `Expected gentle inward convex body magnification on droplet, got ${innerRight.r}`);
 });

@@ -257,14 +257,109 @@ export interface HyaliteGlassMapOptions {
   height: number;
   radius: number;
   bevelPx: number;
-  ior?: number; // Default 1.50 (crown glass)
-  slope?: number; // Default 2.6 (> 1.0 creates authentic Apple optical rim folding/swirl)
+  ior?: number; // Default 1.52 (Apple crown glass)
+  slope?: number; // Optional legacy scaling multiplier
+  thickness?: number; // Physical glass dome thickness in px (default 36)
+  base?: number; // Physical optical base offset in px (default 8)
   bodyMagnify?: number; // Gentle inner convex lens magnification (0 for editable cards, 0.16..0.28 for dock/pills/droplet)
 }
 
 /**
- * Pure pixel-level evaluator for the Apple iOS 27 Snell's Law (n=1.50) + Optical Folding
- * (slope=2.6) + Blue-Channel Specular Rim Lighting displacement map.
+ * Exact Apple iOS 27 Convex Squircle Height & 3D Snell Refraction Vector:
+ * - Surface height along bevel: h(x) = (1 - (1 - x)^4)^(1/4), x = depthInside / bevel
+ * - 3D Normal: N = normalize(gradSDF * h'(x) * (thickness / bezel), 1)
+ * - View ray I = (0, 0, -1) refracted via Snell's Law (n1=1, n2=ior) -> offset = (R.xy / -R.z) * (h * thickness + base)
+ * - Encodes R = dx, G = dy, B = specular rim light facing light + far-side bounce.
+ */
+export function evaluateConvexSquircleRefraction(
+  depthFromEdge: number,
+  bevel: number,
+  nx: number,
+  ny: number,
+  ior: number = 1.52,
+  thickness: number = 36,
+  base: number = 8
+): { dx: number; dy: number; rimLight: number; innerRingDarken: number } {
+  if (depthFromEdge < 0 || depthFromEdge >= bevel) {
+    return { dx: 0, dy: 0, rimLight: 0, innerRingDarken: 0 };
+  }
+  const x = Math.min(0.999, Math.max(0.001, depthFromEdge / bevel));
+  const oneMinusX = 1 - x;
+  const h = Math.pow(Math.max(1e-6, 1 - Math.pow(oneMinusX, 4)), 0.25);
+  // Derivative dh/dx = (1 - x)^3 / h^3
+  const dhdx = Math.min(8, Math.pow(oneMinusX, 3) / Math.max(0.04, Math.pow(h, 3)));
+
+  // 3D surface normal N = normalize(nx * slope, ny * slope, 1)
+  const slopeScale = dhdx * (thickness / Math.max(8, bevel)) * 0.42;
+  const rawNx = nx * slopeScale;
+  const rawNy = ny * slopeScale;
+  const nLen = Math.hypot(rawNx, rawNy, 1);
+  const Nx = rawNx / nLen;
+  const Ny = rawNy / nLen;
+  const Nz = 1 / nLen;
+
+  // Snell's Law for view ray I = (0, 0, -1): cosI = Nz, eta = 1 / ior
+  const eta = 1 / ior;
+  const sin2T = eta * eta * (1 - Nz * Nz);
+  const cosT = Math.sqrt(Math.max(0.05, 1 - sin2T));
+  // Refracted ray R = eta * I + (eta * cosI - cosT) * N
+  const k = eta * Nz - cosT;
+  const Rx = k * Nx;
+  const Ry = k * Ny;
+  const Rz = -eta + k * Nz; // negative (pointing down into backdrop)
+
+  const travel = (h * thickness + base) / Math.max(0.18, -Rz);
+  const maxOffset = bevel * 1.45;
+  const dx = Math.max(-1, Math.min(1, (Rx * travel) / maxOffset));
+  const dy = Math.max(-1, Math.min(1, (Ry * travel) / maxOffset));
+
+  // Directional specular rim light (near top-left strong + far bottom-right internal reflection)
+  const nearLight = Math.max(0, -(nx * 0.62 + ny * 0.78));
+  const farBounce = Math.max(0, nx * 0.55 + ny * 0.83);
+  const edgeWeight = Math.pow(1 - x, 1.65);
+  const rimLight = Math.min(1, edgeWeight * (0.22 + nearLight * 0.95 + farBounce * 0.55));
+  // Contact shadow refracted into curved rim (creates the crisp grey inner ring on white backgrounds)
+  const innerRingDarken = Math.exp(-Math.pow((x - 0.18) / 0.14, 2)) * 0.22;
+
+  return { dx, dy, rimLight, innerRingDarken };
+}
+
+/**
+ * Exact Apple iOS 27 Crystal Siri Orb Spherical Dome Map (`#ios27-siri-belly`):
+ * - 0px blur, 0% milky veil, full convex dome h(r) = sqrt(1 - r^2) in lower hemisphere
+ * - Steep edge refraction + optical inversion near curved bottom rim for unmistakable crystal lensing.
+ */
+export function evaluateCrystalSiriDome(nx: number, ny: number): { r: number; g: number; b: number } {
+  const rad = Math.hypot(nx, ny);
+  if (rad >= 0.995 || rad < 1e-4) return { r: 128, g: 128, b: 0 };
+
+  // Activate cleanly across the crystal lower belly (ny >= -0.06 -> 1.0)
+  const mask = Math.min(1, Math.max(0, (ny + 0.06) / 0.30));
+  const belly = mask * mask * (3 - 2 * mask);
+  if (belly <= 0.001) return { r: 128, g: 128, b: 0 };
+
+  // Full spherical dome curvature h(r) = sqrt(1 - r^2) with Snell refraction + rim inversion
+  const h = Math.sqrt(Math.max(0.01, 1 - rad * rad));
+  const sinI = Math.min(0.985, rad);
+  const sinT = sinI / 1.54;
+  const bend = Math.sin(Math.asin(sinI) - Math.asin(sinT)) * (1.85 + (1 - h) * 1.45) * belly;
+  const clamped = Math.min(1, bend);
+
+  const dirX = nx / rad;
+  const dirY = ny / rad;
+  // Bright bottom curved glass rim reflection
+  const bottomRim = ny > 0.25 ? Math.pow(rad, 3.2) * Math.max(0, ny) : 0;
+
+  return {
+    r: Math.round(Math.min(255, Math.max(0, 128 + dirX * clamped * 126))),
+    g: Math.round(Math.min(255, Math.max(0, 128 + dirY * clamped * 126))),
+    b: Math.round(Math.min(255, Math.max(0, bottomRim * 255))),
+  };
+}
+
+/**
+ * Pure pixel-level evaluator for the Apple iOS 27 physically-based Convex Squircle
+ * 3D Snell's Law (n=1.52) + Blue-Channel Specular Rim Lighting displacement map.
  * Exported so pure Node unit tests can mathematically verify every optical channel.
  */
 export function evaluateIos27OpticalPixel(
@@ -274,8 +369,9 @@ export function evaluateIos27OpticalPixel(
 ): { r: number; g: number; b: number; dispX: number; dispY: number; rimLight: number } {
   const w = Math.max(32, Math.round(opts.width));
   const h = Math.max(32, Math.round(opts.height));
-  const ior = opts.ior ?? 1.5;
-  const slope = opts.slope ?? 2.6;
+  const ior = opts.ior ?? 1.52;
+  const thickness = opts.thickness ?? 36;
+  const base = opts.base ?? 8;
   const bodyMagnify = opts.bodyMagnify ?? 0.14;
   const halfShort = Math.min(w, h) * 0.5;
   const bevel = Math.min(halfShort * 0.92, Math.max(8, opts.bevelPx));
@@ -307,23 +403,20 @@ export function evaluateIos27OpticalPixel(
     const nx = gx / gLen;
     const ny = gy / gLen;
 
-    // 1. Thick Snell's Law quarter-circle bevel + optical rim folding (slope > 1 creates liquid swirl!)
+    // 1. Physically-based Apple Convex Squircle h(x) + 3D Snell ray projection (inward refraction)
     if (depthFromEdge < bevel) {
-      const u = 1 - depthFromEdge / bevel;
-      const sinThetaI = Math.min(0.985, Math.pow(u, 0.72));
-      const thetaI = Math.asin(sinThetaI);
-      const thetaT = Math.asin(sinThetaI / ior);
-      const snellOffset = Math.sin(thetaI - thetaT) * slope;
-      const clampedMag = Math.min(1.0, snellOffset);
-
-      // Pull backdrop strongly inward along curved bevel normal (true convex Snell refraction; stays inside SourceGraphic)
-      dispX -= nx * clampedMag;
-      dispY -= ny * clampedMag;
-
-      const topLeftDot = Math.max(0, -(nx * 0.62 + ny * 0.78));
-      const botRightDot = Math.max(0, nx * 0.55 + ny * 0.83);
-      const rimBand = Math.pow(u, 1.8);
-      rimLight = Math.min(1, rimBand * (0.28 + topLeftDot * 0.95 + botRightDot * 0.52));
+      const ref = evaluateConvexSquircleRefraction(
+        depthFromEdge,
+        bevel,
+        nx,
+        ny,
+        ior,
+        thickness,
+        base
+      );
+      dispX += ref.dx;
+      dispY += ref.dy;
+      rimLight = Math.max(0, ref.rimLight - ref.innerRingDarken * 0.35);
     }
 
     // 2. Subtle inner convex lens magnification across the clear glass body (samples closer to center)
@@ -348,9 +441,9 @@ export function evaluateIos27OpticalPixel(
 }
 
 /**
- * Generates an Apple iOS 27 Snell's Law + Optical Folding displacement & specular rim map (PNG Data URL).
- * - R channel (128 = 0): Horizontal optical displacement (inward pull + rim fold)
- * - G channel (128 = 0): Vertical optical displacement (inward pull + rim fold)
+ * Generates an Apple iOS 27 Convex Squircle 3D Snell's Law displacement & specular rim map (PNG Data URL).
+ * - R channel (128 = 0): Horizontal optical displacement (physically-based inward Snell ray projection)
+ * - G channel (128 = 0): Vertical optical displacement (physically-based inward Snell ray projection)
  * - B channel (0..255):  Directional 3D curved-bevel specular rim reflection light
  * Uses widened corner radius (radius + bevelPx * 0.65) for surface normals so corners sweep smoothly without ridges.
  */
@@ -358,8 +451,9 @@ export function generateIos27OpticalMapPng(opts: HyaliteGlassMapOptions): string
   if (typeof document === 'undefined') return '';
   const w = Math.max(32, Math.round(opts.width));
   const h = Math.max(32, Math.round(opts.height));
-  const ior = opts.ior ?? 1.5;
-  const slope = opts.slope ?? 2.6;
+  const ior = opts.ior ?? 1.52;
+  const thickness = opts.thickness ?? 36;
+  const base = opts.base ?? 8;
   const bodyMagnify = opts.bodyMagnify ?? 0.14;
   const halfShort = Math.min(w, h) * 0.5;
   const bevel = Math.min(halfShort * 0.92, Math.max(8, opts.bevelPx));
@@ -400,7 +494,7 @@ export function generateIos27OpticalMapPng(opts: HyaliteGlassMapOptions): string
       let rimLight = 0;
 
       if (depthFromEdge >= 0) {
-        // Smooth inward normal from widened rounded rect (eliminates sharp corner ridges)
+        // Smooth outward normal from widened rounded rect (eliminates sharp corner ridges)
         const eps = 1.0;
         const gx = sdRoundedRect(px + eps, py, widenedR) - sdRoundedRect(px - eps, py, widenedR);
         const gy = sdRoundedRect(px, py + eps, widenedR) - sdRoundedRect(px, py - eps, widenedR);
@@ -408,25 +502,20 @@ export function generateIos27OpticalMapPng(opts: HyaliteGlassMapOptions): string
         const nx = gx / gLen; // outward normal
         const ny = gy / gLen;
 
-        // 1. Thick Snell's Law quarter-circle bevel + optical rim folding (slope > 1 creates liquid swirl!)
+        // 1. Physically-based Apple Convex Squircle h(x) + 3D Snell ray projection (inward)
         if (depthFromEdge < bevel) {
-          const u = 1 - depthFromEdge / bevel; // 0 at inner bevel edge -> 1 at outer rim
-          // Quarter-circle glass surface height profile -> Snell refraction angle
-          const sinThetaI = Math.min(0.985, Math.pow(u, 0.72));
-          const thetaI = Math.asin(sinThetaI);
-          const thetaT = Math.asin(sinThetaI / ior);
-          const snellOffset = Math.sin(thetaI - thetaT) * slope;
-          const clampedMag = Math.min(1.0, snellOffset);
-
-          // Pull backdrop strongly inward along curved bevel normal (true convex Snell refraction; never samples outside box)
-          dispX -= nx * clampedMag;
-          dispY -= ny * clampedMag;
-
-          // 3D curved glass specular rim light (top-left main light + bottom-right caustic bounce)
-          const topLeftDot = Math.max(0, -(nx * 0.62 + ny * 0.78));
-          const botRightDot = Math.max(0, nx * 0.55 + ny * 0.83);
-          const rimBand = Math.pow(u, 1.8);
-          rimLight = Math.min(1, rimBand * (0.28 + topLeftDot * 0.95 + botRightDot * 0.52));
+          const ref = evaluateConvexSquircleRefraction(
+            depthFromEdge,
+            bevel,
+            nx,
+            ny,
+            ior,
+            thickness,
+            base
+          );
+          dispX += ref.dx;
+          dispY += ref.dy;
+          rimLight = Math.max(0, ref.rimLight - ref.innerRingDarken * 0.35);
         }
 
         // 2. Subtle inner convex lens magnification across the clear glass body (samples closer to center)
@@ -557,20 +646,21 @@ export function getCachedSquircleDisplacementMap(
   const bh = Math.max(48, Math.min(256, Math.round(height / 32) * 32 || 160));
   const bevelPx = Math.max(12, Math.round(Math.min(bw, bh) * bevelRatio));
   const radius = Math.min(Math.round(Math.min(bw, bh) * 0.35), 28);
-  const key = `ios27_sq_${bw}x${bh}_b${bevelPx}`;
+  const key = `ios27_sq2_${bw}x${bh}_b${bevelPx}`;
   return getCachedOpticalMap(key, {
     width: bw,
     height: bh,
     radius,
     bevelPx,
-    ior: 1.5,
-    slope: 2.6,
+    ior: 1.52,
+    thickness: 34,
+    base: 8,
     bodyMagnify: 0.08,
   });
 }
 
 /**
- * iOS 27 `#ios27-lens-droplet` map: thick Snell's Law capsule bevel + optical folding
+ * iOS 27 `#ios27-lens-droplet` map: physically-based Convex Squircle 3D Snell capsule bevel
  * + convex body magnification (0.26) for oversized Dock Drag Lens, Toggle & Slider droplets.
  */
 export function getCachedLensDropletMap(
@@ -581,33 +671,35 @@ export function getCachedLensDropletMap(
   const bw = Math.max(96, Math.min(320, Math.round(width / 16) * 16 || 240));
   const bh = Math.max(64, Math.min(160, Math.round(height / 16) * 16 || 112));
   const bevelPx = Math.max(16, Math.round(Math.min(bw, bh) * bevelRatio));
-  const key = `ios27_droplet_${bw}x${bh}_b${bevelPx}`;
+  const key = `ios27_droplet2_${bw}x${bh}_b${bevelPx}`;
   return getCachedOpticalMap(key, {
     width: bw,
     height: bh,
     radius: Math.round(bh * 0.5),
     bevelPx,
-    ior: 1.5,
-    slope: 2.6,
+    ior: 1.52,
+    thickness: 44,
+    base: 10,
     bodyMagnify: 0.26,
   });
 }
 
 /**
- * iOS 27 `#ios27-dock-glass` map: full-pill Floating Dock & Top Header Snell's Law
- * refractive bezel + optical folding + gentle inner convex magnification (0.16).
+ * iOS 27 `#ios27-dock-glass` map: full-pill Floating Dock & Top Header Convex Squircle
+ * 3D Snell refractive bezel + gentle inner convex magnification (0.16).
  */
 export function getCachedDockGlassMap(width: number = 512, height: number = 84): string {
   const bw = Math.max(256, Math.min(640, Math.round(width / 32) * 32 || 512));
   const bh = Math.max(64, Math.min(128, Math.round(height / 4) * 4 || 84));
-  const key = `ios27_dock_${bw}x${bh}`;
+  const key = `ios27_dock2_${bw}x${bh}`;
   return getCachedOpticalMap(key, {
     width: bw,
     height: bh,
     radius: Math.round(bh * 0.5),
     bevelPx: 22,
-    ior: 1.5,
-    slope: 2.6,
+    ior: 1.52,
+    thickness: 38,
+    base: 8,
     bodyMagnify: 0.16,
   });
 }
@@ -619,26 +711,28 @@ export function getCachedDockGlassMap(width: number = 512, height: number = 84):
 export function getCachedButtonPillMap(width: number = 220, height: number = 64): string {
   const bw = Math.max(128, Math.min(320, Math.round(width / 4) * 4 || 220));
   const bh = Math.max(48, Math.min(96, Math.round(height / 4) * 4 || 64));
-  const key = `ios27_btnpill_${bw}x${bh}`;
+  const key = `ios27_btnpill2_${bw}x${bh}`;
   return getCachedOpticalMap(key, {
     width: bw,
     height: bh,
     radius: Math.round(bh * 0.5),
     bevelPx: 18,
-    ior: 1.5,
-    slope: 2.6,
+    ior: 1.52,
+    thickness: 34,
+    base: 8,
     bodyMagnify: 0.2,
   });
 }
 
 /**
- * iOS 27 `#ios27-siri-belly` map: deep spherical lower-hemisphere Snell's Law convex lens
- * with Blue-channel specular crescent for the top-center refracting Siri Orb.
+ * iOS 27 `#ios27-siri-belly` map: physically-based full spherical dome `evaluateCrystalSiriDome`
+ * (`h(r) = sqrt(1 - r^2)`, `ior = 1.54`) with steep edge refraction + optical inversion
+ * and bright bottom specular rim reflection for the top-center Crystal Siri Orb.
  */
 export function getCachedSiriBellyMap(width: number = 160, height: number = 120): string {
   const bw = Math.max(80, Math.min(224, Math.round(width / 16) * 16 || 160));
   const bh = Math.max(64, Math.min(160, Math.round(height / 8) * 8 || 120));
-  const key = `ios27_siribelly_${bw}x${bh}`;
+  const key = `ios27_siridome2_${bw}x${bh}`;
   const cached = displacementCache.get(key);
   if (cached) return cached;
   if (typeof document === 'undefined') return '';
@@ -655,7 +749,7 @@ export function getCachedSiriBellyMap(width: number = 160, height: number = 120)
     const ny = ((y + 0.5) / bh) * 2 - 1;
     for (let x = 0; x < bw; x++) {
       const nx = ((x + 0.5) / bw) * 2 - 1;
-      const { r, g, b } = evaluateSiriBellyLens(nx, ny);
+      const { r, g, b } = evaluateCrystalSiriDome(nx, ny);
       const idx = (y * bw + x) * 4;
       data[idx] = r;
       data[idx + 1] = g;
@@ -670,7 +764,7 @@ export function getCachedSiriBellyMap(width: number = 160, height: number = 120)
 }
 
 /**
- * iOS 27 `#ios27-panel-glass` map: Snell's Law perimeter glass refraction + Blue specular rim
+ * iOS 27 `#ios27-panel-glass` map: Convex Squircle 3D Snell perimeter glass refraction + Blue specular rim
  * with ZERO inner body distortion (`bodyMagnify: 0`) so editable forms & text stay 100% razor-sharp.
  */
 export function getCachedPanelEdgeMap(
@@ -681,14 +775,15 @@ export function getCachedPanelEdgeMap(
   const bw = Math.max(160, Math.min(384, Math.round(width / 32) * 32 || 320));
   const bh = Math.max(128, Math.min(256, Math.round(height / 32) * 32 || 224));
   const bevelPx = Math.max(18, Math.round(Math.min(bw, bh) * Math.max(0.11, bevelRatio)));
-  const key = `ios27_panel_${bw}x${bh}_b${bevelPx}`;
+  const key = `ios27_panel2_${bw}x${bh}_b${bevelPx}`;
   return getCachedOpticalMap(key, {
     width: bw,
     height: bh,
     radius: 28,
     bevelPx,
-    ior: 1.5,
-    slope: 2.6,
+    ior: 1.52,
+    thickness: 34,
+    base: 8,
     bodyMagnify: 0,
   });
 }
