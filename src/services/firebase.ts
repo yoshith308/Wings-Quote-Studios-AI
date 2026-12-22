@@ -1,6 +1,7 @@
 import { initializeApp, getApps } from 'firebase/app';
 import {
   getAuth,
+  initializeAuth,
   GoogleAuthProvider,
   EmailAuthProvider,
   signInWithPopup,
@@ -16,11 +17,15 @@ import {
   onAuthStateChanged,
   setPersistence,
   browserLocalPersistence,
+  browserSessionPersistence,
+  inMemoryPersistence,
+  browserPopupRedirectResolver,
   multiFactor,
   PhoneAuthProvider,
   PhoneMultiFactorGenerator,
   RecaptchaVerifier,
   getMultiFactorResolver,
+  type Auth,
   type MultiFactorError,
   type MultiFactorInfo,
   type MultiFactorResolver,
@@ -31,8 +36,6 @@ import {
 import {
   initializeFirestore,
   getFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
   memoryLocalCache,
   type Firestore,
 } from 'firebase/firestore';
@@ -104,36 +107,12 @@ export const firebaseConfigStatus = validateFirebaseConfig();
 
 const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 
-function canUseIndexedDbSafely(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return Boolean(window.indexedDB);
-  } catch {
-    return false;
-  }
-}
-
 function createResilientFirestore(): Firestore {
   const databaseId = firebaseConfig.firestoreDatabaseId;
-  // Force HTTPS long-polling so proxied/sandboxed/iframe networks never stall on
-  // buffered WebChannel streams for 10 seconds and drop into offline mode.
-  if (canUseIndexedDbSafely()) {
-    try {
-      return initializeFirestore(
-        app,
-        {
-          experimentalForceLongPolling: true,
-          ignoreUndefinedProperties: true,
-          localCache: persistentLocalCache({
-            tabManager: persistentMultipleTabManager(),
-          }),
-        },
-        databaseId
-      );
-    } catch {
-      // Fall back cleanly to in-memory cache when persistent IndexedDB is blocked in iframes
-    }
-  }
+  // Always use memoryLocalCache() instead of IndexedDB persistentLocalCache() so
+  // quota-constrained browsers, private windows, and sandboxed preview iframes
+  // never crash asynchronously with IndexedDbTransactionError ('createOrUpgrade': QuotaExceededError).
+  // Force HTTPS long-polling so proxied/iframe networks never stall on buffered WebChannel streams.
   try {
     return initializeFirestore(
       app,
@@ -149,13 +128,29 @@ function createResilientFirestore(): Firestore {
   }
 }
 
-export const db = createResilientFirestore();
-export const auth = getAuth(app);
+function createResilientAuth(): Auth {
+  // Prefer localStorage -> sessionStorage -> in-memory persistence so Auth never opens
+  // IndexedDB transactions that fail with QuotaExceededError in quota-constrained iframes,
+  // while still preserving signed-in sessions across page reloads and Google popup sign-in.
+  if (typeof window !== 'undefined') {
+    try {
+      return initializeAuth(app, {
+        persistence: [browserLocalPersistence, browserSessionPersistence, inMemoryPersistence],
+        popupRedirectResolver: browserPopupRedirectResolver,
+      });
+    } catch {
+      // Fall back to existing Auth instance if already initialized
+    }
+  }
+  const instance = getAuth(app);
+  void setPersistence(instance, browserLocalPersistence).catch(() => {
+    // Ignore persistence errors in restricted third-party iframe / private browsing modes
+  });
+  return instance;
+}
 
-// Reinforce browserLocalPersistence non-blockingly so signed-in sessions survive reloads
-void setPersistence(auth, browserLocalPersistence).catch(() => {
-  // Ignore persistence errors in restricted third-party iframe / private browsing modes
-});
+export const db = createResilientFirestore();
+export const auth = createResilientAuth();
 
 export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
 

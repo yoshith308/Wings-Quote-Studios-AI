@@ -44,10 +44,30 @@ export function isFirestoreOfflineError(error: unknown): boolean {
   );
 }
 
+export function isIndexedDbQuotaError(error: unknown): boolean {
+  if (!error) return false;
+  const rawMessage =
+    error instanceof Error
+      ? `${error.name} ${error.message}`
+      : typeof error === 'string'
+        ? error
+        : String(error);
+  const lower = rawMessage.toLowerCase();
+  return (
+    lower.includes('indexeddbtransactionerror') ||
+    (lower.includes('indexeddb') && lower.includes('quotaexceedederror')) ||
+    (lower.includes('createorupgrade') && lower.includes('quotaexceedederror'))
+  );
+}
+
 export function formatFriendlyFirestoreError(
   error: unknown,
   fallback = 'Unable to sync workspace with Cloud Firestore.'
 ): string {
+  if (isIndexedDbQuotaError(error)) {
+    return 'Browser offline cache storage is full — switched cleanly to live cloud memory sync.';
+  }
+
   if (isFirestoreOfflineError(error)) {
     return 'Cloud Firestore is temporarily unreachable — your changes are saved locally and will sync automatically once connected.';
   }
@@ -58,6 +78,9 @@ export function formatFriendlyFirestoreError(
   try {
     const parsed = JSON.parse(raw) as { error?: string; path?: string };
     if (parsed?.error) {
+      if (isIndexedDbQuotaError(parsed.error)) {
+        return 'Browser offline cache storage is full — switched cleanly to live cloud memory sync.';
+      }
       if (isFirestoreOfflineError(parsed.error)) {
         return 'Cloud Firestore is temporarily unreachable — your changes are saved locally and will sync automatically once connected.';
       }

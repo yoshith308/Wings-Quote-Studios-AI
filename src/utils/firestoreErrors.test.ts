@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   formatFriendlyFirestoreError,
   isFirestoreOfflineError,
+  isIndexedDbQuotaError,
 } from './firestoreErrors';
 
 describe('firestoreErrors helpers', () => {
@@ -36,6 +37,15 @@ describe('firestoreErrors helpers', () => {
       false
     );
     assert.equal(isFirestoreOfflineError(new Error('Invalid document reference')), false);
+  });
+
+  it('detects IndexedDbTransactionError QuotaExceededError and formats friendly copy', () => {
+    const quotaErr = new Error(
+      "IndexedDbTransactionError: IndexedDB transaction 'createOrUpgrade' failed: QuotaExceededError"
+    );
+    assert.equal(isIndexedDbQuotaError(quotaErr), true);
+    assert.equal(isIndexedDbQuotaError(new Error('Missing or insufficient permissions.')), false);
+    assert.match(formatFriendlyFirestoreError(quotaErr), /live cloud memory sync/i);
   });
 
   it('formats offline and permission JSON errors into clear user-facing copy', () => {
