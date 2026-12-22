@@ -36,7 +36,13 @@ import {
   type AiVoiceName,
 } from '../utils/aiVoiceConfig';
 import { LIQUID_DROPDOWN_VARIANTS, LIQUID_MODAL_SPRING } from '../utils/liquidModalMotion';
+import {
+  IOS27_SIRI_DROP_VARIANTS,
+  IOS27_SIRI_MENISCUS_VARIANTS,
+} from '../utils/siriOrbPhysics';
 import { LiquidGlassVoiceOrb } from './LiquidGlassVoiceOrb';
+
+export { IOS27_SIRI_DROP_VARIANTS };
 
 const PATIENT_SILENCE_MS = 1800;
 const SINHALA_SCRIPT_RE = /[\u0D80-\u0DFF]/;
@@ -1474,48 +1480,90 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
     (phase === 'listening' && userCaption) ||
     phaseText;
 
-  // True Apple iOS 27 Minimalist Top-Center Refracting Siri Orb (ZERO white outer pill, ZERO text clutter!)
+  // True Apple iOS 27 Top-Bezel Liquid Drop Pour & Refracting Siri Orb (ZERO outer pill, ZERO text clutter!)
   if (presentation === 'dynamic-island') {
     const canSwitchVoice = mode === 'workspace' && Boolean(onChangeVoice);
     return (
       <AnimatePresence>
         {open && (
           <motion.div
+            key="live-dynamic-island-root"
             data-ai-overlay-root="true"
             data-testid="live-dynamic-island-orb"
-            initial={{ opacity: 0, y: 78, scaleX: 0.72, scaleY: 1.24 }}
-            animate={{ opacity: 1, y: 0, scaleX: 1, scaleY: 1 }}
-            exit={{ opacity: 0, y: -24, scale: 0.78 }}
-            transition={{ type: 'spring', stiffness: 380, damping: 20, mass: 0.76 }}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            variants={{
+              initial: { opacity: 1 },
+              animate: { opacity: 1 },
+              exit: { opacity: 1, transition: { duration: 0.3 } },
+            }}
             onMouseEnter={handleIslandMouseEnter}
             onMouseLeave={handleIslandMouseLeave}
-            className="fixed top-2.5 left-1/2 -translate-x-1/2 z-[90] flex flex-col items-center pointer-events-auto"
+            className="fixed top-0 left-1/2 -translate-x-1/2 z-[90] flex flex-col items-center pointer-events-auto"
           >
-            {/* Pure Three-Zone Optical iOS 27 Siri Orb (114x86px — ZERO outer white pill, ZERO text clutter) */}
-            <motion.button
-              type="button"
-              data-testid="ios27-siri-orb-trigger"
-              aria-label={`Wings AI Live Voice (${phaseText}) — Tap or hover for controls`}
-              aria-expanded={islandExpanded || islandPinned}
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scaleX: 1.1, scaleY: 0.92 }}
-              transition={{ type: 'spring', stiffness: 420, damping: 22, mass: 0.72 }}
-              onClick={() => {
-                setIslandPinned((prev) => {
-                  const next = !prev;
-                  setIslandExpanded(next);
-                  return next;
-                });
-              }}
-              className="relative p-0 bg-transparent border-0 outline-none cursor-pointer select-none focus-visible:ring-2 focus-visible:ring-sky-400/70 rounded-full"
+            {/* Top-Bezel Obsidian Meniscus Bridge — stretches during liquid pour/retract */}
+            <motion.div
+              aria-hidden="true"
+              data-testid="ios27-siri-meniscus-bridge"
+              variants={IOS27_SIRI_MENISCUS_VARIANTS}
+              style={{ transformOrigin: 'top center' }}
+              className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-[92px] h-[22px] z-0"
             >
-              <LiquidGlassVoiceOrb
-                size="ios27-island"
-                variant="ios27-belly"
-                phase={phase}
-                audioLevelRef={audioLevelRef}
-              />
-            </motion.button>
+              <svg
+                viewBox="0 0 92 22"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+                className="w-full h-full block"
+              >
+                <defs>
+                  <linearGradient id="ios27-meniscus-fill" x1="46" y1="0" x2="46" y2="22" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#000000" stopOpacity="0.98" />
+                    <stop offset="68%" stopColor="#02040a" stopOpacity="0.88" />
+                    <stop offset="100%" stopColor="#02040a" stopOpacity="0" />
+                  </linearGradient>
+                </defs>
+                <path
+                  d="M0 0 H92 C76 2 68 8 64 22 H28 C24 8 16 2 0 0 Z"
+                  fill="url(#ios27-meniscus-fill)"
+                />
+              </svg>
+            </motion.div>
+
+            {/* Exact Top-Bezel Liquid Glass Drop Pour & Elastic Retract Container */}
+            <motion.div
+              data-testid="ios27-siri-drop-shell"
+              variants={IOS27_SIRI_DROP_VARIANTS}
+              style={{ transformOrigin: 'top center' }}
+              className="relative z-10 overflow-hidden"
+            >
+              {/* Pure Three-Zone Optical iOS 27 Siri Orb (114x86px — ZERO outer white pill, ZERO text clutter) */}
+              <motion.button
+                type="button"
+                data-testid="ios27-siri-orb-trigger"
+                aria-label={`Wings AI Live Voice (${phaseText}) — Tap or hover for controls`}
+                aria-expanded={islandExpanded || islandPinned}
+                whileHover={{ scale: 1.045 }}
+                whileTap={{ scaleX: 1.09, scaleY: 0.92 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 22, mass: 0.72 }}
+                onClick={() => {
+                  setIslandPinned((prev) => {
+                    const next = !prev;
+                    setIslandExpanded(next);
+                    return next;
+                  });
+                }}
+                className="relative block p-0 bg-transparent border-0 outline-none cursor-pointer select-none focus-visible:ring-2 focus-visible:ring-sky-400/70"
+                style={{ borderRadius: 'inherit' }}
+              >
+                <LiquidGlassVoiceOrb
+                  size="ios27-island"
+                  variant="ios27-belly"
+                  phase={phase}
+                  audioLevelRef={audioLevelRef}
+                />
+              </motion.button>
+            </motion.div>
 
             {/* Compact Translucent iOS 27 Liquid Glass Control Pill — Unfurls ONLY on Hover or Tap */}
             <AnimatePresence>
@@ -1527,7 +1575,8 @@ export const LiveVoiceStage: React.FC<LiveVoiceStageProps> = ({
                   initial="hidden"
                   animate="visible"
                   exit="exit"
-                  className="ios27-panel-refract mt-2.5 w-[min(92vw,408px)] rounded-[24px] p-3 border border-slate-900/16 dark:border-white/24 bg-white/84 dark:bg-slate-900/84 shadow-[0_20px_50px_-12px_rgba(15,23,42,0.24),inset_0_1.5px_1px_rgba(255,255,255,0.96),inset_0_-1.5px_1.5px_rgba(255,255,255,0.42)] dark:shadow-[0_22px_56px_-10px_rgba(0,0,0,0.74),inset_0_1.5px_1px_rgba(255,255,255,0.4),inset_0_-1.5px_1.5px_rgba(255,255,255,0.16)] space-y-2.5 origin-top"
+                  className="ios27-panel-refract mt-3.5 w-[min(92vw,408px)] rounded-[24px] p-3 border border-slate-900/14 dark:border-white/24 shadow-[0_20px_50px_-12px_rgba(15,23,42,0.22),inset_0_1.5px_1px_rgba(255,255,255,0.94),inset_0_-1.5px_1.5px_rgba(255,255,255,0.38)] dark:shadow-[0_22px_56px_-10px_rgba(0,0,0,0.74),inset_0_1.5px_1px_rgba(255,255,255,0.4),inset_0_-1.5px_1.5px_rgba(255,255,255,0.16)] space-y-2.5 origin-top"
+                  style={{ backgroundColor: 'var(--glass-fill)' }}
                 >
                   {/* Live Status / Caption / Multi-Step Progress Line */}
                   <div className="rounded-2xl px-3 py-2 bg-white/55 dark:bg-slate-950/45 border border-slate-900/10 dark:border-white/12 space-y-1">

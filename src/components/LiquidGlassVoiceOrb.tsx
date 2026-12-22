@@ -1,6 +1,17 @@
 import React, { useEffect, useRef } from 'react';
 import type { LiveVoicePhase } from './LiveVoiceStage';
+import {
+  getSiriOrbStateProfile,
+  IOS27_SIRI_STATE_PROFILES,
+  normalizeSiriOrbState,
+  stepSiriOrbPhysics,
+  type SiriOrbCanonicalState,
+  type SiriOrbFrameState,
+  type SiriOrbStateProfile,
+} from '../utils/siriOrbPhysics';
 
+export { IOS27_SIRI_STATE_PROFILES, getSiriOrbStateProfile };
+export type { SiriOrbCanonicalState, SiriOrbStateProfile };
 export type LiquidGlassOrbPhase = LiveVoicePhase | 'idle';
 
 export interface LiquidGlassVoiceOrbProps {
@@ -22,19 +33,22 @@ const SIZE_DIMENSIONS: Record<
 > = {
   xs: { width: 22, height: 19, radius: '46% / 48%' },
   sm: { width: 34, height: 29, radius: '46% / 48%' },
-  'ios27-island': { width: 114, height: 86, radius: '44% / 48%' },
+  'ios27-island': { width: 114, height: 86, radius: '44% 44% 46% 46% / 48% 48% 50% 50%' },
   md: { width: 92, height: 78, radius: '45% / 48%' },
   lg: { width: 164, height: 138, radius: '45% / 48%' },
 };
 
 /**
  * Apple iOS 27 Liquid Glass Siri Orb (WebGL-free 60fps Canvas + CSS SVG refraction).
- * In `variant="ios27-belly"`, renders the authentic three-zone iOS 27 optical orb:
- * 1. Top 0%–46%: Pure deep jet-black glossy obsidian (#000000 -> #04050a) with top sheen
- * 2. Middle 42%–56%: Razor-vivid horizontal Siri light horizon reacting to audio amplitude
+ * Powered by the exact 6-state `IOS27_SIRI_STATE_PROFILES` physics engine
+ * (`idle`, `on_hold`, `connecting`, `listening`, `thinking`, `speaking`).
+ *
+ * In `variant="ios27-belly"`, renders the authentic three-zone iOS 27 optical Glass Drop:
+ * 1. Top 0%–47%: Pure deep jet-black glossy obsidian (#000000 -> #05070e) descending from the top bezel
+ * 2. Middle 42%–55%: Razor-vivid bowed Siri prism light horizon reacting to all 6 states + audio amplitude
  *    (warm coral-orange upper lip -> blazing pearl-white core -> electric cyan-sapphire lower glow)
- * 3. Bottom 56%–100%: 100% transparent canvas (alpha = 0) backed by `.ios27-siri-belly-layer`
- *    (`#ios27-siri-belly`, 0px blur) so underlying header content warps cleanly inside the glass dome.
+ * 3. Bottom 55%–100%: 100% transparent interior canvas (alpha = 0) backed by `.ios27-siri-belly-layer`
+ *    (`#ios27-siri-belly`, 0px blur) with a razor-thin bottom perimeter specular glass crescent.
  */
 export const LiquidGlassVoiceOrb: React.FC<LiquidGlassVoiceOrbProps> = ({
   phase = 'idle',
@@ -73,44 +87,34 @@ export const LiquidGlassVoiceOrb: React.FC<LiquidGlassVoiceOrbProps> = ({
     }
 
     let rafId: number | null = null;
-    let time = size === 'xs' ? 0.6 : size === 'sm' ? 1.2 : 0;
-    let smoothedAmp = 0.24;
+    const initialProfile = getSiriOrbStateProfile(phaseRef.current);
+    let phys: SiriOrbFrameState = {
+      amp: initialProfile.baseAmp,
+      swirlSpeed: initialProfile.swirlSpeed,
+      bloom: initialProfile.bloomIntensity,
+      phaseTime: size === 'xs' ? 0.6 : size === 'sm' ? 1.2 : 0,
+    };
+    let lastTs = typeof performance !== 'undefined' ? performance.now() : 0;
     let running = true;
 
-    const render = () => {
+    const render = (nowTs: number) => {
       if (!running) return;
+      const dtMs = lastTs > 0 ? Math.min(48, Math.max(4, nowTs - lastTs)) : 16.67;
+      lastTs = nowTs;
+      const dtScale = dtMs / 16.67;
+
       const curPhase = phaseRef.current;
+      const canonical = normalizeSiriOrbState(curPhase);
       const rawLevel = audioLevelRef ? audioLevelRef.current : staticLevelRef.current;
 
-      // Speed and target amplitude per voice phase
-      let speed = 0.024;
-      let targetAmp = 0.22;
-      let swirlFactor = 0;
-
-      if (curPhase === 'listening') {
-        speed = 0.032;
-        targetAmp = Math.min(1, Math.max(0.26, rawLevel * 1.18));
-      } else if (curPhase === 'speaking') {
-        speed = 0.044;
-        targetAmp = Math.min(1, Math.max(0.36, rawLevel * 1.32));
-      } else if (curPhase === 'thinking' || curPhase === 'connecting') {
-        speed = 0.038;
-        targetAmp = 0.36 + 0.1 * Math.sin(time * 1.8);
-        swirlFactor = 1;
-      } else if (curPhase === 'on_hold') {
-        speed = 0.011;
-        targetAmp = 0.07;
-      } else if (curPhase === 'fallback_idle') {
-        speed = 0.018;
-        targetAmp = 0.16;
-      } else {
-        speed = 0.02;
-        targetAmp = 0.22 + 0.06 * Math.sin(time * 1.4);
-      }
-
-      time += speed;
-      smoothedAmp += (targetAmp - smoothedAmp) * 0.14;
-      const amp = smoothedAmp;
+      // Exact 6-state spring-damped physics step (idle, on_hold, connecting, listening, thinking, speaking)
+      phys = stepSiriOrbPhysics(phys, curPhase, rawLevel, dtScale);
+      const amp = phys.amp;
+      const bloom = phys.bloom;
+      const swirl = phys.swirlSpeed;
+      const time = phys.phaseTime;
+      const swirlFactor =
+        canonical === 'thinking' ? 1.0 : canonical === 'connecting' ? 0.65 : canonical === 'speaking' ? 0.35 : 0;
 
       const w = cw;
       const h = ch;
@@ -118,21 +122,21 @@ export const LiquidGlassVoiceOrb: React.FC<LiquidGlassVoiceOrbProps> = ({
 
       if (isBellyVariant) {
         // =====================================================================
-        // THREE-ZONE iOS 27 REFRACTING SIRI ORB (ZERO fog in lower 56%–100%)
+        // THREE-ZONE iOS 27 REFRACTING SIRI GLASS DROP (ZERO fog in lower belly)
         // =====================================================================
 
-        // ZONE 1 (Top 0%–46%): Deep jet-black obsidian fading cleanly to alpha 0 by y = 0.54 * h
-        const obsidian = ctx.createLinearGradient(0, 0, 0, h * 0.54);
-        obsidian.addColorStop(0, 'rgba(0, 0, 0, 0.99)');
-        obsidian.addColorStop(0.65, 'rgba(2, 4, 10, 0.97)');
-        obsidian.addColorStop(0.84, 'rgba(4, 7, 15, 0.95)');
-        obsidian.addColorStop(0.95, 'rgba(4, 7, 15, 0.36)');
+        // ZONE 1 (Top 0%–47%): Pure jet-black glossy obsidian descending from top bezel
+        const obsidian = ctx.createLinearGradient(0, 0, 0, h * 0.545);
+        obsidian.addColorStop(0, 'rgba(0, 0, 0, 1)');
+        obsidian.addColorStop(0.62, 'rgba(2, 3, 8, 0.985)');
+        obsidian.addColorStop(0.84, 'rgba(4, 6, 14, 0.95)');
+        obsidian.addColorStop(0.95, 'rgba(4, 7, 16, 0.34)');
         obsidian.addColorStop(1, 'rgba(0, 0, 0, 0)');
         ctx.fillStyle = obsidian;
-        ctx.fillRect(0, 0, w, h * 0.545);
+        ctx.fillRect(0, 0, w, h * 0.55);
 
-        // ZONE 2 (Middle 42%–56%): Razor-vivid silky horizontal Siri light horizon
-        const horizonY = h * (0.48 - amp * 0.018);
+        // ZONE 2 (Middle 42%–55%): Bowed silky Siri prism light horizon reacting to all 6 states
+        const horizonY = h * (0.478 - amp * 0.022);
         const evalBellyWaveY = (
           ratio: number,
           freq: number,
@@ -141,21 +145,26 @@ export const LiquidGlassVoiceOrb: React.FC<LiquidGlassVoiceOrbProps> = ({
           yOffsetPct: number
         ): number => {
           const edgePinch = Math.pow(Math.sin(ratio * Math.PI), 0.78);
+          // Subtle upward center bow matching Apple's curved meniscus horizon
+          const centerArch = -Math.pow(Math.sin(ratio * Math.PI), 1.6) * h * (0.022 + amp * 0.016);
           const orbitalBias =
             swirlFactor > 0
-              ? Math.sin(ratio * Math.PI * 2 - time * 2.2) * h * 0.022 * swirlFactor
+              ? Math.sin(ratio * Math.PI * 2.2 - time * (1.8 + swirl * 0.45)) *
+                h *
+                0.024 *
+                swirlFactor
               : 0;
           const primary =
-            Math.sin(ratio * Math.PI * freq + time * 1.7 + phaseShift) *
+            Math.sin(ratio * Math.PI * freq + time * 1.45 + phaseShift) *
             h *
             heightPct *
-            (0.45 + amp * 0.95);
+            (0.32 + amp * 1.15);
           const harmonic =
-            Math.cos(ratio * Math.PI * (freq * 1.75) - time * 1.25 + phaseShift) *
+            Math.cos(ratio * Math.PI * (freq * 1.8) - time * 1.15 + phaseShift) *
             h *
-            (heightPct * 0.34) *
-            (0.35 + amp * 0.85);
-          return horizonY + h * yOffsetPct + (primary + harmonic) * edgePinch + orbitalBias;
+            (heightPct * 0.36) *
+            (0.28 + amp * 0.95);
+          return horizonY + centerArch + h * yOffsetPct + (primary + harmonic) * edgePinch + orbitalBias;
         };
 
         const strokeHorizonRibbon = (
@@ -169,7 +178,7 @@ export const LiquidGlassVoiceOrb: React.FC<LiquidGlassVoiceOrbProps> = ({
           shadowBlurScale: number
         ) => {
           ctx.beginPath();
-          const steps = 56;
+          const steps = 60;
           for (let i = 0; i <= steps; i += 1) {
             const ratio = i / steps;
             const x = ratio * w;
@@ -182,10 +191,13 @@ export const LiquidGlassVoiceOrb: React.FC<LiquidGlassVoiceOrbProps> = ({
             grad.addColorStop(offset, color);
           }
           ctx.strokeStyle = grad;
-          ctx.lineWidth = Math.max(1.2, h * lineWidthScale * (0.85 + amp * 0.42));
+          ctx.lineWidth = Math.max(
+            1.1,
+            h * lineWidthScale * (0.68 + bloom * 0.32 + amp * 0.48)
+          );
           ctx.lineCap = 'round';
           ctx.shadowColor = shadowColor;
-          ctx.shadowBlur = h * shadowBlurScale;
+          ctx.shadowBlur = h * shadowBlurScale * (0.55 + bloom * 0.65);
           ctx.stroke();
           ctx.shadowBlur = 0;
         };
@@ -193,121 +205,155 @@ export const LiquidGlassVoiceOrb: React.FC<LiquidGlassVoiceOrbProps> = ({
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
 
-        if (curPhase === 'on_hold') {
+        if (canonical === 'on_hold') {
           strokeHorizonRibbon(
-            1.6,
+            1.5,
             0,
-            0.018,
+            0.012,
             0,
-            0.032,
+            0.028,
             [
               [0, 'rgba(148, 163, 184, 0)'],
-              [0.25, 'rgba(203, 213, 225, 0.55)'],
-              [0.5, 'rgba(255, 255, 255, 0.82)'],
-              [0.75, 'rgba(203, 213, 225, 0.55)'],
+              [0.24, 'rgba(203, 213, 225, 0.42)'],
+              [0.5, 'rgba(255, 255, 255, 0.70)'],
+              [0.76, 'rgba(203, 213, 225, 0.42)'],
               [1, 'rgba(148, 163, 184, 0)'],
             ],
-            'rgba(203, 213, 225, 0.45)',
-            0.05
+            'rgba(203, 213, 225, 0.35)',
+            0.04
           );
         } else {
-          // Upper lip: warm coral-orange (#ff6b4a) + soft rose-magenta (#f472b6) strictly in 40%–48%
+          // Lateral orbital drift when thinking/connecting so chromatic caustic visibly travels across the prism
+          const drift =
+            canonical === 'thinking' || canonical === 'connecting'
+              ? Math.sin(time * 1.4) * 0.14
+              : Math.sin(time * 0.7) * 0.04;
+          const clampStop = (v: number) => Math.min(0.92, Math.max(0.08, v));
+          const bAlpha = (base: number) => Math.min(1, base * (0.48 + bloom * 0.56)).toFixed(3);
+
+          // Upper lip: warm coral-orange (#ff6b4a) + rose-magenta (#f472b6) strictly in 40%–48%
           strokeHorizonRibbon(
             1.75,
             0.35,
-            0.025,
-            -0.028,
-            0.062,
+            0.024,
+            -0.026,
+            0.058,
             [
               [0, 'rgba(255, 107, 74, 0)'],
-              [0.18, `rgba(255, 107, 74, ${0.65 + amp * 0.25})`],
-              [0.46, `rgba(255, 107, 74, ${0.94})`],
-              [0.74, `rgba(244, 114, 182, ${0.84 + amp * 0.14})`],
+              [clampStop(0.18 + drift * 0.5), `rgba(255, 107, 74, ${bAlpha(0.72 + amp * 0.24)})`],
+              [clampStop(0.46 + drift), `rgba(255, 118, 84, ${bAlpha(0.96)})`],
+              [clampStop(0.74 + drift * 0.6), `rgba(244, 114, 182, ${bAlpha(0.84 + amp * 0.14)})`],
               [1, 'rgba(244, 114, 182, 0)'],
             ],
-            'rgba(255, 107, 74, 0.82)',
-            0.06
+            `rgba(255, 107, 74, ${bAlpha(0.86)})`,
+            0.062
           );
 
-          // Lower lip: electric cyan-sapphire (#22d3ee / #3b82f6) strictly in 49%–55%
+          // Lower lip: electric cyan-sapphire (#22d3ee / #3b82f6 / #6366f1) strictly in 48%–54%
           strokeHorizonRibbon(
             1.95,
             -0.65,
-            0.023,
-            0.024,
-            0.062,
+            0.022,
+            0.022,
+            0.058,
             [
               [0, 'rgba(34, 211, 238, 0)'],
-              [0.18, `rgba(34, 211, 238, ${0.72 + amp * 0.22})`],
-              [0.48, `rgba(34, 211, 238, ${0.95})`],
-              [0.78, `rgba(59, 130, 246, ${0.82 + amp * 0.16})`],
-              [1, 'rgba(59, 130, 246, 0)'],
+              [clampStop(0.18 - drift * 0.5), `rgba(34, 211, 238, ${bAlpha(0.76 + amp * 0.2)})`],
+              [clampStop(0.5 - drift), `rgba(56, 189, 248, ${bAlpha(0.96)})`],
+              [clampStop(0.78 - drift * 0.5), `rgba(99, 102, 241, ${bAlpha(0.84 + amp * 0.14)})`],
+              [1, 'rgba(99, 102, 241, 0)'],
             ],
-            'rgba(34, 211, 238, 0.88)',
-            0.06
+            `rgba(34, 211, 238, ${bAlpha(0.9)})`,
+            0.064
           );
 
-          // Center midline: blazing pearl-white core (#ffffff) right across ~48%
+          // Center midline: blazing pearl-white incandescent core (#ffffff) right across ~48%
           strokeHorizonRibbon(
             1.8,
             0.15,
-            0.021,
+            0.019,
             0.0,
-            0.036,
+            0.035,
             [
               [0, 'rgba(255, 255, 255, 0)'],
-              [0.16, 'rgba(255, 247, 237, 0.84)'],
-              [0.5, 'rgba(255, 255, 255, 1)'],
-              [0.84, 'rgba(224, 242, 254, 0.88)'],
+              [0.16, `rgba(255, 247, 237, ${bAlpha(0.86)})`],
+              [clampStop(0.5 + drift * 0.5), `rgba(255, 255, 255, ${Math.min(1, 0.72 + bloom * 0.28).toFixed(3)})`],
+              [0.84, `rgba(224, 242, 254, ${bAlpha(0.88)})`],
               [1, 'rgba(255, 255, 255, 0)'],
             ],
-            'rgba(255, 255, 255, 0.96)',
-            0.045
+            `rgba(255, 255, 255, ${bAlpha(0.98)})`,
+            0.048
           );
 
-          // Fine crisp secondary pearl harmonic
-          strokeHorizonRibbon(
-            2.6,
-            -1.4,
-            0.015,
-            0.005,
-            0.018,
-            [
-              [0, 'rgba(255, 255, 255, 0)'],
-              [0.3, 'rgba(255, 255, 255, 0.72)'],
-              [0.55, 'rgba(255, 255, 255, 0.95)'],
-              [0.78, 'rgba(186, 230, 253, 0.75)'],
-              [1, 'rgba(255, 255, 255, 0)'],
-            ],
-            'rgba(255, 255, 255, 0.8)',
-            0.026
-          );
+          // Fine crisp secondary pearl harmonic (heightened during listening/thinking/speaking)
+          if (bloom > 0.45) {
+            strokeHorizonRibbon(
+              canonical === 'thinking' ? 3.2 : 2.55,
+              -1.4,
+              0.015,
+              0.004,
+              0.017,
+              [
+                [0, 'rgba(255, 255, 255, 0)'],
+                [0.28, `rgba(255, 255, 255, ${bAlpha(0.72)})`],
+                [clampStop(0.54 - drift * 0.7), `rgba(255, 255, 255, ${bAlpha(0.95)})`],
+                [0.78, `rgba(186, 230, 253, ${bAlpha(0.76)})`],
+                [1, 'rgba(255, 255, 255, 0)'],
+              ],
+              'rgba(255, 255, 255, 0.82)',
+              0.028
+            );
+          }
         }
 
         ctx.restore();
 
         // ZONE 3 ENFORCEMENT (Bottom 54%–100%): Hard optical alpha mask guaranteeing
-        // 100% transparent canvas (alpha = 0) across the lower clear refracting belly!
+        // 100% transparent interior canvas (alpha = 0) across the lower clear refracting belly!
         ctx.save();
         ctx.globalCompositeOperation = 'destination-in';
         const bellyCut = ctx.createLinearGradient(0, 0, 0, h);
         bellyCut.addColorStop(0, 'rgba(255, 255, 255, 1)');
-        bellyCut.addColorStop(0.51, 'rgba(255, 255, 255, 1)');
-        bellyCut.addColorStop(0.575, 'rgba(255, 255, 255, 0)');
+        bellyCut.addColorStop(0.505, 'rgba(255, 255, 255, 1)');
+        bellyCut.addColorStop(0.57, 'rgba(255, 255, 255, 0)');
         bellyCut.addColorStop(1, 'rgba(255, 255, 255, 0)');
         ctx.fillStyle = bellyCut;
         ctx.fillRect(0, 0, w, h);
         ctx.restore();
 
-        // Subtle crisp obsidian top crown glass sheen (confined strictly to top 0%–22%)
-        const topSpecular = ctx.createLinearGradient(0, 0, 0, h * 0.22);
-        topSpecular.addColorStop(0, 'rgba(255, 255, 255, 0.44)');
-        topSpecular.addColorStop(0.45, 'rgba(255, 255, 255, 0.10)');
+        // Subtle crisp obsidian top crown sheen (strictly top 0%–18%)
+        const topSpecular = ctx.createLinearGradient(0, 0, 0, h * 0.18);
+        topSpecular.addColorStop(0, 'rgba(255, 255, 255, 0.32)');
+        topSpecular.addColorStop(0.45, 'rgba(255, 255, 255, 0.06)');
         topSpecular.addColorStop(1, 'rgba(255, 255, 255, 0)');
         ctx.fillStyle = topSpecular;
         ctx.beginPath();
-        ctx.ellipse(w * 0.5, h * 0.11, w * 0.34, h * 0.095, 0, 0, Math.PI * 2);
+        ctx.ellipse(w * 0.5, h * 0.085, w * 0.30, h * 0.075, 0, 0, Math.PI * 2);
         ctx.fill();
+
+        // Razor-crisp curved lower perimeter specular glass crescent (ZERO interior fog — perimeter hairline only!)
+        ctx.save();
+        const bottomArcGrad = ctx.createLinearGradient(w * 0.14, h * 0.92, w * 0.86, h * 0.92);
+        bottomArcGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+        bottomArcGrad.addColorStop(0.24, `rgba(224, 242, 254, ${(0.42 + bloom * 0.28).toFixed(3)})`);
+        bottomArcGrad.addColorStop(0.5, `rgba(255, 255, 255, ${(0.76 + bloom * 0.22).toFixed(3)})`);
+        bottomArcGrad.addColorStop(0.76, `rgba(224, 242, 254, ${(0.42 + bloom * 0.28).toFixed(3)})`);
+        bottomArcGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        ctx.strokeStyle = bottomArcGrad;
+        ctx.lineWidth = Math.max(1.25, dpr * 1.15);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.ellipse(
+          w * 0.5,
+          h * 0.5,
+          w * 0.478,
+          h * 0.476,
+          0,
+          Math.PI * 0.18,
+          Math.PI * 0.82
+        );
+        ctx.stroke();
+        ctx.restore();
 
         rafId = window.requestAnimationFrame(render);
         return;
